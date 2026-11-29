@@ -8046,6 +8046,17 @@ void Sema::deduceBoundsSafetyPointerTypes(ValueDecl *Decl) {
     // converting into it crashed when an attribute sat between the two.
     if (getLangOpts().SafeC && Var->getType()->isAtomicType())
       ShouldAutoBound = false;
+    // Safe C: a pointer to a struct the file only declares (a library's
+    // handle) cannot be indexed or stepped, so its
+    // bounds would be useless; and it could not be set from the __single
+    // pointer a library returns. Not void: a void * local carries the bounds
+    // memcpy and friends are checked against.
+    if (getLangOpts().SafeC && ShouldAutoBound) {
+      QualType T = Var->getType();
+      if (T->isPointerType() && !T->getPointeeType()->isVoidType() &&
+          T->getPointeeType()->isIncompleteType())
+        ShouldAutoBound = false;
+    }
   }
   Decl->setType(Context.getBoundsSafetyAutoPointerType(
       Decl->getType(),
