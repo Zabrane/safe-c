@@ -8009,6 +8009,21 @@ void Sema::deduceOpenCLAddressSpace(VarDecl *Var) {
 }
 
 /* TO_UPSTREAM(BoundsSafety) ON*/
+// Safe C: the pointer kind for what a declaration in an unannotated system
+// header (glibc, musl; not Apple's SDK, which sets its own) gives the program:
+// a global such as stdout, a field, a return value (not a parameter). Unannotated, they would be
+// __unsafe_indexable, which the program cannot use at all. __single is what
+// annotated headers assume: one object, never indexed past it.
+static BoundsSafetyPointerAttributes safeCSystemAbi(Sema &S, const Decl *D) {
+  BoundsSafetyPointerAttributes A = S.CurPointerAbi;
+  // Not parameters: what a program passes to libc is checked by its own rules
+  // (terminated strings, sizes), which an unannotated parameter keeps.
+  if (S.getLangOpts().SafeC && A.isUnspecified() && !isa<ParmVarDecl>(D) &&
+      S.getSourceManager().isInSystemHeader(D->getLocation()))
+    A.setSingle();
+  return A;
+}
+
 void Sema::deduceBoundsSafetyPointerTypes(ValueDecl *Decl) {
   bool ShouldAutoBound = false;
   if (VarDecl *Var = dyn_cast<VarDecl>(Decl)) {
@@ -8023,7 +8038,9 @@ void Sema::deduceBoundsSafetyPointerTypes(ValueDecl *Decl) {
       ShouldAutoBound = false;
   }
   Decl->setType(Context.getBoundsSafetyAutoPointerType(
-      Decl->getType(), CurPointerAbi, ShouldAutoBound));
+      Decl->getType(),
+      ShouldAutoBound ? CurPointerAbi : safeCSystemAbi(*this, Decl),
+      ShouldAutoBound));
 }
 
 static QualType deduceBoundsSafetyFuncType(Sema &S, const FunctionDecl *Decl,
@@ -8038,7 +8055,7 @@ static QualType deduceBoundsSafetyFuncType(Sema &S, const FunctionDecl *Decl,
   }
 
   QualType NewRetTy = S.Context.getBoundsSafetyAutoPointerType(
-      Decl->getReturnType(), S.CurPointerAbi,
+      Decl->getReturnType(), safeCSystemAbi(S, Decl),
       /*ShouldAutoBound=*/false);
 
   if (NewRetTy == Decl->getReturnType())
