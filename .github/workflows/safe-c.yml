@@ -92,7 +92,7 @@ jobs:
       # The same gates as clang/utils/safe-c/check-all.sh locally; lean runs in its own job.
       - name: Gates
         if: runner.os == 'macOS'
-        run: SAFEC=$PWD/build/bin/clang clang/utils/safe-c/check-all.sh lit headers libc misuse docs corpus holes cve ports types
+        run: SAFEC=$PWD/build/bin/clang clang/utils/safe-c/check-all.sh lit headers libc misuse docs corpus holes cve ports types std
 
       - name: Ownership checker is built in
         run: |

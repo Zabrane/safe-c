@@ -23,6 +23,7 @@ GATES=(
   "cve|bash clang/utils/safe-c/cve/run.sh"
   "ports|bash safe-c-notes/ports/test-ports.sh"
   "types|bash safe-c-types/check.sh"
+  "std|bash safe-c-std/tests/run.sh"
   "lean|bash safe-c-lean/check.sh"
 )
 
