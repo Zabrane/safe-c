@@ -1,0 +1,73 @@
+// Threads (safe-c-std/thread.h): a job moves into the thread ('_Owned'), owns
+// everything it points to ('_Send'), and shared data is reached only with its
+// lock (_Guarded_by, Clang's thread-safety analysis). One file per checker:
+// the ownership checks run only on a file Sema accepted.
+// REQUIRES: system-darwin
+// RUN: rm -rf %t && split-file %s %t
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/send.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/moved.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/join.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/lock.c
+
+//--- job.h
+#include <stdlib.h>
+struct job { int *_Owned _Nullable p; };
+#define THREAD_NAME workers
+#define THREAD_JOB struct job
+#include "thread.h"
+static int work(struct job *_Owned j) {
+  free(_Take(j->p));
+  free(j);
+  return 0;
+}
+
+//--- send.c
+struct _View leaky { int *_Nullable borrowed; };   // a borrow: not sendable
+void send_borrow(struct leaky *_Owned __attribute__((annotate("safec_send"))) j); // expected-error {{field 'borrowed' is a borrow, which this thread could free while the other uses it}}
+void send_plain(struct leaky *__attribute__((annotate("safec_send"))) j);         // expected-error {{a '_Send' parameter is an '_Owned' pointer}}
+struct back { int n; struct back *_Unchecked _Nullable up; };
+void send_back(struct back *_Owned __attribute__((annotate("safec_send"))) j); // expected-error {{field 'up' is a borrow}}
+struct ok { int *_Owned _Nullable p; const char *_Static name; int n; };
+void send_ok(struct ok *_Owned __attribute__((annotate("safec_send"))) j);
+
+//--- moved.c
+#include "job.h"
+int used_after_send(void) {
+  struct job *_Owned _Nullable j = calloc(1, sizeof *j);
+  if (!j) return 1;
+  struct workers w;
+  workers_spawn(&w, work, j); // expected-note {{}}
+  int r = j->p ? 1 : 0;       // expected-error {{'j' is used after it was passed to 'workers_spawn'}}
+  return r + workers_join(&w);
+}
+
+//--- join.c
+#include "job.h"
+int not_joined(void) {
+  struct job *_Owned _Nullable j = calloc(1, sizeof *j);
+  if (!j) return 1;
+  struct workers w;
+  workers_spawn(&w, work, j);
+  return 0; // expected-error {{may still own memory}}
+}
+int joined(void) {
+  struct job *_Owned _Nullable j = calloc(1, sizeof *j);
+  if (!j) return 1;
+  struct workers w;
+  workers_spawn(&w, work, j);
+  return workers_join(&w);
+}
+
+//--- lock.c
+#include "job.h"
+struct mutex lock = MUTEX_INIT;
+int hits _Guarded_by(lock);
+int unlocked(void) {
+  return hits; // expected-error {{reading variable 'hits' requires holding mutex 'lock'}}
+}
+int locked(void) {
+  mutex_lock(&lock);
+  int h = hits++;
+  mutex_unlock(&lock);
+  return h;
+}

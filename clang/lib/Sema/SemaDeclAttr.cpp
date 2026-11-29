@@ -8651,6 +8651,8 @@ static void handleNoSanitizeAttr(Sema &S, Decl *D, const ParsedAttr &AL) {
     return;
   if (S.getLangOpts().SafeC && !isSafeCUnsafeDeclForAttr(D))
     S.Diag(AL.getLoc(), diag::warn_safe_c_escape) << "'no_sanitize'";
+  else if (S.getLangOpts().SafeC) // what the '__unsafe' is for
+    S.noteSafeCUnsafeRegionUsed(AL.getLoc());
 
   std::vector<StringRef> Sanitizers;
 
@@ -9307,7 +9309,15 @@ ProcessDeclAttribute(Sema &S, Decl *D, const ParsedAttr &AL,
       !S.getSourceManager().isInSystemHeader(
           S.getSourceManager().getSpellingLoc(AL.getLoc())))
     switch (AL.getKind()) {
+    // Like 'no_sanitize': allowed on a function marked '__unsafe' (a lock's
+    // own acquire and release, which the analysis cannot see into).
     case ParsedAttr::AT_NoThreadSafetyAnalysis:
+      if (!isSafeCUnsafeDeclForAttr(D))
+        S.Diag(AL.getLoc(), diag::warn_safe_c_escape)
+            << ("'" + AL.getAttrName()->getName() + "'").str();
+      else // what the '__unsafe' is for
+        S.noteSafeCUnsafeRegionUsed(AL.getLoc());
+      break;
     case ParsedAttr::AT_AssertCapability:
     case ParsedAttr::AT_ReturnsNonNull:
     case ParsedAttr::AT_Section:

@@ -34,7 +34,9 @@ the ownership and borrow errors; the run-time bounds checks need a `safecc` buil
 - **No lifetimes.** A borrow lives in a local or a parameter. A returned borrow comes from the first borrowed
   parameter; any other function has to be written another way. Rust needs `'a` for what Safe C rejects.
 - **Aliasing is allowed.** Several mutable pointers to one object are fine. What ends them is a change to what the
-  object owns: freeing, taking, replacing, or a call that may. So data races are not prevented.
+  object owns: freeing, taking, replacing, or a call that may.
+- **Threads** get a job they own (`_Owned`, and `_Send`: no borrows inside it) and reach shared data only under its lock
+  (`_Guarded_by`), like Rust's `Send` and `Mutex`. Races on plain globals that no lock guards are not prevented.
 - **A function that can fail** takes an owner and frees it, or hands it back as its `_Owned` result.
 - **No `Drop`**: free it by name. Forgetting to is a compile error; `(void)_Take(p)` lets it go on purpose.
 - **No generics, traits or shared ownership** (`Rc`). A graph uses handles ([pool.h](safe-c-std/pool.h)), which

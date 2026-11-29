@@ -84,6 +84,10 @@ public:
   llvm::SmallVector<Region, 4> Regions;
   /// Indices into Regions of the regions being parsed, innermost last.
   llvm::SmallVector<unsigned, 4> Open;
+  /// Uses noted before their region was known (an attribute of a function
+  /// marked '__unsafe', processed before the function's region exists);
+  /// matched to regions when unused ones are reported.
+  llvm::SmallVector<SourceLocation, 2> EarlyUses;
 };
 
 class AnnotateAttr;

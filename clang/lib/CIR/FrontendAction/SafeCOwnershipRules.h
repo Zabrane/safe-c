@@ -298,6 +298,38 @@ public:
            !T->getPointeeType()->getPointeeType()->isFunctionType() &&
            !T->getPointeeType().isConstQualified() && isOwned(T->getPointeeType());
   }
+  /// For '_Send': the first pointer reachable in T (through fields, nested
+  /// structs and arrays) that is neither '_Owned' nor '_Static', or null. Such
+  /// a pointer is a borrow of the sending thread's memory.
+  const FieldDecl *borrowIn(QualType T, unsigned Depth = 0) const {
+    T = Ctx.getBaseElementType(T).getCanonicalType();
+    const RecordDecl *RD = T->getAsRecordDecl();
+    if (!RD || !RD->getDefinition() || Depth > 8)
+      return nullptr;
+    for (const FieldDecl *F : RD->getDefinition()->fields()) {
+      QualType FT = Ctx.getBaseElementType(F->getType());
+      if (FT->isFunctionPointerType())
+        continue;
+      if (FT->isPointerType()) {
+        StringRef K = pointerKind(FT);
+        if (K != "owned" && K != "static")
+          return F;
+        if (K == "owned")
+          if (const FieldDecl *In = borrowIn(FT->getPointeeType(), Depth + 1))
+            return In;
+        continue;
+      }
+      if (const FieldDecl *In = borrowIn(FT, Depth + 1))
+        return In;
+    }
+    return nullptr;
+  }
+  static bool sends(const ParmVarDecl *P) {
+    for (const auto *A : P->specific_attrs<AnnotateAttr>())
+      if (A->getAnnotation() == "safec_send")
+        return true;
+    return false;
+  }
   static const FunctionProtoType *pointedProto(QualType T) {
     return T->isFunctionPointerType()
                ? T->getPointeeType()->getAs<FunctionProtoType>()
@@ -457,6 +489,17 @@ public:
           "which copies its owners; fill one through a pointer");
     for (const ParmVarDecl *P : FD->parameters()) {
       QualType T = P->getType();
+      if (sends(P)) {
+        if (!T->isPointerType() || !isOwned(T))
+          Bad(P->getLocation(), "a '_Send' parameter is an '_Owned' pointer: "
+                                "what it points to moves to the other thread");
+        else if (const FieldDecl *F = borrowIn(T->getPointeeType()))
+          Bad(P->getLocation(),
+              "a '_Send' value goes to another thread, so everything it points "
+              "to must be its own; field '" + F->getNameAsString() +
+                  "' is a borrow, which this thread could free while the other "
+                  "uses it; make it '_Owned' (or '_Static' for constant data)");
+      }
       if (T->isFunctionPointerType()) {
         if (!marks(pointedProto(T)))
           Bad(P->getLocation(), "this function pointer's type has no rule: its "

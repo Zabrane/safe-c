@@ -8,7 +8,7 @@ Ideas that wait while the language is frozen ([rules.md](rules.md)). Each comes 
 | One annotation for a wrapper around system calls (today `_Trusted __unsafe`) | wording, not safety |
 | Owners inside unions, and in `map.h` | `vec.h` holds owners now (`VEC_OWNED`); nothing has needed the rest |
 | Lifetimes, as in Rust | none of the programs needed them, and they would stop it reading as C |
-| Threads | out of scope |
+| Threads | races on plain globals no lock guards; sending an owner back from a thread (join returns an `int`) |
 | Plain C libraries | out of scope: call them from `__unsafe` |
 | A result checked where it is set, `if ((n = f()).ok)` | write `n = f(); if (n.ok)` |
 | A result kept in a variable that is never read | not a memory error: the value still cannot be read unchecked |

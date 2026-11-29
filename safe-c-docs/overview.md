@@ -154,6 +154,7 @@ Where C has no safe way to do something, small headers in [safe-c-std](../safe-c
 | [`args.h`](../safe-c-std/args.h) | options in `argv` | indexing `argv` |
 | [`json.h`](../safe-c-std/json.h) | JSON, kept by index | trees of pointers |
 | [`pool.h`](../safe-c-std/pool.h) | handles that know when they are stale | pointers between nodes of a graph |
+| [`thread.h`](../safe-c-std/thread.h) | threads, once per job type: spawn moves an owned job in, join waits; `struct mutex` for `_Guarded_by` | `pthread_create` with a `void *` |
 | [`result.h`](../safe-c-std/result.h) | optional, if you want Rust-style results: `RESULT`, `OK`, `ERR`, `TRY`; the value cannot be read before `ok` is checked | an `int` code and an out-pointer (the other headers use those) |
 
 ## Get started
@@ -198,7 +199,7 @@ Every annotation: [annotations](annotations.md). Every rule: [rules](rules.md) (
 |---|---|
 | **Rules proved, compiler tested** | the rules are proved sound in Lean 4 ([safe-c-lean](../safe-c-lean)): pointer kinds and bounds, ownership (owned, borrowed, `free`, `realloc`, stack scopes, views) and out arguments; that clang follows them is tested, not proved |
 | **Attacked four times** | blind attacks found 34, 32, 33, then 19 root causes, all fixed; the fixes and the later rules have not been attacked |
-| **Threads** | data races are checked only for data marked `_Guarded_by` a lock |
+| **Threads** | a thread gets a job it owns, with no borrows in it ([`thread.h`](../safe-c-std/thread.h)); shared data is reached only under its `_Guarded_by` lock; races on plain globals no lock guards are not checked |
 | **Containers** | `vec.h` holds owners (`VEC_OWNED`); `map.h` holds plain data |
 | **Heap contents** | `malloc` and `realloc` return zeroed bytes; a block another library allocated (`strdup` in libc) can still bring a few stale bytes of slack through a `realloc` |
 | **Platform** | macOS (arm64) with Apple's SDK; Linux builds, but glibc's headers have no annotations |

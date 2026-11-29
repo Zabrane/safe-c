@@ -98,6 +98,8 @@ void Sema::noteSafeCUnsafeRegionUsed(SourceLocation Loc) {
   }
   if (Best)
     Best->Used = true;
+  else
+    St.EarlyUses.push_back(Loc);
 }
 
 void Sema::emitSafeCUnusedUnsafeWarnings() {
@@ -107,6 +109,10 @@ void Sema::emitSafeCUnusedUnsafeWarnings() {
   // some diagnostics were never issued, so say nothing.
   if (!getLangOpts().SafeC || !SafeC || getDiagnostics().hasErrorOccurred())
     return;
+  llvm::SmallVector<SourceLocation, 2> Early;
+  std::swap(Early, SafeC->EarlyUses);
+  for (SourceLocation L : Early)
+    noteSafeCUnsafeRegionUsed(L);
   for (const SafeCState::Region &R : SafeC->Regions) {
     SourceLocation B = R.Range.getBegin();
     if (R.Used || B.isInvalid() || SourceMgr.isInSystemHeader(B) ||

@@ -26,6 +26,7 @@ struct shape { int kind; union _Tagged_by(kind) { double radius _When(0); double
 struct _Capability("mutex") mtx { int state; }; struct mtx stats_lock; int hits _Guarded_by(stats_lock);
 void bump(void) _Requires(&stats_lock);
 _Trusted void swap(struct node *a, struct node *b);
+struct job { int *_Owned _Nullable data; }; void spawn(struct job *_Owned _Send j);
 int first(va_list ap) { int v; __unsafe { v = va_arg(ap, int); } return v; }
 void tail(const unsigned char *__counted_by(n) out, size_t n, size_t at) { _Slice(const unsigned char, from, out, at, 4); (void)from; }
 __unsafe _No_bounds_checks static void zero(int *__counted_by(n) p, size_t n) { for (size_t i = 0; i < n; i++) p[i] = 0; }

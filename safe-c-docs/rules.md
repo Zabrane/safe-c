@@ -89,8 +89,10 @@ shows what they access.
 |---|---|
 | Guarded data is reached only with its lock, and no pointer to it is kept | - |
 | A signal handler calls nothing but `write` and `_exit` | - |
+| A thread is given an owner, which moves into it: the spawning thread cannot use it after | [THREADS.md](../safe-c-lean/THREADS.md) |
+| What a thread is given owns everything it reaches (`_Send`): every pointer in it is `_Owned` or `_Static` | [THREADS.md](../safe-c-lean/THREADS.md) |
 
-Not covered: every other data race.
+Threads are started with [thread.h](../safe-c-std/thread.h). Not covered: races on plain globals that no lock guards.
 
 ## Lists
 
