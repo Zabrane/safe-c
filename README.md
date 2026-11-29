@@ -8,14 +8,6 @@ still C for any other compiler.
 
 **Try it:** [in the browser](https://safe-c-project.github.io/play/), or `brew install safe-c-project/tap/safe-c` and then `safecc file.c`.
 
-## The same bug in C, Rust and Safe C
-
-A small text editor ([Safe C](safe-c-std/programs/edit.c)), written three times. The same mistake goes into each: on Enter, keep
-the old line's indent, by reading the document through a view taken before the insert. The insert can move the text, so the view
-points at freed memory.
-
-**C** compiles it, with no warning. It runs, and edits the wrong bytes. Only AddressSanitizer notices:
-
 ```c
 struct str doc = text_str(&e->doc);
 ...
