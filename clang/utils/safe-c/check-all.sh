@@ -14,7 +14,7 @@ GATES=(
   "headers|cmp clang/lib/Headers/safec.h safe-c-std/safec.h && echo 'safec.h: both copies identical'"
   "libc|bash clang/utils/safe-c/libc/check.sh"
   "misuse|bash safe-c-std/misuse/check.sh"
-  "docs|bun clang/utils/safe-c/docs-check.ts"
+  "docs|bun clang/utils/safe-c/gen-readme.ts --check && bun clang/utils/safe-c/docs-check.ts"
   "corpus|bun clang/utils/safe-c/corpus/check.ts"
   "holes|bash clang/utils/safe-c/holes/check.sh"
   # 200 random programs on fixed seeds (fuzz.sh fails on a hole, and when nearly nothing compiles: the

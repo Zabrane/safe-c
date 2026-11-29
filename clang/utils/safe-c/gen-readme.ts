@@ -3,13 +3,12 @@
 // table (from the @annotation lines in safec.h) and the Juliet results table
 // (from the saved harness runs in safe-c-notes/). Each part sits between
 // <!-- generated:NAME --> and <!-- end generated:NAME --> markers.
-//   bun clang/utils/safe-c/gen-readme.ts          rewrite README.md
-//   bun clang/utils/safe-c/gen-readme.ts --check  exit 1 if README.md is stale
+//   bun clang/utils/safe-c/gen-readme.ts          rewrite the generated parts
+//   bun clang/utils/safe-c/gen-readme.ts --check  exit 1 if any is stale (the docs gate runs this)
 import { readFileSync, writeFileSync } from "fs";
 import { join } from "path";
 
 const root = join(import.meta.dir, "../../..");
-const readmePath = join(root, "README.md");
 // Which file holds each generated part.
 const partFiles: Record<string, string> = {
   summary: join(root, "safe-c-docs/overview.md"),
