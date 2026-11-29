@@ -34,7 +34,7 @@ structure Ctx where
 /-- The owner cell a variable names. -/
 def OCell (X : Ctx) (v c : Nat) : Prop :=
   (X.D[v]? = some .own ∧ c = X.fp + v) ∨
-  ((X.D[v]? = some .sh ∨ X.D[v]? = some .ex) ∧ c = X.a v)
+  ((X.D[v]? = some .sh ∨ X.D[v]? = some .ex ∨ X.D[v]? = some .oout) ∧ c = X.a v)
 
 /-- The cell whose borrow `A v` describes. -/
 def CCell (X : Ctx) (st : St) (v c : Nat) : Prop :=
@@ -43,7 +43,8 @@ def CCell (X : Ctx) (st : St) (v c : Nat) : Prop :=
   (X.D[v]? = some .out ∧ c = X.a v)
 
 /-- The owner cells and the borrow cells outside the frame that it may write. -/
-def MC (X : Ctx) (c : Nat) : Prop := c = 0 ∨ ∃ v, X.D[v]? = some .ex ∧ c = X.a v
+def MC (X : Ctx) (c : Nat) : Prop :=
+  c = 0 ∨ ∃ v, (X.D[v]? = some .ex ∨ X.D[v]? = some .oout) ∧ c = X.a v
 def WC (X : Ctx) (c : Nat) : Prop := ∃ v, X.D[v]? = some .out ∧ c = X.a v
 
 /-- Block `b` is one that loan `l` stands for. -/
@@ -64,12 +65,14 @@ structure Inv (X : Ctx) (A : Abs) (st : St) : Prop where
   fp2 : 2 ≤ X.fp
   le : X.fp ≤ st.next
   fr : ∀ v t, X.D[v]? = some t → st.alive (X.fp + v) = true ∧ st.kind (X.fp + v) = t.kind
-  tgt : ∀ v, X.D[v]? = some .out ∨ X.D[v]? = some .sh ∨ X.D[v]? = some .ex →
+  tgt : ∀ v, X.D[v]? = some .out ∨ X.D[v]? = some .sh ∨ X.D[v]? = some .ex ∨
+      X.D[v]? = some .oout →
     st.cont (X.fp + v) = .ptr (X.a v) ∧ st.alive (X.a v) = true ∧ X.a v < X.fp
-  obj : ∀ v, X.D[v]? = some .sh ∨ X.D[v]? = some .ex → st.kind (X.a v) = .ocell ∧ X.a v ≠ 0
+  obj : ∀ v, X.D[v]? = some .sh ∨ X.D[v]? = some .ex ∨ X.D[v]? = some .oout →
+    st.kind (X.a v) = .ocell ∧ X.a v ≠ 0
   outk : ∀ v, X.D[v]? = some .out → st.kind (X.a v) = .bvar ∨ st.kind (X.a v) = .hview
-  apart : ∀ v w, X.D[v]? = some .ex → X.D[w]? = some .sh ∨ X.D[w]? = some .ex →
-    v ≠ w → X.a v ≠ X.a w
+  apart : ∀ v w, (X.D[v]? = some .ex ∨ X.D[v]? = some .oout) →
+    X.D[w]? = some .sh ∨ X.D[w]? = some .ex ∨ X.D[w]? = some .oout → v ≠ w → X.a v ≠ X.a w
   val : ∀ v c, CCell X st v c → GoodV X st (A v) (st.cont c)
   ali : ∀ q t L, X.D[q]? = some (.alias t) → X.D[t]? = some .vown → A q = some L →
     Loan.own t ∈ L ∧ (st.cont (X.fp + q) = .null ∨ st.cont (X.fp + q) = st.cont (X.fp + t))
@@ -128,7 +131,7 @@ theorem Inv.ocell (hI : Inv X A st) {v c : Nat} (h : OCell X v c) :
   · exact ⟨(hI.obj v h).1, (hI.tgt v (.inr h)).2.1⟩
 
 theorem Inv.ocell_inj (hI : Inv X A st) {v w c : Nat} (hv : OCell X v c) (hw : OCell X w c)
-    (hx : X.D[v]? = some .own ∨ X.D[v]? = some .ex) : v = w := by
+    (hx : X.D[v]? = some .own ∨ X.D[v]? = some .ex ∨ X.D[v]? = some .oout) : v = w := by
   rcases hv with ⟨hv, rfl⟩ | ⟨hv, rfl⟩
   · rcases hw with ⟨_, h⟩ | ⟨hw, h⟩
     · exact Nat.add_left_cancel h
@@ -286,7 +289,7 @@ theorem inv_eff (hI : Inv X A st) {M W : Nat → Prop} (hM : MOK X M) (hW : WOK 
     rw [hf.2]; cases t <;> simp [Ty.kind]
   · have ht := hI.tgt v h
     have h3 : ∃ t, X.D[v]? = some t ∧ t ≠ .bor ∧ t ≠ .own ∧ t ≠ .vown ∧ ∀ q, t ≠ .alias q := by
-      rcases h with h | h | h <;> exact ⟨_, h, by simp, by simp, by simp, by simp⟩
+      rcases h with h | h | h | h <;> exact ⟨_, h, by simp, by simp, by simp, by simp⟩
     obtain ⟨t, hd, h1, h2, h3, h4⟩ := h3
     refine ⟨?_, ?_, ht.2.2⟩
     · rw [hE.cont _ (hlt (hI.fr v t hd).1) (hI.not_m hM hd h2 h3) (hI.not_w hW hd h1 h4)]
@@ -622,7 +625,7 @@ theorem wok_false : WOK X st fun _ => False := fun _ h => h.elim
 /-- The owner cell that `l` names, and only it. -/
 def Names (X : Ctx) (l : Loan) (c : Nat) : Prop :=
   match l with
-  | .own v => OCell X v c ∧ (X.D[v]? = some .own ∨ X.D[v]? = some .ex)
+  | .own v => OCell X v c ∧ (X.D[v]? = some .own ∨ X.D[v]? = some .ex ∨ X.D[v]? = some .oout)
   | .glob => c = 0
   | _ => False
 
@@ -813,12 +816,15 @@ theorem wf_enter (hw : WF st)
 
 /-- The invariant on entry to a body. -/
 theorem inv_enter {X : Ctx} (hXD : X.D = D) (hXf : X.fp = st.next) (hw : WF st)
-    (hv : ∀ (i : Nat) (t : Ty), D[i]? = some t → t ≠ .bor → t ≠ .out → t ≠ .sh → t ≠ .ex → vals[i]? = none)
-    (hp : ∀ i : Nat, D[i]? = some .out ∨ D[i]? = some .sh ∨ D[i]? = some .ex →
+    (hv : ∀ (i : Nat) (t : Ty), D[i]? = some t → t ≠ .bor → t ≠ .out → t ≠ .sh → t ≠ .ex →
+      t ≠ .oout → vals[i]? = none)
+    (hp : ∀ i : Nat, D[i]? = some .out ∨ D[i]? = some .sh ∨ D[i]? = some .ex ∨ D[i]? = some .oout →
       vals[i]? = some (.ptr (X.a i)) ∧ st.alive (X.a i) = true)
-    (hobj : ∀ i : Nat, D[i]? = some .sh ∨ D[i]? = some .ex → st.kind (X.a i) = .ocell ∧ X.a i ≠ 0)
+    (hobj : ∀ i : Nat, D[i]? = some .sh ∨ D[i]? = some .ex ∨ D[i]? = some .oout →
+      st.kind (X.a i) = .ocell ∧ X.a i ≠ 0)
     (hout : ∀ i : Nat, D[i]? = some .out → st.kind (X.a i) = .bvar ∨ st.kind (X.a i) = .hview)
-    (hap : ∀ v w : Nat, D[v]? = some .ex → D[w]? = some .sh ∨ D[w]? = some .ex → v ≠ w → X.a v ≠ X.a w)
+    (hap : ∀ v w : Nat, (D[v]? = some .ex ∨ D[v]? = some .oout) →
+      D[w]? = some .sh ∨ D[w]? = some .ex ∨ D[w]? = some .oout → v ≠ w → X.a v ≠ X.a w)
     (hq : ∀ i b : Nat, (D[i]? = some .bor ∧ vals[i]? = some (.ptr b)) ∨
         (D[i]? = some .out ∧ st.cont (X.a i) = .ptr b) →
       X.Q i b ∧ st.alive b = true ∧ (st.kind b = .hint ∨ st.kind b = .lint) ∧
@@ -833,12 +839,12 @@ theorem inv_enter {X : Ctx} (hXD : X.D = D) (hXf : X.fp = st.next) (hw : WF st)
   refine ⟨wf_enter hw fun i h => ?_, by omega, by rw [hXf]; exact Nat.le_add_right _ _,
     fun i t h => ?_, fun i h => ?_, fun i h => ?_, fun i h => ?_, hap, fun v c hc L b hL hb => ?_,
     fun q t L h1 _ h3 => ?_, fun i b h hb => ?_⟩
-  · rcases h with h | h <;> exact hv i _ h (by simp) (by simp) (by simp) (by simp)
+  · rcases h with h | h <;> exact hv i _ h (by simp) (by simp) (by simp) (by simp) (by simp)
   · rw [hXf]; have := enter_new (st := st) (vals := vals) h; exact ⟨this.1, this.2.2⟩
   · have hp' := hp i h
     have hlt := hw.lt _ hp'.2
     have ho := enter_old (D := X.D) (vals := vals) hlt
-    have hd : ∃ t, X.D[i]? = some t := by rcases h with h | h | h <;> exact ⟨_, h⟩
+    have hd : ∃ t, X.D[i]? = some t := by rcases h with h | h | h | h <;> exact ⟨_, h⟩
     obtain ⟨t, hd⟩ := hd
     have hn := enter_new (st := st) (vals := vals) hd
     rw [hXf]
@@ -855,7 +861,7 @@ theorem inv_enter {X : Ctx} (hXD : X.D = D) (hXf : X.fp = st.next) (hw : WF st)
         cases hx : vals[v]? with
         | none => rw [hx] at hb; cases hb
         | some x => rw [hx] at hb; simp at hb; rw [hb]
-      · rw [hXf, (enter_new h).2.1, hv v _ h (by simp) (by simp) (by simp) (by simp)] at h'
+      · rw [hXf, (enter_new h).2.1, hv v _ h (by simp) (by simp) (by simp) (by simp) (by simp)] at h'
         cases h'
       · rw [(enter_old (hw.lt _ (hp v (.inl h)).2)).2.1] at hb
         exact .inr ⟨h, hb⟩
@@ -870,10 +876,10 @@ theorem inv_enter {X : Ctx} (hXD : X.D = D) (hXf : X.fp = st.next) (hw : WF st)
     rw [(enter_old (hmc c hc)).2.1]; exact hu c hc
   · simp [Abs.entry, h1] at h3
   · exfalso
-    have hd : ∃ t, X.D[i]? = some t ∧ t ≠ .bor ∧ t ≠ .out ∧ t ≠ .sh ∧ t ≠ .ex := by
-      rcases h with h | h <;> exact ⟨_, h, by simp, by simp, by simp, by simp⟩
-    obtain ⟨t, hd, h1, h2, h3, h4⟩ := hd
-    rw [hXf, (enter_new hd).2.1, hv i t hd h1 h2 h3 h4] at hb; cases hb
+    have hd : ∃ t, X.D[i]? = some t ∧ t ≠ .bor ∧ t ≠ .out ∧ t ≠ .sh ∧ t ≠ .ex ∧ t ≠ .oout := by
+      rcases h with h | h <;> exact ⟨_, h, by simp, by simp, by simp, by simp, by simp⟩
+    obtain ⟨t, hd, h1, h2, h3, h4, h5⟩ := hd
+    rw [hXf, (enter_new hd).2.1, hv i t hd h1 h2 h3 h4 h5] at hb; cases hb
 
 theorem leave_out {st : St} {fp W b : Nat} (h : b < fp ∨ fp + W ≤ b) :
     (leave st fp W).alive b = st.alive b := by
@@ -936,16 +942,18 @@ theorem killAll_some {vs : List Nat} {A : Abs} {v : Nat} {L : List Loan}
     · exact h4 u hu
 
 theorem mem_exArgs {as : Args} {v : Nat} :
-    v ∈ exArgs as ↔ ∃ (i : Nat) (ne : Bool), as[i]? = some ((.ex, ne), v) := by
+    v ∈ exArgs as ↔ ∃ (i : Nat) (ne : Bool) (t : Ty), (t = .ex ∨ t = .oout) ∧
+      as[i]? = some ((t, ne), v) := by
   unfold exArgs
   rw [List.mem_filterMap]
   constructor
   · rintro ⟨⟨⟨t, ne⟩, w⟩, hm, h⟩
     obtain ⟨i, hi⟩ := List.mem_iff_getElem?.mp hm
-    by_cases ht : t = .ex
-    · subst ht; simp at h; subst h; exact ⟨i, ne, hi⟩
+    by_cases ht : t = .ex ∨ t = .oout
+    · simp only [ht, ite_true, Option.some.injEq] at h; subst h; exact ⟨i, ne, t, ht, hi⟩
     · simp [ht] at h
-  · rintro ⟨i, ne, h⟩; exact ⟨_, List.mem_iff_getElem?.mpr ⟨i, h⟩, by simp⟩
+  · rintro ⟨i, ne, t, ht, h⟩
+    exact ⟨_, List.mem_iff_getElem?.mpr ⟨i, h⟩, by simp [ht]⟩
 
 theorem mem_outArgs {as : Args} {v : Nat} :
     v ∈ outArgs as ↔ ∃ (i : Nat) (ne : Bool), as[i]? = some ((.out, ne), v) := by
@@ -961,16 +969,16 @@ theorem mem_outArgs {as : Args} {v : Nat} :
 
 /-- Two object arguments in different places with the same variable count twice. -/
 theorem count_objs : ∀ (as : Args) (i j : Nat) (p q : (Ty × Bool) × Nat), i ≠ j →
-    as[i]? = some p → as[j]? = some q → (p.1.1 = .sh ∨ p.1.1 = .ex) →
-    (q.1.1 = .sh ∨ q.1.1 = .ex) → p.2 = q.2 → 2 ≤ (objArgs as).count p.2
+    as[i]? = some p → as[j]? = some q → (p.1.1 = .sh ∨ p.1.1 = .ex ∨ p.1.1 = .oout) →
+    (q.1.1 = .sh ∨ q.1.1 = .ex ∨ q.1.1 = .oout) → p.2 = q.2 → 2 ≤ (objArgs as).count p.2
   | [], i, _, _, _, _, h, _, _, _, _ => by simp at h
   | a :: as, i, j, p, q, hij, hi, hj, hp, hq, he => by
     have one : ∀ (as : Args) (k : Nat) (r : (Ty × Bool) × Nat), as[k]? = some r →
-        (r.1.1 = .sh ∨ r.1.1 = .ex) → 1 ≤ (objArgs as).count r.2 := by
+        (r.1.1 = .sh ∨ r.1.1 = .ex ∨ r.1.1 = .oout) → 1 ≤ (objArgs as).count r.2 := by
       intro as k r h hr
       rw [Nat.succ_le_iff, List.count_pos_iff]
       exact List.mem_filterMap.mpr ⟨r, List.mem_iff_getElem?.mpr ⟨k, h⟩, by simp [hr]⟩
-    have cons : ∀ (r : (Ty × Bool) × Nat), (r.1.1 = .sh ∨ r.1.1 = .ex) →
+    have cons : ∀ (r : (Ty × Bool) × Nat), (r.1.1 = .sh ∨ r.1.1 = .ex ∨ r.1.1 = .oout) →
         objArgs (r :: as) = r.2 :: objArgs as := by intro r hr; simp [objArgs, hr]
     cases i with
     | zero =>
@@ -1004,7 +1012,7 @@ theorem count_objs : ∀ (as : Args) (i j : Nat) (p q : (Ty × Bool) × Nat), i 
 structure CallOK (D : List Ty) (A : Abs) (F : Fn) (args : List Nat) (A2 : Abs) (src : List Loan) :
     Prop where
   len : args.length = F.params.length
-  typed : ∀ p ∈ F.params.zip args, argOK D p.1.1 p.2 = true
+  typed : ∀ p ∈ F.params.zip args, argOK Rules.full D p.1.1 p.2 = true
   live : ∀ p ∈ F.params.zip args,
     argLive (killAll (exArgs (F.params.zip args)) (kill .glob A)) p = true
   once : ∀ v ∈ exArgs (F.params.zip args), (objArgs (F.params.zip args)).count v = 1
@@ -1085,7 +1093,7 @@ theorem zip_of {F : Fn} {args : List Nat} (hl : args.length = F.params.length) {
   exact ⟨F.params[i].2, args[i], by rw [List.getElem?_zip_eq_some]; exact ⟨h1, h2⟩,
     by simp [Fn.noesc, h1]⟩
 
-theorem argOK_out {D : List Ty} {v : Nat} (h : argOK D .out v = true) :
+theorem argOK_out {D : List Ty} {v : Nat} (h : argOK Rules.full D .out v = true) :
     D[v]? = some .bor ∨ D[v]? = some .vown ∨ D[v]? = some .out := by
   unfold argOK at h
   revert h
@@ -1095,7 +1103,8 @@ theorem argOK_out {D : List Ty} {v : Nat} (h : argOK D .out v = true) :
   · cases h
   · cases t <;> simp at h ⊢
 
-theorem argOK_bor {D : List Ty} {v : Nat} (h : argOK D .bor v = true) : D[v]? = some .bor := by
+theorem argOK_bor {D : List Ty} {v : Nat} (h : argOK Rules.full D .bor v = true) :
+    D[v]? = some .bor := by
   unfold argOK at h
   revert h
   generalize D[v]? = o
@@ -1104,16 +1113,17 @@ theorem argOK_bor {D : List Ty} {v : Nat} (h : argOK D .bor v = true) : D[v]? = 
   · cases h
   · cases t <;> simp at h ⊢
 
-theorem argOK_obj {D : List Ty} {v : Nat} {t : Ty} (ht : t = .sh ∨ t = .ex)
-    (h : argOK D t v = true) : D[v]? = some .own ∨ ((D[v]? = some .sh ∨ D[v]? = some .ex) ∧
-      (t = .ex → D[v]? = some .ex)) := by
+theorem argOK_obj {D : List Ty} {v : Nat} {t : Ty} (ht : t = .sh ∨ t = .ex ∨ t = .oout)
+    (h : argOK Rules.full D t v = true) : D[v]? = some .own ∨
+      ((D[v]? = some .sh ∨ D[v]? = some .ex ∨ D[v]? = some .oout) ∧
+      (t = .ex ∨ t = .oout → D[v]? = some .ex ∨ D[v]? = some .oout)) := by
   unfold argOK at h
   revert h
   generalize D[v]? = o
   intro h
   rcases o with _ | s
-  · rcases ht with rfl | rfl <;> cases h
-  · rcases ht with rfl | rfl <;> cases s <;> simp at h ⊢
+  · rcases ht with rfl | rfl | rfl <;> cases h
+  · rcases ht with rfl | rfl | rfl <;> cases s <;> simp [Rules.full] at h ⊢
 
 set_option maxHeartbeats 1000000 in
 /-- A call, from the callee's body check alone: the body is run with the
@@ -1197,9 +1207,10 @@ theorem call_ok {P : List Fn} {X : Ctx} {A A' : Abs} {st : St} {f : Nat} {F : Fn
       rw [he, (hI.tgt v (.inl h)).1] at hv
       exact ⟨_, hv, .inr (.inr ⟨h, rfl⟩)⟩
   have hobj : ∀ {i : Nat} {t : Ty} {ne : Bool} {v : Nat},
-      (F.params.zip args)[i]? = some ((t, ne), v) → (t = .sh ∨ t = .ex) →
+      (F.params.zip args)[i]? = some ((t, ne), v) → (t = .sh ∨ t = .ex ∨ t = .oout) →
       ∃ c, vals[i]? = some (.ptr c) ∧ OCell X v c ∧
-        (t = .ex → X.D[v]? = some .own ∨ X.D[v]? = some .ex) := by
+        (t = .ex ∨ t = .oout → X.D[v]? = some .own ∨ X.D[v]? = some .ex ∨
+          X.D[v]? = some .oout) := by
     intro i t ne v hz hte
     have hzs := zip_spec (D := X.D) (fp := X.fp) (st := st) hz
     rw [hvals] at hzs
@@ -1209,10 +1220,10 @@ theorem call_ok {P : List Fn} {X : Ctx} {A A' : Abs} {st : St} {f : Nat} {F : Fn
     have hd := argOK_obj hte ht
     rcases hd with hd | ⟨hd, hx⟩
     · refine ⟨X.fp + v, ?_, .inl ⟨hd, rfl⟩, fun _ => .inl hd⟩
-      rw [hv]; rcases hte with rfl | rfl <;> simp [argVal, hd]
+      rw [hv]; rcases hte with rfl | rfl | rfl <;> simp [argVal, hd]
     · refine ⟨X.a v, ?_, .inr ⟨hd, rfl⟩, fun h => .inr (hx h)⟩
       rw [hv, ← (hI.tgt v (.inr hd)).1]
-      rcases hte with rfl | rfl <;> rcases hd with hd | hd <;> simp [argVal, hd]
+      rcases hte with rfl | rfl | rfl <;> rcases hd with hd | hd | hd <;> simp [argVal, hd]
   -- The callee's frame.
   let a' : Nat → Nat := fun i => match vals[i]? with | some (.ptr c) => c | _ => 0
   have ha' : ∀ {i c : Nat}, vals[i]? = some (.ptr c) → a' i = c := by
@@ -1224,11 +1235,12 @@ theorem call_ok {P : List Fn} {X : Ctx} {A A' : Abs} {st : St} {f : Nat} {F : Fn
   let M0 : Nat → Prop := fun c => c = 0 ∨ ∃ v ∈ exArgs as, OCell X v c
   let W0 : Nat → Prop := fun c => ∃ v ∈ outArgs as, CCell X st v c
   let B := killAll (exArgs as) (kill .glob A)
-  have hexown : ∀ v ∈ exArgs as, X.D[v]? = some .own ∨ X.D[v]? = some .ex := by
+  have hexown : ∀ v ∈ exArgs as,
+      X.D[v]? = some .own ∨ X.D[v]? = some .ex ∨ X.D[v]? = some .oout := by
     intro v hv
-    obtain ⟨i, ne, hz⟩ := mem_exArgs.mp hv
-    obtain ⟨_, _, _, h⟩ := hobj hz (.inr rfl)
-    exact h rfl
+    obtain ⟨i, ne, t, ht, hz⟩ := mem_exArgs.mp hv
+    obtain ⟨_, _, _, h⟩ := hobj hz (.inr ht)
+    exact h ht
   have hM : MOK X M0 := by
     rintro c (rfl | ⟨v, hv, ho⟩)
     · exact .inl (.inl rfl)
@@ -1237,7 +1249,7 @@ theorem call_ok {P : List Fn} {X : Ctx} {A A' : Abs} {st : St} {f : Nat} {F : Fn
         · exact .inr ⟨v, .inl h, ho⟩
         · rw [h] at h'; simp at h'
       · rcases ho with ⟨h', _⟩ | ⟨_, ho⟩
-        · rw [h] at h'; cases h'
+        · rcases h with h | h <;> rw [h] at h' <;> cases h'
         · exact .inl (.inr ⟨v, h, ho⟩)
   have hck : ∀ {v c : Nat}, CCell X st v c → (st.kind c = .bvar ∨ st.kind c = .hview) ∧
       st.alive c = true ∧ (WC X c ∨ X.fp ≤ c) := by
@@ -1273,12 +1285,21 @@ theorem call_ok {P : List Fn} {X : Ctx} {A A' : Abs} {st : St} {f : Nat} {F : Fn
     have := hC.live _ (hmem hz)
     simp only [argLive, hp, ite_true] at this
     exact Option.isSome_iff_exists.mp this
+  -- An exclusive or owner out parameter of the callee.
+  have hexp : ∀ {i : Nat}, (F.tys[i]? = some .ex ∨ F.tys[i]? = some .oout) →
+      ∃ t ne v, (t = .ex ∨ t = .oout) ∧ (F.params.zip args)[i]? = some ((t, ne), v) := by
+    intro i hi
+    obtain ⟨t, hi, hte⟩ : ∃ t, F.tys[i]? = some t ∧ (t = .ex ∨ t = .oout) := by
+      rcases hi with hi | hi <;> exact ⟨_, hi, by simp⟩
+    obtain ⟨ne, v, hz, _⟩ := zip_of hC.len hi (hparam hi (by rcases hte with rfl | rfl <;> rfl))
+    exact ⟨t, ne, v, hte, hz⟩
   have hMC : ∀ c, MC Y c → M0 c := by
     rintro c (rfl | ⟨i, hi, rfl⟩)
     · exact .inl rfl
-    · obtain ⟨ne, v, hz, _⟩ := zip_of hC.len hi (hparam hi rfl)
-      obtain ⟨c, hv, ho, _⟩ := hobj hz (.inr rfl)
-      exact .inr ⟨v, mem_exArgs.mpr ⟨i, ne, hz⟩, by show OCell X v (a' i); rw [ha' hv]; exact ho⟩
+    · obtain ⟨t, ne, v, hte, hz⟩ := hexp hi
+      obtain ⟨c, hv, ho, _⟩ := hobj hz (.inr hte)
+      exact .inr ⟨v, mem_exArgs.mpr ⟨i, ne, t, hte, hz⟩,
+        by show OCell X v (a' i); rw [ha' hv]; exact ho⟩
   have hWC : ∀ c, WC Y c → W0 c := by
     rintro c ⟨i, hi, rfl⟩
     obtain ⟨ne, v, hz, _⟩ := zip_of hC.len hi (hparam hi rfl)
@@ -1302,7 +1323,7 @@ theorem call_ok {P : List Fn} {X : Ctx} {A A' : Abs} {st : St} {f : Nat} {F : Fn
       rw [ha' hv'] at hv
       exact ⟨ne, v, _, L, hz, hne, ht, .inr rfl, hL, hI.val v c hcc L b (hnk hL).2 hv⟩
   have hInvY : Inv Y (Abs.entry F.tys) (enter st F.tys vals) := by
-    refine inv_enter rfl rfl hI.wf (fun i t ht h1 h2 h3 h4 => ?_) (fun i hi => ?_) (fun i hi => ?_)
+    refine inv_enter rfl rfl hI.wf (fun i t ht h1 h2 h3 h4 h5 => ?_) (fun i hi => ?_) (fun i hi => ?_)
       (fun i hi => ?_) (fun i j hi hj hij => ?_) (fun i b h => ?_)
     · exact hlocal ht (by cases t <;> simp_all [paramTy])
     · rcases hi with hi | hi
@@ -1310,15 +1331,15 @@ theorem call_ok {P : List Fn} {X : Ctx} {A A' : Abs} {st : St} {f : Nat} {F : Fn
         obtain ⟨c, hv, hcc⟩ := hout hz
         show vals[i]? = some (.ptr (a' i)) ∧ st.alive (a' i) = true
         rw [ha' hv]; exact ⟨hv, (hck hcc).2.1⟩
-      · have : ∃ t, F.tys[i]? = some t ∧ localTy t = false ∧ (t = .sh ∨ t = .ex) := by
-          rcases hi with hi | hi <;> exact ⟨_, hi, rfl, by simp⟩
+      · have : ∃ t, F.tys[i]? = some t ∧ localTy t = false ∧ (t = .sh ∨ t = .ex ∨ t = .oout) := by
+          rcases hi with hi | hi | hi <;> exact ⟨_, hi, rfl, by simp⟩
         obtain ⟨t, hi, hl, hte⟩ := this
         obtain ⟨ne, v, hz, _⟩ := zip_of hC.len hi (hparam hi hl)
         obtain ⟨c, hv, ho, _⟩ := hobj hz hte
         show vals[i]? = some (.ptr (a' i)) ∧ st.alive (a' i) = true
         rw [ha' hv]; exact ⟨hv, (hI.ocell ho).2⟩
-    · have : ∃ t, F.tys[i]? = some t ∧ localTy t = false ∧ (t = .sh ∨ t = .ex) := by
-        rcases hi with hi | hi <;> exact ⟨_, hi, rfl, by simp⟩
+    · have : ∃ t, F.tys[i]? = some t ∧ localTy t = false ∧ (t = .sh ∨ t = .ex ∨ t = .oout) := by
+        rcases hi with hi | hi | hi <;> exact ⟨_, hi, rfl, by simp⟩
       obtain ⟨t, hi, hl, hte⟩ := this
       obtain ⟨ne, v, hz, _⟩ := zip_of hC.len hi (hparam hi hl)
       obtain ⟨c, hv, ho, _⟩ := hobj hz hte
@@ -1329,19 +1350,19 @@ theorem call_ok {P : List Fn} {X : Ctx} {A A' : Abs} {st : St} {f : Nat} {F : Fn
       obtain ⟨c, hv, hcc⟩ := hout hz
       show st.kind (a' i) = .bvar ∨ st.kind (a' i) = .hview
       rw [ha' hv]; exact (hck hcc).1
-    · have : ∃ t, F.tys[j]? = some t ∧ localTy t = false ∧ (t = .sh ∨ t = .ex) := by
-        rcases hj with hj | hj <;> exact ⟨_, hj, rfl, by simp⟩
+    · have : ∃ t, F.tys[j]? = some t ∧ localTy t = false ∧ (t = .sh ∨ t = .ex ∨ t = .oout) := by
+        rcases hj with hj | hj | hj <;> exact ⟨_, hj, rfl, by simp⟩
       obtain ⟨t, hj, hl, hte⟩ := this
-      obtain ⟨ne, v, hz, _⟩ := zip_of hC.len hi (hparam hi rfl)
+      obtain ⟨s, ne, v, hse, hz⟩ := hexp hi
       obtain ⟨ne', w, hz', _⟩ := zip_of hC.len hj (hparam hj hl)
-      obtain ⟨c, hv, ho, hx⟩ := hobj hz (.inr rfl)
+      obtain ⟨c, hv, ho, hx⟩ := hobj hz (.inr hse)
       obtain ⟨c', hv', ho', _⟩ := hobj hz' hte
       show a' i ≠ a' j
       rw [ha' hv, ha' hv']
       rintro rfl
-      have hvw := hI.ocell_inj ho ho' (hx rfl)
-      have h2 := count_objs _ i j _ _ hij hz hz' (.inr rfl) hte hvw
-      have h1 := hC.once v (mem_exArgs.mpr ⟨i, ne, hz⟩)
+      have hvw := hI.ocell_inj ho ho' (hx hse)
+      have h2 := count_objs _ i j _ _ hij hz hz' (.inr hse) hte hvw
+      have h1 := hC.once v (mem_exArgs.mpr ⟨i, ne, s, hse, hz⟩)
       simp only at h2
       omega
     · have hq : Y.Q i b := h
@@ -1417,8 +1438,8 @@ theorem call_ok {P : List Fn} {X : Ctx} {A A' : Abs} {st : St} {f : Nat} {F : Fn
       simp only [exitOK, Rules.full, Bool.not_true, Bool.false_or] at hxl
       split at hxl
       · rename_i hty
-        have : ∃ t, F.tys[j]? = some t ∧ localTy t = false ∧ (t = .sh ∨ t = .ex) := by
-          rcases hty with hi | hi <;> exact ⟨_, hi, rfl, by simp⟩
+        have : ∃ t, F.tys[j]? = some t ∧ localTy t = false ∧ (t = .sh ∨ t = .ex ∨ t = .oout) := by
+          rcases hty with hi | hi | hi <;> exact ⟨_, hi, rfl, by simp⟩
         obtain ⟨t, hj, hlo, hte⟩ := this
         obtain ⟨ne, v, hz, hne⟩ := zip_of hC.len hj (hparam hj hlo)
         obtain ⟨c', hv, ho', _⟩ := hobj hz hte
@@ -1430,7 +1451,7 @@ theorem call_ok {P : List Fn} {X : Ctx} {A A' : Abs} {st : St} {f : Nat} {F : Fn
         subst hcc
         refine ⟨ha2, by rw [hk2]; exact hkb, .own v, hsrc hz _ ?_, c, ho', by rw [hc2]; exact hc⟩
         rw [hne] at hxl
-        rcases hte with rfl | rfl <;> simp_all [argSrc, Rules.full]
+        rcases hte with rfl | rfl | rfl <;> simp_all [argSrc, Rules.full]
       · cases hxl
   have hccs : ∀ {v c : Nat}, CCell X st2 v c → CCell X st v c := by
     intro v c hcc
@@ -1566,13 +1587,13 @@ theorem reach_post {X : Ctx} {A : Abs} {st : St} {v : Val} {g : Nat → Out}
   | ptr b => simp only [St.reach, ha b rfl, ite_true]; exact hg b rfl
 
 theorem ownCell_post {X : Ctx} {A A' : Abs} {st : St} (hI : Inv X A st) {v : Nat} {g : Nat → Out}
-    (hd : X.D[v]? = some .own ∨ X.D[v]? = some .sh ∨ X.D[v]? = some .ex)
+    (hd : X.D[v]? = some .own ∨ X.D[v]? = some .sh ∨ X.D[v]? = some .ex ∨ X.D[v]? = some .oout)
     (hg : ∀ c, OCell X v c → Post X A' st (g c)) : Post X A' st (ownCell X.D X.fp st v g) := by
   rcases hd with hd | hd
   · simp only [ownCell, hd]; exact hg _ (.inl ⟨hd, rfl⟩)
   · have ht := hI.tgt v (.inr hd)
     have : ownCell X.D X.fp st v g = st.reach (st.cont (X.fp + v)) g := by
-      rcases hd with hd | hd <;> simp only [ownCell, hd]
+      rcases hd with hd | hd | hd <;> simp only [ownCell, hd]
     rw [this]
     refine reach_post (fun b hb => ?_) (fun b hb => ?_) <;> rw [ht.1] at hb <;> cases hb
     · exact ht.2.1
@@ -1661,11 +1682,13 @@ theorem exec_ok (P : List Fn) (hP : ∀ F ∈ P, chkFn Rules.full P F = true) :
     split at hc <;> cases hc
     rename_i h
     simp only [exec]
-    rcases h with h | h | h
+    rcases h with h | h | h | h
     · refine ownCell_post hI (.inl h) fun c ho => ?_
       exact free_post hI (l := .own v) ⟨ho, .inl h⟩ (hI.ocell ho).1 (hI.ocell ho).2
-    · refine ownCell_post hI (.inr (.inr h)) fun c ho => ?_
-      exact free_post hI (l := .own v) ⟨ho, .inr h⟩ (hI.ocell ho).1 (hI.ocell ho).2
+    · refine ownCell_post hI (.inr (.inr (.inl h))) fun c ho => ?_
+      exact free_post hI (l := .own v) ⟨ho, .inr (.inl h)⟩ (hI.ocell ho).1 (hI.ocell ho).2
+    · refine ownCell_post hI (.inr (.inr (.inr h))) fun c ho => ?_
+      exact free_post hI (l := .own v) ⟨ho, .inr (.inr h)⟩ (hI.ocell ho).1 (hI.ocell ho).2
     · simp only [ownCell, h]
       have hf := hI.fr v _ h
       unfold freeCell

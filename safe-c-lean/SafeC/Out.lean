@@ -34,6 +34,9 @@ inductive Ty where
   | sh
   /-- Parameter `struct own *_Exclusive s`. -/
   | ex
+  /-- Parameter `int *_Owned _Nullable *p`, an owner out parameter: points at
+  an owner cell of the caller, which the callee may read, free and refill. -/
+  | oout
   deriving DecidableEq, Repr
 
 /-- What a block is. Ghost: the proof reads it, and it names the UB. -/
@@ -48,7 +51,7 @@ def Ty.kind : Ty → Kind
   | .bor => .bvar
   | .own => .ocell
   | .vown => .vcell
-  | .alias _ | .out | .sh | .ex => .pcell
+  | .alias _ | .out | .sh | .ex | .oout => .pcell
 
 structure St where
   alive : Nat → Bool
@@ -170,7 +173,9 @@ def ownCell (D : List Ty) (fp : Nat) (st : St) (v : Nat) (f : Nat → Out) : Out
 /-- What is passed for a parameter of type `pt` when the argument is `v`. -/
 def argVal (D : List Ty) (fp : Nat) (st : St) (pt : Ty) (v : Nat) : Val :=
   match pt, D[v]? with
-  | .out, some .bor | .sh, some .own | .ex, some .own => .ptr (fp + v)
+  | .out, some .bor | .sh, some .own | .ex, some .own | .oout, some .own => .ptr (fp + v)
+  -- `&b` for a plain borrow `b`: only rule `ooutOwner` keeps it out.
+  | .oout, some .bor => .ptr (fp + v)
   | _, _ => st.cont (fp + v)
 
 /-- Enter a frame of `W` variables at `st.next`, the first ones holding `vals`. -/
@@ -262,9 +267,15 @@ structure Rules where
   /-- 13. A read through a pointer to views sees what the owner's views
   borrow now, not what they did when the pointer was made. -/
   aliasCurrent : Bool
+  /-- 14. A call ends every borrow of what its exclusive and owner out
+  arguments own. -/
+  callEndsOwned : Bool
+  /-- 15. An owner out argument is `&x` of an owner, or an owner parameter
+  passed on, never the address of a plain borrow. -/
+  ooutOwner : Bool
 
 def Rules.full : Rules :=
-  ⟨true, true, true, true, true, true, true, true, true, true, true, true, true, true⟩
+  ⟨true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true⟩
 
 /-! ## Checker
 
@@ -294,20 +305,24 @@ def join (A B : Abs) : Abs := fun v =>
   | _, _ => none
 
 /-- `p = (pt, noesc)` accepts argument `v`. -/
-def argOK (D : List Ty) (pt : Ty) (v : Nat) : Bool :=
+def argOK (R : Rules) (D : List Ty) (pt : Ty) (v : Nat) : Bool :=
   match pt, D[v]? with
   | .bor, some .bor => true
   | .out, some .bor | .out, some .vown | .out, some .out => true
-  | .sh, some .own | .sh, some .sh | .sh, some .ex => true
-  | .ex, some .own | .ex, some .ex => true
+  | .sh, some .own | .sh, some .sh | .sh, some .ex | .sh, some .oout => true
+  | .ex, some .own | .ex, some .ex | .ex, some .oout => true
+  | .oout, some .own | .oout, some .ex | .oout, some .oout => true
+  | .oout, some .bor => !R.ooutOwner
   | _, _ => false
 
 abbrev Args := List ((Ty × Bool) × Nat)
 
-def exArgs (as : Args) : List Nat := as.filterMap fun p => if p.1.1 = .ex then some p.2 else none
+/-- The arguments the callee may free or refill: exclusive and owner out. -/
+def exArgs (as : Args) : List Nat :=
+  as.filterMap fun p => if p.1.1 = .ex ∨ p.1.1 = .oout then some p.2 else none
 def outArgs (as : Args) : List Nat := as.filterMap fun p => if p.1.1 = .out then some p.2 else none
 def objArgs (as : Args) : List Nat :=
-  as.filterMap fun p => if p.1.1 = .sh ∨ p.1.1 = .ex then some p.2 else none
+  as.filterMap fun p => if p.1.1 = .sh ∨ p.1.1 = .ex ∨ p.1.1 = .oout then some p.2 else none
 
 def killAll (vs : List Nat) (A : Abs) : Abs := vs.foldr (fun v A => kill (.own v) A) A
 
@@ -325,7 +340,7 @@ def chkCall (R : Rules) (D : List Ty) (A : Abs) (F : Fn) (args : List Nat) (ret 
     Option Abs :=
   let as := F.params.zip args
   let A0 := if R.callEndsGlobal then kill .glob A else A
-  let A1 := killAll (exArgs as) A0
+  let A1 := if R.callEndsOwned then killAll (exArgs as) A0 else A0
   let B := if R.argsApart then A1 else A
   let src := as.flatMap (argSrc R B)
   let outs := outArgs as
@@ -333,7 +348,7 @@ def chkCall (R : Rules) (D : List Ty) (A : Abs) (F : Fn) (args : List Nat) (ret 
   let A2 : Abs := fun v =>
     if R.flowOut && (decide (v ∈ outs) || (R.outsMayAlias && anyOut && decide (D[v]? = some .out)))
     then (A1 v).map (src ++ ·) else A1 v
-  if args.length = F.params.length ∧ as.all (fun p => argOK D p.1.1 p.2) ∧
+  if args.length = F.params.length ∧ as.all (fun p => argOK R D p.1.1 p.2) ∧
       as.all (argLive B) ∧
       (R.argsApart = true → (exArgs as).all (fun v => (objArgs as).count v = 1)) then
     match ret with
@@ -353,12 +368,15 @@ def chk (R : Rules) (P : List Fn) (D : List Ty) : Abs → Stmt → Option Abs
     if D[x]? = some .bor ∧ D[y]? = some .bor ∧ (A y).isSome then some (upd A x (A y)) else none
   | A, .deref x => if D[x]? = some .bor ∧ (A x).isSome then some A else none
   | A, .new v =>
-    if D[v]? = some .own ∨ D[v]? = some .ex then some (kill (.own v) A) else none
+    if D[v]? = some .own ∨ D[v]? = some .ex ∨ D[v]? = some .oout then some (kill (.own v) A)
+    else none
   | A, .free v =>
-    if D[v]? = some .own ∨ D[v]? = some .ex ∨ D[v]? = some .vown then some (kill (.own v) A)
+    if D[v]? = some .own ∨ D[v]? = some .ex ∨ D[v]? = some .oout ∨ D[v]? = some .vown then
+      some (kill (.own v) A)
     else none
   | A, .get x v =>
-    if D[x]? = some .bor ∧ (D[v]? = some .own ∨ D[v]? = some .sh ∨ D[v]? = some .ex) then
+    if D[x]? = some .bor ∧
+        (D[v]? = some .own ∨ D[v]? = some .sh ∨ D[v]? = some .ex ∨ D[v]? = some .oout) then
       some (upd A x (some [.own v])) else none
   | A, .newG => some (kill .glob A)
   | A, .freeG => some (kill .glob A)
@@ -407,7 +425,8 @@ def Fn.noesc (F : Fn) (v : Nat) : Bool := ((F.params[v]?).map (·.2)).getD false
 def exitOK (R : Rules) (F : Fn) (isRet : Bool) : Loan → Bool
   | .par v => !R.noEscapeChecked || F.tys[v]? == some .out || !F.noesc v
   | .own v =>
-    if F.tys[v]? = some .sh ∨ F.tys[v]? = some .ex then !R.noEscapeChecked || !F.noesc v
+    if F.tys[v]? = some .sh ∨ F.tys[v]? = some .ex ∨ F.tys[v]? = some .oout then
+      !R.noEscapeChecked || !F.noesc v
     else !R.noLocalOut
   | .addr _ => !R.noLocalOut
   | .glob => if isRet then !R.noGlobalReturn else !R.noGlobalOut
@@ -420,7 +439,7 @@ def Abs.entry (D : List Ty) : Abs := fun v =>
   | _ => some []
 
 def paramTy : Ty → Bool
-  | .bor | .out | .sh | .ex => true
+  | .bor | .out | .sh | .ex | .oout => true
   | _ => false
 
 def localTy : Ty → Bool
