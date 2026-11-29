@@ -18,6 +18,13 @@ cp "$H/judge-selftest.c" .
 v=$(CC_SAFEC="$H/plain-cc.sh" bash "$H/blind3/judge.sh" judge-selftest.c 2>/dev/null </dev/null)
 case "$v" in HOLE*) ;; *) echo "judge self-test: a double free was judged '$v', not HOLE"; exit 1;; esac
 rm judge-selftest.c
+# The prelude every a/b/c program starts with compiles on its own: when it did not
+# (it used a pointer-to-pointer parameter the language dropped), every one of
+# those programs was rejected by it and none could find a hole.
+printf '#include "pre.h"\nint main(void) { return 0; }\n' > pre-only.c
+"$CC_SAFEC" -fsafe-c ${SDKROOT:+-isysroot "$SDKROOT"} -fsyntax-only -D_Exclusive= -D_View= -D_Unchecked= -I "$H" pre-only.c >pre.err 2>&1 ||
+  { echo "pre.h does not compile under Safe C:"; grep error pre.err | head -3; exit 1; }
+rm pre-only.c pre.err
 for x in a b c; do
   awk -v pre="$H/pre.h" '/^\/\/\/\//{f=$2".c"; while((getline l < pre)>0) print l > f; close(pre); next}{print > f}' "$H/$x.txt"
 done
