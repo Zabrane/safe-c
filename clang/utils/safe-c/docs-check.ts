@@ -1,5 +1,5 @@
 // The C in the docs compiles as they say: every example in safe-c-docs/examples.md gives the error printed
-// under it (or none, under "Code that compiles"), the README's program builds and runs, and each
+// under it (or none, under "Code that compiles"), the overview's program builds and runs and its editor bug gives the error it shows, and each
 // program in try/ gives the errors written under its lines.
 //   bun clang/utils/safe-c/docs-check.ts      (SAFEC= another compiler)
 import { readFileSync, writeFileSync, mkdtempSync } from "fs";
@@ -52,9 +52,9 @@ for (let i = 1; i < blocks.length; i++) {
   report(`examples.md: ${title}`, ok, `wanted "${want}", got ${JSON.stringify(errors.map(bare))}`);
 }
 
-// README: its editor bug, planted in safe-c-std/programs/edit.c, gives the error and notes the README shows.
+// Overview: its editor bug, planted in safe-c-std/programs/edit.c, gives the error and notes the overview shows.
 {
-  const readme = readFileSync(join(root, "README.md"), "utf8");
+  const readme = readFileSync(join(root, "safe-c-docs/overview.md"), "utf8");
   const blocks = [...readme.matchAll(/```(\w*)\n([\s\S]*?)```/g)];
   const enter = "case '\\n':";
   const bug = blocks.find((m) => m[1] === "c" && m[2].includes(enter))?.[2] ?? "";
@@ -68,7 +68,7 @@ for (let i = 1; i < blocks.length; i++) {
   const r = Bun.spawnSync([cc, "-fsafe-c", "-isysroot", sdk, "-I", join(root, "safe-c-std/programs"), "-fsyntax-only", "edit.c"], { cwd: dir });
   const diag = (t: string) => [...t.matchAll(/^\S*edit\.c:\d+:\d+: (?:error|note): .*$/gm)].map((m) => m[0].replace(/^\S*edit\.c/, "edit.c"));
   const got = diag(r.stderr.toString()), want = diag(shown);
-  report("README: the editor bug", once && want.length > 0 && JSON.stringify(got) === JSON.stringify(want),
+  report("overview: the editor bug", once && want.length > 0 && JSON.stringify(got) === JSON.stringify(want),
     once ? JSON.stringify(got) : "edit.c has no single Enter line to plant the bug at");
 }
 
