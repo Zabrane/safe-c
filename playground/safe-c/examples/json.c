@@ -6,12 +6,12 @@ int main(void) {
   struct json j = {0};
   size_t stop = 0;
   if (!json_parse(&j, STR("[{\"name\":\"Ada\"},{\"name\":\"Linus\"}]"), &stop)) {
-    printf("not JSON, at byte %zu\n", stop);
     json_free(&j);  // empty already, but the checker wants it said
     return 1;
   }
+  size_t letters = 0;
   for (size_t p = json_first(&j, 0); p; p = json_at(&j, p).next)
-    str_write(json_text(&j, json_get(&j, p, STR("name"))), "\n", stdout);
+    letters += json_text(&j, json_get(&j, p, STR("name"))).len;
   json_free(&j);
-  return 0;
+  return letters == 8 ? 0 : 1;
 }

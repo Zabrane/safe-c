@@ -10,11 +10,10 @@ int main(void) {
     if (str_int(str_trim(str_before(rest, ',')), &n) == STR_OK)  // "x" is skipped
       total += n;
   }
-  printf("total %ld\n", total);
 
   struct text t = {0};
   if (!text_add(&t, "hello", 5)) { text_free(&t); return 1; }
-  str_write(text_str(&t), "\n", stdout);
+  int same = str_eq(text_str(&t), STR("hello"));
   text_free(&t);  // try deleting this line: a leak is an error
-  return 0;
+  return same && total == 27 ? 0 : 1;
 }

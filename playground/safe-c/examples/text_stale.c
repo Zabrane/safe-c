@@ -6,7 +6,7 @@ int main(void) {
   if (!text_add(&t, "hello", 5)) { text_free(&t); return 1; }
   struct str s = text_str(&t);      // a view of t's bytes
   if (!text_add(&t, " world", 6)) { text_free(&t); return 1; }  // may realloc them
-  str_write(s, "\n", stdout);       // error: s points into the old bytes
+  int first = s.len ? s.p[0] : 0;   // error: s points into the old bytes
   text_free(&t);
-  return 0;
+  return first;
 }
