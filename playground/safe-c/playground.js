@@ -123,10 +123,16 @@ function setVerdict(k, cls, text) {
   el.textContent = text;
 }
 
+// Whether Safe C rejected the code last shown, so plain clang accepting it can be marked as the miss.
+let safeRejected = false;
+
 function show(k, r) {
   const errors = r.output.split('\n').filter((l) => /^(.*?:\d+:\d+: )?(fatal )?error: /.test(l)).length;
-  if (r.exitCode === 0 && errors === 0) setVerdict(k, 'accepted', 'accepted');
-  else setVerdict(k, 'rejected', `rejected: ${errors || 1} error${errors === 1 ? '' : 's'}`);
+  const ok = r.exitCode === 0 && errors === 0;
+  if (k === 'safe') safeRejected = !ok;
+  if (!ok) setVerdict(k, 'rejected', `rejected: ${errors || 1} error${errors === 1 ? '' : 's'}`);
+  else if (k === 'plain' && safeRejected) setVerdict(k, 'missed', 'accepted: nothing caught');
+  else setVerdict(k, 'accepted', 'accepted');
   const out = r.output.trim();
   $(`out-${k}`).innerHTML = out ? render(out) : '<span class="dim">no errors, no warnings</span>';
 }

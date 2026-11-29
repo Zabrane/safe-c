@@ -75,12 +75,13 @@
     border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; gap: 8px;
     flex-wrap: wrap; }
   .verdict { font-weight: 600; }
-  .verdict.rejected { color: var(--error); }
+  /* Safe C rejecting code is it doing its job, so not red; plain clang accepting what Safe C rejects is the danger. */
+  .verdict.rejected { color: var(--warn); }
   .verdict.accepted { color: var(--ok); }
+  .verdict.missed { color: var(--error); }
   .verdict.pending { color: var(--dim); font-weight: 400; }
   .panel pre { margin: 0; padding: 10px; font: 12.5px/1.45 var(--mono); white-space: pre-wrap;
-    word-break: break-word; min-height: 3em; max-height: 260px; overflow: auto; }
-  .panel.safe pre { min-height: 8em; }
+    word-break: break-word; height: 240px; overflow: auto; }
   .loc { font-weight: 700; color: #e6edf3; }
   .k-error { color: var(--error); font-weight: 700; }
   .k-warning { color: var(--warn); font-weight: 700; }
