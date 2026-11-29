@@ -18,7 +18,7 @@ A change is judged by the gates below.
 
 | In scope | Out of scope |
 |---|---|
-| Fixing a hole (a program accepted with a memory error) | New language features or marks: the language is frozen ([rules.md](safe-c-docs/rules.md)) |
+| Fixing a hole (a program accepted with a memory error) | New language features or annotations: the language is frozen ([rules.md](safe-c-docs/rules.md)) |
 | Fixing a compiler crash | Anything in [later.md](safe-c-docs/later.md), unless a maintainer opens an issue for it |
 | Better error messages | Threads beyond `_Guarded_by` |
 | Wrappers in `safe-c-std` (no `__unsafe` inside) | C++ |
@@ -28,7 +28,7 @@ A change is judged by the gates below.
 | The browser playground (`playground/`) | |
 | Docs, when they say what the compiler does | |
 
-A language change (a new mark, a rule that accepts more code) starts as an issue and waits for a maintainer. An agent never decides one.
+A language change (a new annotation, a rule that accepts more code) starts as an issue and waits for a maintainer. An agent never decides one.
 
 ## Where the code is
 
@@ -38,8 +38,8 @@ A language change (a new mark, a rule that accepts more code) starts as an issue
 | `clang/lib/Sema/SafeCState.h` | Per-file state for those rules |
 | `clang/lib/Sema/SemaSafeCTags.cpp` | Tagged unions (`_Tagged_by`, `_When`): which member a read may use |
 | `clang/lib/CIR/FrontendAction/SafeCOwnership.cpp` | Ownership: use after free, double free, leaks, borrows, on ClangIR |
-| `clang/lib/CIR/FrontendAction/SafeCOwnershipRules.h` | The ownership checks on declarations (marks, library contracts), used by `SafeCOwnership.cpp` |
-| `clang/lib/Headers/safec.h` | The marks (`_Owned`, `_Nullable`, ...); `safe-c-std/safec.h` is a copy for other compilers and must stay identical |
+| `clang/lib/CIR/FrontendAction/SafeCOwnershipRules.h` | The ownership checks on declarations (annotations, library contracts), used by `SafeCOwnership.cpp` |
+| `clang/lib/Headers/safec.h` | The annotations (`_Owned`, `_Nullable`, ...); `safe-c-std/safec.h` is a copy for other compilers and must stay identical |
 | `safe-c-std/` | Safe library headers (`text.h`, `vec.h`, `json.h`, ...), programs written with them, misuse tests |
 | `safe-c-lean/` | Lean 4 model of the rules and its soundness theorem |
 | `clang/test/*/safe-c-*` | lit tests, one per rule |

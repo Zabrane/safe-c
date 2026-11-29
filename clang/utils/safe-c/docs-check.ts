@@ -52,10 +52,11 @@ for (let i = 1; i < blocks.length; i++) {
   report(`examples.md: ${title}`, ok, `wanted "${want}", got ${JSON.stringify(errors.map(bare))}`);
 }
 
+const overview = readFileSync(join(root, "safe-c-docs/overview.md"), "utf8");
+
 // Overview: its editor bug, planted in safe-c-std/programs/edit.c, gives the error and notes the overview shows.
 {
-  const readme = readFileSync(join(root, "safe-c-docs/overview.md"), "utf8");
-  const blocks = [...readme.matchAll(/```(\w*)\n([\s\S]*?)```/g)];
+  const blocks = [...overview.matchAll(/```(\w*)\n([\s\S]*?)```/g)];
   const enter = "case '\\n':";
   const bug = blocks.find((m) => m[1] === "c" && m[2].includes(enter))?.[2] ?? "";
   const shown = blocks.find((m) => m[2].startsWith("$ safecc edit.c"))?.[2] ?? "";
@@ -73,8 +74,7 @@ for (let i = 1; i < blocks.length; i++) {
 }
 
 // Overview: the program builds and runs, and each error it shows is what the compiler says.
-const rd = readFileSync(join(root, "safe-c-docs/overview.md"), "utf8");
-const rb = [...rd.matchAll(/```c\n([\s\S]*?)```/g)].map((m) => m[1]);
+const rb = [...overview.matchAll(/```c\n([\s\S]*?)```/g)].map((m) => m[1]);
 const prog = rb.find((b) => b.includes("int main"))!;
 {
   const f = join(dir, "readme.c");
