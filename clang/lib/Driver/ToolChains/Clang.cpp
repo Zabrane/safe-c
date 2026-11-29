@@ -8587,10 +8587,6 @@ void Clang::ConstructJob(Compilation &C, const JobAction &Job,
     llvm::sys::path::append(SafeCHeader, "include", "safec.h");
     CmdArgs.push_back("-include");
     CmdArgs.push_back(Args.MakeArgString(SafeCHeader));
-    // A library's ownership contracts can sit in an APINotes.apinotes file
-    // beside its headers, so the headers themselves stay unmodified.
-    if (!Args.hasArg(options::OPT_fapinotes, options::OPT_fno_apinotes))
-      CmdArgs.push_back("-fapinotes");
     // libc's _FORTIFY_SOURCE macros replace memcpy and friends with
     // __builtin___*_chk calls, which skip the bounds-annotated prototypes:
     // Safe C's own check would never run, only libc's (when fortify is on).
