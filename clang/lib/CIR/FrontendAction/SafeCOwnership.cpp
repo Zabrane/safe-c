@@ -139,6 +139,12 @@ struct Node {
   // Own: known to be null on this path, so it holds nothing. Dead: on another
   // path it was not freed, which a return reports.
   bool Null = false, Leaky = false;
+  // Own: an owner variable x after 'f(&x)'; Borrow: an owner out parameter p
+  // after 'f(p)'. What x (or '*p') holds may be null, and the program has not
+  // tested it since: the nullability analysis keeps what it knew before the
+  // call (calls do not end its narrowing), so this is what stops '*x'.
+  bool Untested = false;
+  std::string UntestedBy; // the call, for the error only
   // For the notes on a "used after" error only. Not part of sameAs: they must
   // never change the fixpoint or a verdict. Like Why, they follow whichever
   // path's story a join kept.
@@ -552,6 +558,8 @@ private:
       Out = Out.substr(1, Out.size() - 2);
     auto VIt = Vars.find(Root);
     bool Ptr = VIt != Vars.end() && VIt->second.Pointer;
+    if (P.empty() && Ptr) // '*p' of an owner out parameter
+      return "'*" + Out + "'";
     const RecordDecl *RD = nullptr;
     if (VIt != Vars.end() && VIt->second.VD) {
       QualType T = VIt->second.VD->getType();
@@ -1057,6 +1065,100 @@ private:
   bool ours(const FunctionDecl *F) const {
     return F && R.mine(F) && !F->getBuiltinID();
   }
+  /// The variable of an owner out parameter 'p' (FileRules::ownerOut).
+  bool ownerOutVar(Value A) const {
+    auto It = Vars.find(A);
+    const auto *P = It == Vars.end() ? nullptr : dyn_cast_or_null<ParmVarDecl>(It->second.VD);
+    return P && FileRules::ownerOut(P->getType());
+  }
+  /// V is the value of an owner out parameter: 'p', not '*p'. '*p' is then an
+  /// owner place, as 'h->v' is for a pointer to a struct.
+  bool ownerOutValue(Value V) const {
+    auto L = V.getDefiningOp<cir::LoadOp>();
+    return L && ownerOutVar(L.getAddr());
+  }
+  /// A pointer that may be null and is not tested is only tested, compared or
+  /// freed.
+  static bool untestedUseOk(Value V, unsigned Depth = 0) {
+    for (mlir::Operation *U : V.getUsers()) {
+      if (auto C = mlir::dyn_cast<cir::CastOp>(U)) {
+        if (C.getKind() == cir::CastKind::ptr_to_bool)
+          continue;
+        if (C.getKind() == cir::CastKind::bitcast && Depth < 8 &&
+            untestedUseOk(C.getResult(), Depth + 1))
+          continue;
+        return false;
+      }
+      if (mlir::isa<cir::CmpOp>(U))
+        continue;
+      if (auto Call = mlir::dyn_cast<cir::CallOp>(U);
+          Call && !Call.isIndirect() && cName(*Call.getCallee()) == "free")
+        continue;
+      return false;
+    }
+    return true;
+  }
+  /// What Slot holds (x, or '*p' for an owner out parameter p) is read into
+  /// Res; after an owner out call it may be null until tested.
+  void untested(Value Slot, Value Res, StringRef What) {
+    const Node *N = node(Slot);
+    if (N && N->Untested && !untestedUseOk(Res))
+      fail(What + " may be null after the call to " + N->UntestedBy +
+           ", which may free it; test it ('if (" + What.drop_front().drop_back().str() +
+           ")') before using it");
+  }
+  /// The argument for owner out parameter I of a call to Name: '&x' for an
+  /// '_Owned' variable x, or the caller's own owner out parameter passed on
+  /// (OUTARGS.md rule 15, and the conditions it builds into the syntax).
+  static bool mayBeNull(QualType T) {
+    // (Safe C's pointers are non-null unless marked.)
+    auto K = T->getNullability();
+    return K && *K != NullabilityKind::NonNull;
+  }
+  void ownerOutArgument(Value A, QualType PT, StringRef Name) {
+    Val *V = val(A);
+    if (V && V->K == Val::Local) {
+      const Var &X = Vars.lookup(V->Of);
+      if (!X.Pointer || !X.VD)
+        return fail("an owner out argument of '" + Name + "' is '&x' for an '_Owned' "
+                    "pointer variable x");
+      // A callee that takes a non-null owner reads it.
+      if (const Node *N = node(V->Of);
+          X.Owned && N && N->Untested && !mayBeNull(PT->getPointeeType()))
+        return fail(nameOf(V->Of) + " may be null after the call to " + N->UntestedBy +
+                    ", and '" + Name + "' takes a non-null owner; test it ('if (" +
+                    X.Name + ")') first");
+      if (X.Owned)
+        return;
+      return fail(nameOf(V->Of) + " is a borrow, so '" + Name + "' could free what it "
+                  "points to through its owner out parameter; pass the address of the "
+                  "'_Owned' variable that owns it");
+    }
+    if (ownerOutValue(A)) {
+      const Var &P = Vars.lookup(A.getDefiningOp<cir::LoadOp>().getAddr());
+      bool Mine = mayBeNull(P.VD->getType()->getPointeeType()),
+           Theirs = mayBeNull(PT->getPointeeType());
+      if (!Mine && Theirs)
+        return fail("'" + P.Name + "' leaves its caller a non-null owner, and '" + Name +
+                    "' may leave null in it; pass it only to an owner out parameter "
+                    "without '_Nullable'");
+      // (The nullability analysis does not check what 'p' points to here.)
+      if (Mine && !Theirs)
+        return fail("'*" + P.Name + "' may be null, and '" + Name + "' takes a non-null "
+                    "owner; pass it only to an owner out parameter that is '_Nullable' "
+                    "too");
+      return;
+    }
+    if (A.getDefiningOp<cir::GetMemberOp>())
+      return fail("the address of a field is passed as an owner out argument of '" +
+                  Name + "', which has no rule; pass the struct that holds it");
+    if (V && V->K == Val::Static)
+      return fail("the address of a global is passed as an owner out argument of '" +
+                  Name + "'; keep the owner in a local variable, or in a struct that "
+                  "main owns");
+    fail("an owner out argument of '" + Name + "' is '&x' for an '_Owned' variable x, "
+         "or an owner out parameter passed on; write it that way");
+  }
   /// Is V a function that promises exactly what Formal does? A library's
   /// prototype promises nothing, so its functions are not passed.
   void functionArgument(Value V, const FunctionProtoType *Formal) {
@@ -1344,8 +1446,12 @@ void FunctionCheck::flow(mlir::Block *To, mlir::ValueRange Args, State O) {
     } else {
       J.Why = "it was moved on one path";
     }
+    if (J.K != Node::Dead && (X.Untested || Y->Untested)) {
+      J.Untested = true;
+      J.UntestedBy = X.Untested ? X.UntestedBy : Y->UntestedBy;
+    }
     Node &Cur = Old.N[K];
-    if (!J.sameAs(Cur) || J.Capable != Cur.Capable) {
+    if (!J.sameAs(Cur) || J.Capable != Cur.Capable || J.Untested != Cur.Untested) {
       Cur = J;
       Changed = true;
     }
@@ -1719,6 +1825,11 @@ void FunctionCheck::load(cir::LoadOp Op) {
       Vals[Res] = mk(Val::Pointer, Res);
       return;
     }
+    if (X.Owned) {
+      untested(A, Res, nameOf(A));
+      if (Failed())
+        return;
+    }
     // '_Take(p)' of an owner variable: the value moves out, and p is null.
     if (X.Owned && N->K == Node::Own) {
       bool Take = false;
@@ -1734,6 +1845,9 @@ void FunctionCheck::load(cir::LoadOp Op) {
       if (Take) {
         bool Null = N->Null;
         const Maker *Made = N->Made;
+        // (Null now, which the nullability analysis may not know: see store.)
+        bool Untested = N->Untested;
+        std::string UntestedBy = N->UntestedBy;
         killDescendants(A, "'_Take'" + here());
         reparent(Res);
         S->N[Res] = plain(Node::Own);
@@ -1741,6 +1855,8 @@ void FunctionCheck::load(cir::LoadOp Op) {
         S->N[Res].Made = Made;
         S->N[A] = plain(Node::Own);
         S->N[A].Null = true;
+        S->N[A].Untested = Untested;
+        S->N[A].UntestedBy = UntestedBy;
         Val V = mk(Val::Owner);
         V.Typed = true;
         V.Took = true;
@@ -1798,6 +1914,12 @@ void FunctionCheck::load(cir::LoadOp Op) {
   if (auto M = Addr.getDefiningOp<cir::GetMemberOp>())
     if (libraryRecord(pointee(M.getAddr().getType())))
       return fail("a pointer in a library's struct has no rule");
+  if (ownerOutValue(Addr)) {
+    Value P = Addr.getDefiningOp<cir::LoadOp>().getAddr();
+    untested(P, Res, "'*" + Vars.lookup(P).Name + "'");
+    if (Failed())
+      return;
+  }
   // Read, then null stored to the same place: a move out of it ('_Take').
   bool Take = false;
   for (mlir::Operation *Q = Op->getNextNode(); Q; Q = Q->getNextNode()) {
@@ -1876,6 +1998,11 @@ void FunctionCheck::store(cir::StoreOp Op) {
   Val *DV = val(D);
   if (!DV)
     return fail("a store to a value with no ownership rule");
+  if (ownerOutValue(V)) {
+    std::string P = Vars.lookup(V.getDefiningOp<cir::LoadOp>().getAddr()).Name;
+    return fail("'" + P + "' is an owner out parameter, which is not copied; use '*" +
+                P + "', or pass '" + P + "' on to another owner out parameter");
+  }
   if (DV->K == Val::Local) {
     Value A = DV->Of;
     Var X = Vars[A];
@@ -1923,6 +2050,9 @@ void FunctionCheck::store(cir::StoreOp Op) {
       }
       return;
     }
+    if (ownerOutVar(A))
+      return fail(nameOf(A) + " is an owner out parameter, which keeps the address it "
+                  "was given; assign to '*" + X.Name + "' instead");
     if (X.VD && X.VD->getType()->isFunctionPointerType()) {
       if (!val(V) || val(V)->K != Val::Null)
         functionArgument(V, FileRules::pointedProto(X.VD->getType()));
@@ -1956,9 +2086,15 @@ void FunctionCheck::store(cir::StoreOp Op) {
       if (Failed())
         return;
       killDescendants(A, "its owner was given another value" + here());
+      // Null now ('_Take(x)' stores it), which the nullability analysis may
+      // not know: still untested.
+      bool Untested = Null && node(A) && node(A)->Untested;
+      std::string UntestedBy = Untested ? node(A)->UntestedBy : "";
       S->N[A] = plain(Node::Own);
       S->N[A].Null = Null;
       S->N[A].Made = Made;
+      S->N[A].Untested = Untested;
+      S->N[A].UntestedBy = UntestedBy;
       return;
     }
     if (SV.K == Val::Null || SV.K == Val::Static) {
@@ -2028,7 +2164,8 @@ void FunctionCheck::store(cir::StoreOp Op) {
   // An owning field that may hold something is not given another value.
   if (auto Pl = place(D)) {
     auto FIt = S->F.find(Pl->first);
-    if (fieldOf(D) && pointerKind(fieldOf(D)->getType()) == "owned" &&
+    if (((fieldOf(D) && pointerKind(fieldOf(D)->getType()) == "owned") ||
+         (ownerOutValue(D) && Pl->second.empty())) &&
         (FIt == S->F.end() || !FIt->second.empty(Pl->second)))
       return fail(pathName(Pl->first, Pl->second) +
                   " may still own memory when it is given another value; free it "
@@ -2038,6 +2175,9 @@ void FunctionCheck::store(cir::StoreOp Op) {
   takeOwner(V, "stored");
   if (Failed())
     return;
+  if (ownerOutValue(D))
+    if (Node *N = node(D.getDefiningOp<cir::LoadOp>().getAddr()))
+      N->Untested = false;
   std::optional<Value> B = base(D, "write");
   if (!B)
     return;
@@ -2157,6 +2297,18 @@ void FunctionCheck::call(cir::CallOp Op) {
       return fail("this argument has no ownership rule");
     if (int(I) == OutArg && (V->K == Val::Local || V->K == Val::Null))
       continue;
+    if (Ours && I < NumParams() && FileRules::ownerOut(ParamType(I))) {
+      ownerOutArgument(A, ParamType(I), Name);
+      if (Failed())
+        return;
+      continue;
+    }
+    // 'p' is never copied: a copy would change '*p' unseen.
+    if (ownerOutValue(A)) {
+      std::string P = Vars.lookup(A.getDefiningOp<cir::LoadOp>().getAddr()).Name;
+      return fail("'" + P + "' is an owner out parameter, which is passed on only as "
+                  "another owner out parameter; pass '*" + P + "' to lend what it holds");
+    }
     if (Ours && I < NumParams() && pointerKind(ParamType(I)) == "static") {
       if (!isStatic(A))
         return fail("this parameter is '_Static': a literal or the address of a "
@@ -2384,6 +2536,7 @@ void FunctionCheck::call(cir::CallOp Op) {
     Value Base;
     bool Changes;
     unsigned Index;
+    bool OwnerOut = false;
   };
   SmallVector<Use, 4> Uses;
   SmallVector<Value, 2> Changed;
@@ -2444,14 +2597,20 @@ void FunctionCheck::call(cir::CallOp Op) {
         return fail("static data is passed to '" + Name + "', which may change it");
       continue;
     }
-    Uses.push_back({*B, !Const && Owners, I});
+    Uses.push_back({*B, !Const && Owners, I, FileRules::ownerOut(PT)});
   }
   for (const Use &U : Uses)
     for (const Use &W : Uses)
       if (&U != &W && U.Changes && rootOf(*S, U.Base) == rootOf(*S, W.Base) &&
-          !disjoint(U.Base, W.Base))
+          !disjoint(U.Base, W.Base)) {
+        // (OUTARGS.md rule 9 for owner out arguments.)
+        if (U.OwnerOut || W.OwnerOut)
+          return fail("'" + Name + "' may free or replace what its owner out argument "
+                      "owns, so no other argument of the call may reach it; pass the "
+                      "other argument after the call");
         return fail("two arguments of '" + Name + "' reach the same owner and it "
                     "may change one; make that parameter 'const', or pass a copy");
+      }
   // A result that is a borrow comes from the first borrowed parameter.
   int First = -1;
   for (unsigned I = 0; I < NumParams() && First < 0; ++I) {
@@ -2486,6 +2645,27 @@ void FunctionCheck::call(cir::CallOp Op) {
       if (Failed())
         return;
     }
+  // After the call 'x' of 'f(&x)' holds null or an owner, which one the
+  // caller does not know (what it borrowed ended in mutate above: rule 14).
+  for (const Use &U : Uses) {
+    if (!U.OwnerOut)
+      continue;
+    bool MayBeNull = mayBeNull(ParamType(U.Index)->getPointeeType());
+    Value Slot = U.Base;
+    if (ownerOutValue(Args[U.Index]))
+      Slot = Args[U.Index].getDefiningOp<cir::LoadOp>().getAddr();
+    Node *N = node(Slot);
+    if (!N)
+      continue;
+    if (N->K == Node::Own) {
+      N->Null = false;
+      N->Made = nullptr;
+    }
+    if (MayBeNull) {
+      N->Untested = true;
+      N->UntestedBy = "'" + Name.str() + "'" + here();
+    }
+  }
   // 'x = f(x)': what borrowed from x itself now hangs off x's parent.
   for (Value K : Changed) {
     if (!live(K, "changed by '" + Name + "'"))
@@ -2750,6 +2930,16 @@ void FunctionCheck::operation(mlir::Operation *Op) {
       if (!T)
         return flow(To, Ops, *S);
       State E = *S;
+      // Tested: either way the analysis now knows, so the flag can go.
+      {
+        // ('if (p)' tests p, not '*p'.)
+        Value Of = Vars.count(T->first) ? (ownerOutVar(T->first) ? Value() : T->first)
+                   : ownerOutValue(T->first)
+                       ? T->first.getDefiningOp<cir::LoadOp>().getAddr()
+                       : Value();
+        if (auto It = Of ? E.N.find(Of) : E.N.end(); It != E.N.end())
+          It->second.Untested = false;
+      }
       if (Taken == T->second) {
         if (Vars.count(T->first)) {
           if (auto It = E.N.find(T->first); It != E.N.end() && It->second.K == Node::Own)

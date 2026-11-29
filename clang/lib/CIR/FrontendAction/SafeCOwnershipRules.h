@@ -289,6 +289,15 @@ public:
            T->getPointeeType()->getPointeeType()->isAnyCharacterType() &&
            pointerKind(T->getPointeeType()) == "static";
   }
+  /// `T *_Owned _Nullable *p`, an owner out parameter: '*p' is an owner of the
+  /// caller's, as 'h->v' is for 'struct { T *_Owned _Nullable v; } *h'
+  /// (safe-c-lean/OUTARGS.md, rules 14 and 15).
+  static bool ownerOut(QualType T) {
+    return T->isPointerType() && T->getPointeeType()->isPointerType() &&
+           !T->getPointeeType()->getPointeeType()->isPointerType() &&
+           !T->getPointeeType()->getPointeeType()->isFunctionType() &&
+           !T->getPointeeType().isConstQualified() && isOwned(T->getPointeeType());
+  }
   static const FunctionProtoType *pointedProto(QualType T) {
     return T->isFunctionPointerType()
                ? T->getPointeeType()->getAs<FunctionProtoType>()
@@ -455,7 +464,8 @@ public:
                                 "function pointers, '...' or structs that own "
                                 "memory");
       } else if (T->isPointerType() && T->getPointeeType()->isPointerType() &&
-                 !pointsToUnchecked(T) && !pointsToStatic(T) && !FD->isMain())
+                 !pointsToUnchecked(T) && !pointsToStatic(T) && !ownerOut(T) &&
+                 !FD->isMain())
         Bad(P->getLocation(), "a pointer to a pointer parameter has no rule; "
                               "pass the struct that holds the pointer");
       else if (T->isPointerType() && pointerKind(T) == "static" &&
