@@ -25,6 +25,7 @@ lists only `propext`, `Classical.choice` and `Quot.sound`.
   (`own_sound`: no UB, so no use after free, double free or dangling stack
   access) and one counterexample per ownership rule. See `OWNERSHIP.md`.
 - `SafeC/Out.lean`, `SafeC/OutSound.lean`, `SafeC/OutHoles.lean`: out arguments and view arrays. See `OUTARGS.md`.
+- `SafeC/Thread.lean`, `SafeC/ThreadSound.lean`, `SafeC/ThreadHoles.lean`: threads (spawn moves an owner, sent types own what they point to, guarded data under its lock), with an interleaving soundness theorem over every schedule. See `THREADS.md`.
 
 ## What is modeled
 

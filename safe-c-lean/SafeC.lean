@@ -24,3 +24,6 @@ import SafeC.CoreCall
 import SafeC.CoreHoles
 import SafeC.CoreIndirect
 import SafeC.CoreView
+import SafeC.Thread
+import SafeC.ThreadSound
+import SafeC.ThreadHoles
