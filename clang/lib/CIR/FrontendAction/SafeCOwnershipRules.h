@@ -304,8 +304,14 @@ public:
   const FieldDecl *borrowIn(QualType T, unsigned Depth = 0) const {
     T = Ctx.getBaseElementType(T).getCanonicalType();
     const RecordDecl *RD = T->getAsRecordDecl();
-    if (!RD || !RD->getDefinition() || Depth > 8)
+    if (!RD || !RD->getDefinition())
       return nullptr;
+    // Too deep to look through: say so rather than pass it (a pointer ten
+    // structs down got past, review 2026-11-29).
+    if (Depth > 8)
+      return RD->getDefinition()->field_empty()
+                 ? nullptr
+                 : *RD->getDefinition()->field_begin();
     for (const FieldDecl *F : RD->getDefinition()->fields()) {
       QualType FT = Ctx.getBaseElementType(F->getType());
       if (FT->isFunctionPointerType())
@@ -363,6 +369,18 @@ public:
       explicit Names(FileRules &R) : R(R) {}
       bool VisitCallExpr(CallExpr *C) {
         Called.insert(C->getCallee()->IgnoreParenImpCasts());
+        return true;
+      }
+      // A compound literal in a global's initializer is a global with no
+      // name, which any thread can change (review 2026-11-29: a 'const'
+      // table pointing at '(long[1]){0}').
+      bool VisitCompoundLiteralExpr(CompoundLiteralExpr *E) {
+        if (E->isFileScope() &&
+            !R.Ctx.getBaseElementType(E->getType()).isConstQualified())
+          R.error(E->getBeginLoc(),
+                  "a compound literal outside a function is a global any thread "
+                  "can change; make its type 'const', or name it as a global "
+                  "that is '_Thread_local', '_Atomic' or '_Guarded_by(lock)'");
         return true;
       }
       bool VisitDeclRefExpr(DeclRefExpr *E) {

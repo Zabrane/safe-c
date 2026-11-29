@@ -224,6 +224,13 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "%0 of this function has different ownership or bounds annotations than "
      "in %1, so a call through the pointer would not be checked the same way; "
      "write the function's annotations in the pointer's type"},
+    {"lock-field", false,
+     "a lock's fields are used only by its lock and unlock functions (marked "
+     "'__unsafe'); a write here races with every thread that takes the lock"},
+    {"guard-not-shared", false,
+     "%0 is guarded by a lock each thread has its own copy of, or that is not a "
+     "global, so holding it keeps no other thread out; guard it with a global "
+     "lock"},
     {"global-shared", false,
      "%0 can be changed by any thread, so two threads could race on it; "
      "declare it '_Thread_local' (one per thread, the same as now in a program "
@@ -1322,6 +1329,9 @@ public:
   }
   bool VisitMemberExpr(MemberExpr *E) {
     VisitMemberExprFields(E);
+    if (const auto *F = dyn_cast<FieldDecl>(E->getMemberDecl());
+        F && F->getParent()->hasAttr<CapabilityAttr>())
+      S.SafeCDiag(E->getExprLoc(), "lock-field");
     if (!E->isArrow() &&
         E->getBase()->IgnoreParenImpCasts()->getType()->isAtomicType())
       S.SafeCDiag(E->getExprLoc(), "atomic-member");

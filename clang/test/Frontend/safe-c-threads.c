@@ -10,6 +10,9 @@
 // RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/lock.c
 // RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/globals.c
 // RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/statics.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/tls.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/guard.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/literal.c
 
 //--- job.h
 #include <stdlib.h>
@@ -101,3 +104,33 @@ __unsafe int calls_unsafe(void) {
   static int n;
   return ++n;
 }
+
+//--- tls.c
+// A '_Thread_local' address ends with its thread: not '_Static', not kept.
+#include "job.h"
+_Thread_local int tls;
+struct sjob { int *_Static p; };
+void keep(struct sjob *j) {
+  j->p = &tls; // expected-error {{a '_Static' field holds only literals and the addresses of globals}}
+}
+int use(void) { tls++; return tls; }
+void kept_local(void) {
+  int *p = &tls; // expected-error {{the address of a '_Thread_local' variable is not kept}}
+  *p = 1;
+}
+
+//--- guard.c
+// The lock is one global lock every thread shares.
+#include "job.h"
+_Thread_local struct mutex mine = MUTEX_INIT;
+int a _Guarded_by(mine);            // expected-error {{'a' is guarded by a lock each thread has its own copy of}}
+struct _Capability("mutex") fake { long v; };
+struct fake f;
+void poke(void) { f.v++; }          // expected-error {{a lock's fields are used only by its lock and unlock functions}}
+
+//--- literal.c
+// A compound literal outside a function is an unnamed global.
+struct tab { long *_Static p; };
+static const struct tab T = { (long[1]){0} }; // expected-error {{a compound literal outside a function is a global any thread can change}}
+struct ctab { const long *_Static p; };
+static const struct ctab U = { (const long[1]){0} };

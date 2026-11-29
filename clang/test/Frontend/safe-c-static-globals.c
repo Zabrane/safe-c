@@ -5,8 +5,8 @@
 // RUN: %clang -fsafe-c -fsyntax-only -Xclang -verify %s
 #include <stdlib.h>
 struct ring { unsigned char *_Static _Nullable __counted_by_or_null(size) buf; size_t size; void *_Unchecked _Nullable arg; void (*_Nullable fn)(int); };
-static _Thread_local unsigned char memory[64];
-static _Thread_local struct ring rx;
+__unsafe static unsigned char memory[64]; /* set up before any thread starts */
+__unsafe static struct ring rx;
 static void init(struct ring *r, unsigned char *_Static __counted_by(n) buf, size_t n) { r->buf = buf, r->size = n; }
 void good(void) { init(&rx, memory, sizeof memory); }
 void dangling(void) {

@@ -16867,6 +16867,19 @@ void Sema::FinalizeDeclaration(Decl *ThisDecl) {
     // Inside '__unsafe' it may be anything (SafeCDiag is silent there).
     if (VD->isStaticLocal() && safec::sharedGlobal(VD))
       SafeCDiag(VD->getLocation(), "global-shared") << VD;
+    // The lock a global is guarded by is one global lock all threads share:
+    // not '_Thread_local', not a local (review 2026-11-29).
+    if (VD->hasGlobalStorage() && !SourceMgr.isInSystemHeader(VD->getLocation()))
+      for (const auto *G : VD->specific_attrs<GuardedByAttr>())
+        for (const Expr *L : G->args()) {
+          const Expr *E = L->IgnoreParenImpCasts();
+          if (const auto *U = dyn_cast<UnaryOperator>(E); U && U->getOpcode() == UO_AddrOf)
+            E = U->getSubExpr()->IgnoreParenImpCasts();
+          const auto *D = dyn_cast<DeclRefExpr>(E);
+          const auto *LV = D ? dyn_cast<VarDecl>(D->getDecl()) : nullptr;
+          if (!LV || !LV->hasGlobalStorage() || LV->getTLSKind())
+            SafeCDiag(VD->getLocation(), "guard-not-shared") << VD;
+        }
   }
 
   // Note that we are no longer parsing the initializer for this declaration.

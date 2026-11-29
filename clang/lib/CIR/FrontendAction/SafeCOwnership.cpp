@@ -221,6 +221,10 @@ struct Val {
   Value Of; // Pointer, Address: the node; Local, OwnerOf: the variable
   bool Zeroed = false, Typed = false; // Owner
   bool Table = false; // Static: inside a constant table of static pointers
+  // Static: a '_Thread_local' variable's address. Valid in this thread, but
+  // gone when it ends, so it is not '_Static' (found by review 2026-11-29: a
+  // thread kept '&tls' of a thread that had ended).
+  bool ThreadLocal = false;
   bool Took = false;  // Owner: moved out by '_Take'; dropped unused, it is let go
 };
 
@@ -1001,7 +1005,7 @@ private:
     Val *X = val(V);
     if (!X)
       return false;
-    if (X->K == Val::Null || X->K == Val::Static)
+    if (X->K == Val::Null || (X->K == Val::Static && !X->ThreadLocal))
       return true;
     const Node *N = X->K == Val::Pointer ? node(X->Of) : nullptr;
     return N && N->K == Node::Static;
@@ -1345,6 +1349,9 @@ void FunctionCheck::flow(mlir::Block *To, mlir::ValueRange Args, State O) {
       break;
     case Val::Null:
     case Val::Static:
+      if (X->ThreadLocal)
+        return fail("the address of a '_Thread_local' variable is not kept: it ends with its thread, "
+                  "and a pointer kept elsewhere could outlive it; use the variable by name");
       NN = plain(Node::Static);
       break;
     case Val::Owner:
@@ -2097,6 +2104,9 @@ void FunctionCheck::store(cir::StoreOp Op) {
       S->N[A].UntestedBy = UntestedBy;
       return;
     }
+    if (SV.K == Val::Static && SV.ThreadLocal)
+      return fail("the address of a '_Thread_local' variable is not kept: it ends with its thread, "
+                  "and a pointer kept elsewhere could outlive it; use the variable by name");
     if (SV.K == Val::Null || SV.K == Val::Static) {
       reparent(A);
       S->N[A] = plain(Node::Static);
@@ -2836,6 +2846,7 @@ void FunctionCheck::operation(mlir::Operation *Op) {
             G.getName() == (Fn.getSymName() + "." + KV.first()).str())
           D = KV.second.front().VD;
     Vals[Res].Table = D && R.mine(D) && R.isTable(D->getType());
+    Vals[Res].ThreadLocal = D && D->getTLSKind();
     if (D && !Vals[Res].Table && !R.isShareable(D->getType()) && R.mine(D) && ownersIn(pointee(Res.getType())))
       fail("this global holds pointers");
     return;

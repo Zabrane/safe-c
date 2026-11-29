@@ -12,7 +12,8 @@ compiler's source, which cannot drift from it.
 separate, and leave a lot out; nothing proves that Clang implements them.
 
 Code outside these rules is in `__unsafe`, in a header marked legacy, in a system header,
-or in a directory passed with `-isystem`. All of that is trusted.
+or in a directory passed with `-isystem`. All of that is trusted, and so is a program's own redeclaration of
+a library function with annotations (a [types file](types.md)): it is believed as the function's contract.
 
 ## 0. What is in the language
 
@@ -90,7 +91,8 @@ shows what they access.
 | Guarded data is reached only with its lock, and no pointer to it is kept | - |
 | A signal handler calls nothing but `write` and `_exit` | - |
 | A thread is given an owner, which moves into it: the spawning thread cannot use it after | [THREADS.md](../safe-c-lean/THREADS.md) |
-| What a thread is given owns everything it reaches (`_Send`): every pointer in it is `_Owned` or `_Static` | [THREADS.md](../safe-c-lean/THREADS.md) |
+| What a thread is given owns everything it reaches (`_Send`): every pointer in it is `_Owned` or `_Static` (a `_Thread_local` address is neither) | [THREADS.md](../safe-c-lean/THREADS.md), owners only: `_Static` is not modeled |
+| A global is guarded by one global lock (not `_Thread_local`), and a lock's fields are touched only by its `__unsafe` lock and unlock | - |
 
 | A global or static local any thread can change is `_Thread_local`, `_Atomic`, `_Guarded_by` a lock, a lock, `const`, or marked `__unsafe` (one thread sets it before the others start) | - |
 
@@ -111,7 +113,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 
 **Type attributes** (24): `PtrBidiIndexable`, `PtrIndexable`, `PtrSingle`, `PtrUnsafeIndexable`, `PtrTerminatedBy`, `PtrEndedBy`, `CountedBy`, `CountedByOrNull`, `SizedBy`, `SizedByOrNull`, `TypeNonNull`, `TypeNullable`, `TypeNullableResult`, `TypeNullUnspecified`, `AnnotateType`, `LifetimeBound`, `NoEscape`, `VectorSize`, `ExtVectorType`, `NoReturn`, `MayAlias`, `Mode`, `CDecl`, `NoThrow`
 
-**Errors** (81; the bounds, null and lifetime errors of Clang itself are not listed):
+**Errors** (83; the bounds, null and lifetime errors of Clang itself are not listed):
 
 | Rule | Message |
 |---|---|
@@ -141,10 +143,12 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `format-pointer` | only a function can check its arguments against a format, and this is not one; call the function by name |
 | `free-handle` | a %0 is closed, not freed, and only its own library makes one; use 'fclose', 'pclose' or 'closedir' |
 | `global-shared` | %0 can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one thread), '_Atomic', '_Guarded_by(lock)', 'const' if it never changes, or mark it '__unsafe' if one thread sets it before the others start |
+| `guard-not-shared` | %0 is guarded by a lock each thread has its own copy of, or that is not a global, so holding it keeps no other thread out; guard it with a global lock |
 | `guarded-address` | %0 is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&%0' directly to the function that needs it |
 | `init-override` | this replaces part of a value given whole earlier in the same braces, and the rest may depend on it; assign it after the declaration |
 | `library-field` | the fields of %0 belong to the library; use its functions |
 | `library-unchecked` | nothing says how much memory %0 accesses or keeps, so this call cannot be checked; use a checked function ('snprintf', 'fread', 'strtol'), or write one wrapper for it that checks its sizes, with the call itself in '__unsafe' |
+| `lock-field` | a lock's fields are used only by its lock and unlock functions (marked '__unsafe'); a write here races with every thread that takes the lock |
 | `main-count` | the only count 'main' is given is 'argc' |
 | `nested-count` | %0 holds the count of another field, so replacing it whole would change that count unseen; assign its fields one by one |
 | `no-bounds-checks-needs-unsafe` | %0 is '_No_bounds_checks', which compiles it without run-time bounds checks; that is a promise only an audited function can make, so mark it '__unsafe' too (and say in a comment why every access is in bounds) |

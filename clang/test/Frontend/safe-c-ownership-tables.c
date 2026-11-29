@@ -5,6 +5,6 @@
 struct node { int v; struct node *_Owned _Nullable next; };
 static const char *const fine[] = {"a"};
 static const char *names[] = {"a"}; // expected-error {{can be changed by any thread}} expected-error {{put 'const' after the '*'}}
-static struct node *const roots[] = {&(struct node){0}}; // expected-error {{shared by the whole program}}
+static struct node *const roots[] = {&(struct node){0}}; // expected-error {{shared by the whole program}} expected-error {{a compound literal outside a function is a global any thread can change}}
 typedef void (*nested)(void (*)(int));
 void takes_nested(nested f) {} // expected-error {{this function pointer's type has no rule}}
