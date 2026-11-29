@@ -22,6 +22,7 @@ GATES=(
   "fuzz|FUZZ_OUT=\$(mktemp -d) bash clang/utils/safe-c/fuzz/fuzz.sh 1000 200 gate"
   "cve|bash clang/utils/safe-c/cve/run.sh"
   "ports|bash safe-c-notes/ports/test-ports.sh"
+  "types|bash safe-c-types/check.sh"
   "lean|bash safe-c-lean/check.sh"
 )
 

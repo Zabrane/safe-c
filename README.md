@@ -49,7 +49,7 @@ the ownership and borrow errors; the run-time bounds checks need a `safecc` buil
 - [Overview](safe-c-docs/overview.md): what the code looks like, results on real CVEs and NIST's Juliet suite, the standard
   library, how to adopt it, and the limits
 - [Rules](safe-c-docs/rules.md),
-  [annotations](safe-c-docs/annotations.md), [building](safe-c-docs/building.md)
+  [annotations](safe-c-docs/annotations.md), [library types](safe-c-docs/types.md), [building](safe-c-docs/building.md)
 - Docs and playground: [safe-c-project.github.io](https://safe-c-project.github.io/)
 
 Apache License v2.0 with LLVM Exceptions, like LLVM.

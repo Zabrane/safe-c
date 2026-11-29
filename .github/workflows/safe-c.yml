@@ -92,7 +92,7 @@ jobs:
       # The same gates as clang/utils/safe-c/check-all.sh locally; lean runs in its own job.
       - name: Gates
         if: runner.os == 'macOS'
-        run: SAFEC=$PWD/build/bin/clang clang/utils/safe-c/check-all.sh lit headers libc misuse docs corpus holes cve ports
+        run: SAFEC=$PWD/build/bin/clang clang/utils/safe-c/check-all.sh lit headers libc misuse docs corpus holes cve ports types
 
       - name: Ownership checker is built in
         run: |
@@ -108,6 +108,8 @@ jobs:
           cp clang/utils/safe-c/safecc $D/bin/safecc
           mkdir -p $D/share/safe-c-std
           cp safe-c-std/*.h $D/share/safe-c-std/
+          mkdir -p $D/share/safe-c-types
+          cp safe-c-types/*.h $D/share/safe-c-types/
           cp -R build/lib/clang $D/lib/
           if [ -f build/lib/libLTO.dylib ]; then cp build/lib/libLTO.dylib $D/lib/; fi
           cp README.md $D/
