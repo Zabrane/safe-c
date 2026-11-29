@@ -11,7 +11,7 @@ still C for any other compiler.
 Or use it only as a checker: run `safecc -fsyntax-only file.c` in CI and keep building with gcc, MSVC or clang. That catches
 the ownership and borrow errors; the run-time bounds checks need a `safecc` build.
 
-## For Rust programmers
+## Compared to Rust
 
 | Rust | Safe C |
 |---|---|
