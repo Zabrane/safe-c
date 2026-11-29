@@ -22,7 +22,7 @@ importScripts('args.js');
 })();
 
 self.onmessage = (e) => {
-  const { wasmModule, wasmBinary, code, safe, id } = e.data;
+  const { wasmModule, wasmBinary, code, safe, id, headers } = e.data;
   const out = [];
   self.Module = {
     noInitialRun: true,
@@ -32,6 +32,8 @@ self.onmessage = (e) => {
       const FS = self.Module.FS || self.FS;
       try {
         FS.writeFile('input.c', code);
+        // Newer safe-c-std headers from the page replace the copies built into the wasm.
+        for (const [name, text] of Object.entries(headers || {})) FS.writeFile(`/safe-c-std/${name}`, text);
         const args = compileArgs(findResourceDir(FS), safe);
         let exitCode;
         try {

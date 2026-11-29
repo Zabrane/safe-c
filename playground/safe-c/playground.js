@@ -21,7 +21,21 @@ function loading(text, failed = false) {
   }
 }
 
+// The safe-c-std headers, if the site serves a newer copy than the one built into the wasm
+// (safe-c-std/index.json lists them). They change more often than the compiler is rebuilt.
+let headers = {};
+async function loadHeaders() {
+  try {
+    const list = await (await fetch('safe-c-std/index.json')).json();
+    const texts = await Promise.all(list.map((n) => fetch(`safe-c-std/${n}`).then((r) => (r.ok ? r.text() : null))));
+    list.forEach((n, i) => { if (texts[i] !== null) headers[n] = texts[i]; });
+  } catch (e) {
+    headers = {}; // none served: the built-in copies are used
+  }
+}
+
 async function loadCompiler() {
+  const headersLoaded = loadHeaders();
   const resp = await fetch('clang.wasm.gz');
   if (!resp.ok) throw new Error(`clang.wasm.gz: HTTP ${resp.status}`);
   const total = Number(resp.headers.get('content-length')) || 30e6;
@@ -43,6 +57,7 @@ async function loadCompiler() {
   } catch (e) {
     wasm = { bytes };
   }
+  await headersLoaded;
 }
 
 // --- compiling -----------------------------------------------------------------------------
@@ -58,7 +73,7 @@ function runOnce(source, safe, gen) {
     w.onmessage = (e) => finish(e.data);
     w.onerror = (e) => finish({ exitCode: -1, output: `worker error: ${e.message || 'unknown'}` });
     setTimeout(() => finish({ exitCode: -1, output: 'the compiler did not answer in 60 s; this browser may not have the memory for it (try a desktop browser)' }), 60000);
-    w.postMessage({ id: gen, safe, code: source,
+    w.postMessage({ id: gen, safe, code: source, headers,
       wasmModule: wasm.module, wasmBinary: wasm.bytes });
   });
 }
