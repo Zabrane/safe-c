@@ -92,7 +92,9 @@ shows what they access.
 | A thread is given an owner, which moves into it: the spawning thread cannot use it after | [THREADS.md](../safe-c-lean/THREADS.md) |
 | What a thread is given owns everything it reaches (`_Send`): every pointer in it is `_Owned` or `_Static` | [THREADS.md](../safe-c-lean/THREADS.md) |
 
-Threads are started with [thread.h](../safe-c-std/thread.h). Not covered: races on plain globals that no lock guards.
+| A global or static local any thread can change is `_Thread_local`, `_Atomic`, `_Guarded_by` a lock, a lock, `const`, or marked `__unsafe` (one thread sets it before the others start) | - |
+
+Threads are started with [thread.h](../safe-c-std/thread.h).
 
 ## Lists
 
@@ -109,7 +111,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h). Not covered: races 
 
 **Type attributes** (24): `PtrBidiIndexable`, `PtrIndexable`, `PtrSingle`, `PtrUnsafeIndexable`, `PtrTerminatedBy`, `PtrEndedBy`, `CountedBy`, `CountedByOrNull`, `SizedBy`, `SizedByOrNull`, `TypeNonNull`, `TypeNullable`, `TypeNullableResult`, `TypeNullUnspecified`, `AnnotateType`, `LifetimeBound`, `NoEscape`, `VectorSize`, `ExtVectorType`, `NoReturn`, `MayAlias`, `Mode`, `CDecl`, `NoThrow`
 
-**Errors** (80; the bounds, null and lifetime errors of Clang itself are not listed):
+**Errors** (81; the bounds, null and lifetime errors of Clang itself are not listed):
 
 | Rule | Message |
 |---|---|
@@ -138,6 +140,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h). Not covered: races 
 | `fn-promise` | %0 of this function has different ownership or bounds annotations than in %1, so a call through the pointer would not be checked the same way; write the function's annotations in the pointer's type |
 | `format-pointer` | only a function can check its arguments against a format, and this is not one; call the function by name |
 | `free-handle` | a %0 is closed, not freed, and only its own library makes one; use 'fclose', 'pclose' or 'closedir' |
+| `global-shared` | %0 can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one thread), '_Atomic', '_Guarded_by(lock)', 'const' if it never changes, or mark it '__unsafe' if one thread sets it before the others start |
 | `guarded-address` | %0 is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&%0' directly to the function that needs it |
 | `init-override` | this replaces part of a value given whole earlier in the same braces, and the rest may depend on it; assign it after the declaration |
 | `library-field` | the fields of %0 belong to the library; use its functions |

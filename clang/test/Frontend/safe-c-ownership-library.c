@@ -44,7 +44,7 @@ int grow(void) {
   return 0;
 }
 typedef int sig_atomic_t;
-static volatile sig_atomic_t hits;
+static volatile _Atomic sig_atomic_t hits;
 void on_signal(int s) { hits = s; }
 
 void my_free(void *_Owned _Nullable p) { free(p); }

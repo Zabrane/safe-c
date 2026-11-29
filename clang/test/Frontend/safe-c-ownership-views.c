@@ -134,7 +134,7 @@ struct _View two { const int *_Nullable a; const int *_Nullable b; };
 struct list;
 struct _View owner { int *_Owned _Nullable p; }; // expected-error {{a '_View' holds borrows and numbers}}
 struct holds { struct two t; }; // expected-error {{lives only in locals and parameters}}
-static struct two global; // expected-error {{shared by the whole program}}
+static struct two global; // expected-error {{can be changed by any thread}} expected-error {{shared by the whole program}}
 struct _View one { const int *_Nullable a; };
 void both(struct one *x, struct one *y); // expected-error 2 {{a function that changes a '_View' changes one}}
 struct one *_Nullable inside(struct list *l); // expected-error {{is not returned}}

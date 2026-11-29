@@ -23,6 +23,11 @@ namespace safec {
 /// "unchecked"... Empty if there is none.
 llvm::StringRef pointerKind(QualType T);
 
+/// A variable any thread can change, with nothing to order the changes: a
+/// data race waiting to happen, as Rust's 'static mut' is. Not one that is
+/// '_Atomic', guarded by a lock, a lock itself, one per thread, or const.
+bool sharedGlobal(const VarDecl *VD);
+
 /// What a pointer type promises beyond its C type: its mark and its bounds.
 std::string promise(QualType T);
 

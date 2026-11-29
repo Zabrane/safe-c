@@ -179,7 +179,7 @@ typedef struct _View json_writer {
  * set before any other parson call. One struct, because a bare global holding a
  * pointer has no ownership rule. float_format is '_Unchecked': only
  * replace_float_format and print_number follow it, and it is their copy. */
-static struct parson_settings {
+__unsafe static struct parson_settings {
     JSON_Malloc_Function malloc_hook;
     JSON_Free_Function free_hook;
     JSON_Number_Serialization_Function _Nullable number_hook;

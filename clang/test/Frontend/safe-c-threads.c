@@ -8,6 +8,8 @@
 // RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/moved.c
 // RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/join.c
 // RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/lock.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/globals.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/statics.c
 
 //--- job.h
 #include <stdlib.h>
@@ -70,4 +72,32 @@ int locked(void) {
   int h = hits++;
   mutex_unlock(&lock);
   return h;
+}
+
+//--- globals.c
+// A global any thread can change, as Rust's 'static mut': one per thread,
+// atomic, under a lock, const, or '__unsafe' (set before other threads start).
+#include "job.h"
+int counter;                                    // expected-error {{'counter' can be changed by any thread}}
+static int hidden = 3;                          // expected-error {{'hidden' can be changed by any thread}}
+static const char *names[] = {"a"};             // expected-error {{'names' can be changed by any thread}} expected-error {{put 'const' after the '*'}}
+_Thread_local int per_thread;
+_Atomic int hits;
+const int limit = 10;
+static const char *const fixed[] = {"a", "b"};
+struct mutex glock = MUTEX_INIT;
+int guarded _Guarded_by(glock);
+extern int elsewhere;                           // checked where it is defined
+__unsafe static int set_before_threads;
+int f(void) { return per_thread + limit + (int)sizeof fixed + set_before_threads; }
+
+//--- statics.c
+// The same for a static local; inside '__unsafe' it may be anything.
+int calls(void) {
+  static int n;                                 // expected-error {{'n' can be changed by any thread}}
+  return ++n;
+}
+__unsafe int calls_unsafe(void) {
+  static int n;
+  return ++n;
 }

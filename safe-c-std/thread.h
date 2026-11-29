@@ -17,8 +17,9 @@
      struct mutex lock = MUTEX_INIT;
      int hits _Guarded_by(lock);
      mutex_lock(&lock); hits++; mutex_unlock(&lock);
-   Reaching it without the lock is a compile error. Not checked: races on
-   plain globals that are not '_Guarded_by' a lock. */
+   Reaching it without the lock is a compile error, and so is a global any
+   thread could change that is not '_Thread_local', '_Atomic', guarded by a
+   lock, or 'const'. */
 #if !defined(THREAD_NAME) || !defined(THREAD_JOB)
 #error "define THREAD_NAME and THREAD_JOB before including thread.h"
 #endif

@@ -36,7 +36,8 @@ the ownership and borrow errors; the run-time bounds checks need a `safecc` buil
 - **Aliasing is allowed.** Several mutable pointers to one object are fine. What ends them is a change to what the
   object owns: freeing, taking, replacing, or a call that may.
 - **Threads** get a job they own (`_Owned`, and `_Send`: no borrows inside it) and reach shared data only under its lock
-  (`_Guarded_by`), like Rust's `Send` and `Mutex`. Races on plain globals that no lock guards are not prevented.
+  (`_Guarded_by`), like Rust's `Send` and `Mutex`. A global any thread could change is an error unless it is `_Thread_local`,
+  `_Atomic`, guarded by a lock, `const`, or marked `__unsafe` (Rust's `static mut`).
 - **A function that can fail** takes an owner and frees it, or hands it back as its `_Owned` result.
 - **No `Drop`**: free it by name. Forgetting to is a compile error; `(void)_Take(p)` lets it go on purpose.
 - **No generics, traits or shared ownership** (`Rc`). A graph uses handles ([pool.h](safe-c-std/pool.h)), which

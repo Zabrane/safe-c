@@ -151,9 +151,10 @@ keeps using a borrow of its other owner after the spawn). `moved_traps`: using
 
 ## What the model does not cover
 
-- **Races on plain globals.** A global that is not `_Guarded_by` and holds no
-  pointer is not modeled; threads may race on it, and the rules do not stop
-  that.
+- **Plain globals.** The compiler rejects a global any thread could change
+  unless it is `_Thread_local`, `_Atomic`, guarded, `const` or `__unsafe`
+  (safe-c-docs/rules.md, section 7). That rule is not modeled here: the model
+  has only guarded cells.
 - **One lock per cell.** Cell `g` is guarded by lock `g`. Several cells under
   one lock, and locks passed around as values, are not modeled.
 - **One level of ownership.** `own` stands for a struct that owns everything

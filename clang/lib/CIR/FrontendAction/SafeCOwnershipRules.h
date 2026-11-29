@@ -435,6 +435,14 @@ public:
   void global(const VarDecl *V) {
     if (V->hasInit())
       initializer(V->getInit());
+    if (safec::sharedGlobal(V))
+      error(V->getLocation(),
+            "'" + V->getNameAsString() +
+                "' can be changed by any thread, so two threads could race on "
+                "it; declare it '_Thread_local' (one per thread, the same as "
+                "now in a program with one thread), '_Atomic', "
+                "'_Guarded_by(lock)', 'const' if it never changes, or mark it "
+                "'__unsafe' if one thread sets it before the others start");
     if (!hasOwners(V->getType()) || isTable(V->getType()) ||
         isShareable(V->getType()))
       return;

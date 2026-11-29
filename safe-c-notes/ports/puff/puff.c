@@ -552,8 +552,8 @@ local int codes(struct state *s,
  */
 local int fixed(struct state *s)
 {
-    static int virgin = 1;
-    static struct huffman lencode, distcode;
+    static _Thread_local int virgin = 1;  /* Safe C: one set of tables per thread, which also makes this thread safe */
+    static _Thread_local struct huffman lencode, distcode;
 
     /* build fixed huffman tables if first call (may not be thread safe) */
     if (virgin) {

@@ -5,7 +5,7 @@
 // RUN: %clang_cc1 -fsyntax-only -verify=plain -Wno-return-type %s
 // plain-no-diagnostics
 
-int g;
+_Thread_local int g;
 int *pick(int c) {
   if (c > 5)
     return &g;

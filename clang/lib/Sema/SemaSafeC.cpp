@@ -224,6 +224,12 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "%0 of this function has different ownership or bounds annotations than "
      "in %1, so a call through the pointer would not be checked the same way; "
      "write the function's annotations in the pointer's type"},
+    {"global-shared", false,
+     "%0 can be changed by any thread, so two threads could race on it; "
+     "declare it '_Thread_local' (one per thread, the same as now in a program "
+     "with one thread), '_Atomic', '_Guarded_by(lock)', 'const' if it never "
+     "changes, or mark it '__unsafe' if one thread sets it before the others "
+     "start"},
     {"fn-library-pointer", false,
      "%0 is checked only when called by name; call it inside a function of "
      "your own and use that one's address"},

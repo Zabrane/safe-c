@@ -153,7 +153,7 @@ local struct inflate_state FAR *inflate_state_of(z_streamp strm) {
    nothing from it; a read that went wrong lands outside either and traps. */
 local unsigned char FAR *__bidi_indexable window_of(
         struct inflate_state FAR *state) {
-    static unsigned char no_window[1];
+    static _Thread_local unsigned char no_window[1];
     if (state->window == Z_NULL) return no_window;
     return state->window;
 }

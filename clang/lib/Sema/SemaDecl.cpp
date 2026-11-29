@@ -31,6 +31,7 @@
 #include "clang/AST/NonTrivialTypeVisitor.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/Randstruct.h"
+#include "clang/AST/SafeCTypes.h"
 #include "clang/AST/StmtCXX.h"
 #include "clang/AST/Type.h"
 #include "clang/AST/TypedMemoryInference.h"
@@ -16861,6 +16862,11 @@ void Sema::FinalizeDeclaration(Decl *ThisDecl) {
     if (VD->hasGlobalStorage() && !VD->isLocalVarDecl() && VD->getInit() &&
         !SourceMgr.isInSystemHeader(VD->getLocation()))
       checkSafeCPointerKindsIn(*this, VD);
+    // A static local any thread can change (see sharedGlobal; the ownership
+    // checker reports file-scope globals, beside its other global rules).
+    // Inside '__unsafe' it may be anything (SafeCDiag is silent there).
+    if (VD->isStaticLocal() && safec::sharedGlobal(VD))
+      SafeCDiag(VD->getLocation(), "global-shared") << VD;
   }
 
   // Note that we are no longer parsing the initializer for this declaration.

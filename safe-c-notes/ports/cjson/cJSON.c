@@ -229,7 +229,7 @@ _Trusted static cJSON *_Owned _Nullable cJSON_New_Item(const internal_hooks * co
 #define static_strlen(string_literal) (sizeof(string_literal) - sizeof(""))
 
 /* Safe C: set by cJSON_InitHooks, which must run before any thread uses cJSON. */
-static internal_hooks global_hooks = { internal_malloc, internal_free, internal_realloc };
+__unsafe static internal_hooks global_hooks = { internal_malloc, internal_free, internal_realloc };
 
 /* Ends bytes with a terminator and makes it a string. _Trusted: an owner of
    bytes becomes an owner of characters, and gains a terminator. */

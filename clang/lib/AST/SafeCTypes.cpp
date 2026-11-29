@@ -219,6 +219,24 @@ std::string signature(const ValueDecl *VD) {
   return Out;
 }
 
+bool sharedGlobal(const VarDecl *VD) {
+  if (!VD->hasGlobalStorage() || VD->getTLSKind() ||
+      VD->isThisDeclarationADefinition() == VarDecl::DeclarationOnly ||
+      VD->hasAttr<GuardedByAttr>() || VD->hasAttr<PtGuardedByAttr>())
+    return false;
+  // '__unsafe' on the declaration, Rust's 'static mut': the program promises
+  // one thread changes it while no other runs (settings set before threads
+  // start).
+  for (const auto *A : VD->specific_attrs<SuppressAttr>())
+    for (StringRef Id : A->diagnosticIdentifiers())
+      if (Id == "safe-c")
+        return false;
+  QualType T = VD->getASTContext().getBaseElementType(VD->getType());
+  const RecordDecl *RD = T->getAsRecordDecl();
+  return !T.isConstQualified() && !T->isAtomicType() &&
+         !(RD && RD->hasAttr<CapabilityAttr>());
+}
+
 llvm::StringRef pointerKind(QualType T) {
   while (const ArrayType *AT = T->getAsArrayTypeUnsafe())
     T = AT->getElementType();

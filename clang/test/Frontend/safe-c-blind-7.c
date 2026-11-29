@@ -7,7 +7,7 @@
 #include <string.h>
 
 // Order of evaluation.
-static int gg[4];
+static _Thread_local int gg[4];
 struct X { int *_Static __counted_by(4) p; long pad[4]; };
 int kill(struct X *_Owned x);
 int look(const struct X *x);

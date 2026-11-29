@@ -14,4 +14,4 @@ struct chunk lit(const int *data) {
   struct chunk c = {data, 1};
   return c;
 }
-struct chunk ok = {"x", 1};
+_Thread_local struct chunk ok = {"x", 1};

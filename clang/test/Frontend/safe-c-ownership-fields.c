@@ -23,7 +23,7 @@ struct ops { int (*add)(int, int); const char *_Static name; };
 static int plus(int a, int b) { return a + b; }
 static int minus(int a, int b) { return a - b; }
 static const struct ops table[] = {{plus, "plus"}, {minus, "minus"}};
-static struct ops current = {plus, "plus"};
+static _Thread_local struct ops current = {plus, "plus"};
 int run(int i) {
   struct ops local = {minus, "minus"};
   int (*f)(int, int) = table[i].add;
