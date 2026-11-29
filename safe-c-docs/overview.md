@@ -6,7 +6,7 @@ A fork of Clang with one flag, `-fsafe-c`, opted into one file at a time. What i
 run time instead of corrupting memory. The annotations come from one header, `safec.h`, and mean nothing to other compilers: the same file
 is C99, and the ABI does not change.
 
-It does not make every C program safe, and it is not proven sound: see [Limits](#limits).
+It does not make every C program safe. Its rules are proved sound in Lean; the compiler is tested against them, not proved: see [Limits](#limits).
 
 **Try it:** [in the browser](https://safe-c-project.github.io/play/), or `brew install safe-c-project/tap/safe-c` and then `safecc file.c` ([more](#get-started)).
 
@@ -196,7 +196,7 @@ Every annotation: [annotations](annotations.md). Every rule: [rules](rules.md) (
 
 | | |
 |---|---|
-| **Not proven sound** | small Lean models cover ownership; fields, views, strings and bounds are argued and tested, not proved, and Clang itself is not proved |
+| **Rules proved, compiler tested** | the rules are proved sound in Lean 4 ([safe-c-lean](../safe-c-lean)): pointer kinds and bounds, ownership (owned, borrowed, `free`, `realloc`, stack scopes, views) and out arguments; that clang follows them is tested, not proved |
 | **Attacked four times** | blind attacks found 34, 32, 33, then 19 root causes, all fixed; the fixes and the later rules have not been attacked |
 | **Threads** | data races are checked only for data marked `_Guarded_by` a lock |
 | **Containers** | `vec.h` holds owners (`VEC_OWNED`); `map.h` holds plain data |

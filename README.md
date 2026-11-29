@@ -39,8 +39,10 @@ the ownership and borrow errors; the run-time bounds checks need a `safecc` buil
 - **No `Drop`**: free it by name. Forgetting to is a compile error; `(void)_Take(p)` lets it go on purpose.
 - **No generics, traits or shared ownership** (`Rc`). A graph uses handles ([pool.h](safe-c-std/pool.h)), which
   know when they are stale, or `_Unchecked` pointers and `_Trusted` functions.
-- **Not proved.** Rust's checker has years of use. This one has a Lean model of its rules, and a compiler that is not proved to
-  follow it.
+- **Proved in Lean.** The rules are proved sound in Lean 4 ([safe-c-lean](safe-c-lean): 12,000 lines, no `sorry`): a
+  program that follows them has no use after free, double free, dangling stack access or out-of-bounds access; it runs or it
+  traps. That clang enforces exactly those rules is tested (lit tests, four blind attacks, 10,394 corpus programs), not
+  proved. Rust is in the same place: RustBelt proves a model of Rust, not rustc.
 
 ## More
 
