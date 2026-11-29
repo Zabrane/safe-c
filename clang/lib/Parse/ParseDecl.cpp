@@ -8677,21 +8677,26 @@ TypeResult Parser::ParseTypeFromString(StringRef TypeStr, StringRef Context,
         llvm::MemoryBuffer::getMemBufferCopy(TypeStr, Context), SrcMgr::C_User,
         0, 0, IncludeLoc);
 
-    // Form a new lexer that references the buffer.
-    Lexer L(FID, SourceMgr.getBufferOrFake(FID), PP);
-    L.setParsingPreprocessorDirective(true);
-    L.setIsPragmaLexer(true);
+    // Lex it raw. A lexer bound to the preprocessor expands a macro as it
+    // lexes it, which queues the expansion behind the tokens collected here:
+    // 'T *OWNED' (OWNED defined as '[[...]]') parsed as 'T *' and then stray
+    // tokens. Macros expand in order when the tokens are read back below.
+    llvm::MemoryBufferRef Buf = SourceMgr.getBufferOrFake(FID);
+    Lexer L(SourceMgr.getLocForStartOfFile(FID), PP.getLangOpts(),
+            Buf.getBufferStart(), Buf.getBufferStart(), Buf.getBufferEnd());
 
     // Lex the tokens from that buffer.
     Token Tok;
     do {
-      L.Lex(Tok);
+      L.LexFromRawLexer(Tok);
+      if (Tok.is(tok::raw_identifier))
+        PP.LookUpIdentifierInfo(Tok);
       Tokens.push_back(Tok);
-    } while (Tok.isNot(tok::eod));
+    } while (Tok.isNot(tok::eof));
   }
 
-  // Replace the "eod" token with an "eof" token identifying the end of
-  // the provided string.
+  // Replace the final "eof" token with one identifying the end of the
+  // provided string.
   Token &EndToken = Tokens.back();
   EndToken = Token::createEof(Tok.getLocation(), TypeStr.data());
 
