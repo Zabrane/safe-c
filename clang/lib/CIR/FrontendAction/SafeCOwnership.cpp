@@ -2079,6 +2079,14 @@ void FunctionCheck::call(cir::CallOp Op) {
   const auto *Callee =
       Through ? nullptr
               : dyn_cast_or_null<FunctionDecl>(Gen.getDeclForMangledName(Sym));
+  // The program's redeclaration that gives a library function its contract
+  // is the one the call is checked against.
+  if (Callee)
+    for (const FunctionDecl *D : Callee->redecls())
+      if (const FunctionDecl *Prev = D->getPreviousDecl(); Prev && R.addsContract(D, Prev)) {
+        Callee = D;
+        break;
+      }
   const bool Ours = Through || ours(Callee);
   Lib K0 = Ours ? Lib::None : libraryContract(Name);
   unsigned FreeArg = 0;
@@ -3098,6 +3106,7 @@ void Consumer::HandleTranslationUnit(ASTContext &Ctx) {
   if (Diags.hasErrorOccurred())
     return;
   FileRules R(CI.getSema(), CI.getHeaderSearchOpts().ResourceDir);
+  R.BuiltInContract = [](StringRef N) { return libraryContract(N) != Lib::None; };
   // Every struct definition, and later each by the name of its CIR type. Not
   // by its own name: two functions can each define a different 'struct A',
   // and CIR calls the second "A.0".

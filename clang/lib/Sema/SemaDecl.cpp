@@ -5387,6 +5387,16 @@ bool Sema::MergeCompatibleFunctionDecls(FunctionDecl *New, FunctionDecl *Old,
       return false;
     }
   }
+  // Safe C: a program's redeclaration of a library function gives it the
+  // annotations (_Owned, _Nullable on the result) its system header lacks;
+  // the merged type would keep the header's. The ownership checker decides
+  // whether such a redeclaration is allowed.
+  if (getLangOpts().SafeC &&
+      getSourceManager().isInSystemHeader(Old->getLocation()) &&
+      !getSourceManager().isInSystemHeader(New->getLocation()) &&
+      Old->getType().getCanonicalType() == New->getType().getCanonicalType() &&
+      !Context.mergeTypes(Old->getType(), New->getType()).isNull())
+    return false;
 
   // Merge the function types so the we get the composite types for the return
   // and argument types. Per C11 6.2.7/4, only update the type if the old decl

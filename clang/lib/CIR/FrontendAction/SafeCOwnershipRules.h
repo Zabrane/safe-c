@@ -485,6 +485,12 @@ public:
         Bad(P->getLocation(), "a struct that owns memory is passed by value, "
                               "which copies its owners; pass a pointer");
     }
+    // A contract for a library function: the program redeclares one its
+    // system header leaves unannotated (and the compiler has no table entry
+    // for) with the annotations it lacks. That declaration is then the one
+    // calls are checked against, as for any function the program declares.
+    if (const FunctionDecl *Prev = FD->getPreviousDecl(); Prev && addsContract(FD, Prev))
+      return;
     if (const FunctionDecl *Prev = FD->getPreviousDecl())
       if (pointerKind(Prev->getReturnType()) != pointerKind(R))
         Bad(FD->getLocation(),
@@ -496,6 +502,24 @@ public:
             pointerKind(Prev->getParamDecl(I)->getType()))
           Bad(FD->getParamDecl(I)->getLocation(),
               "an earlier declaration marks this parameter differently");
+  }
+
+  /// Whether the compiler's own table gives library function N a contract.
+  bool (*BuiltInContract)(StringRef N) = nullptr;
+  bool addsContract(const FunctionDecl *FD, const FunctionDecl *Prev) const {
+    if (!mine(FD) || !Ctx.getSourceManager().isInSystemHeader(Prev->getLocation()))
+      return false;
+    if (BuiltInContract && BuiltInContract(FD->getName()))
+      return false;
+    for (const FunctionDecl *D = Prev; D; D = D->getPreviousDecl()) {
+      if (mine(D) || !pointerKind(D->getReturnType()).empty() ||
+          D->hasAttr<OwnershipAttr>() || D->hasAttr<RestrictAttr>())
+        return false;
+      for (const ParmVarDecl *P : D->parameters())
+        if (!pointerKind(P->getType()).empty())
+          return false;
+    }
+    return true;
   }
 
   struct Local {
