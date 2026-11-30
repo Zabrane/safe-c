@@ -3376,6 +3376,13 @@ void FunctionCheck::operation(mlir::Operation *Op) {
   if (auto C = mlir::dyn_cast<cir::ConstantOp>(Op)) {
     Value Res = C.getResult();
     if (isPtr(Res.getType())) {
+      // A 'const' global's value folded to the address of a global or a
+      // string literal: static storage (usability round 2: 'static const
+      // char *const text = "one";' could not be used).
+      if (mlir::isa<cir::GlobalViewAttr>(C.getValue())) {
+        Vals[Res] = mk(Val::Static);
+        return;
+      }
       if (!C.isNullPtr())
         return fail("a constant pointer has no ownership rule");
       Vals[Res] = mk(Val::Null);

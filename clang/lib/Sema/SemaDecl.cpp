@@ -18163,13 +18163,29 @@ static void checkSafeCAllocatorBody(Sema &S, const FunctionDecl *FD,
     const ParmVarDecl *Size = Param(AS->getElemSizeParam());
     const ParmVarDecl *Count = Param(AS->getNumElemsParam());
     // Bounds checking wraps an allocator's arguments in opaque values.
-    auto Strip = [](const Expr *A) {
+    // An implicit conversion that narrows ('size_t' to 'unsigned char') would
+    // allocate less than the caller asked for (blind round 7), so only reads,
+    // no-op conversions and widening integer conversions are looked through.
+    auto Strip = [&](const Expr *A) {
       for (;;) {
-        A = A->IgnoreParenImpCasts();
-        const auto *O = dyn_cast<OpaqueValueExpr>(A);
-        if (!O || !O->getSourceExpr())
+        A = A->IgnoreParens();
+        if (const auto *O = dyn_cast<OpaqueValueExpr>(A); O && O->getSourceExpr()) {
+          A = O->getSourceExpr();
+          continue;
+        }
+        const auto *IC = dyn_cast<ImplicitCastExpr>(A);
+        if (!IC)
           return A;
-        A = O->getSourceExpr();
+        const Expr *Sub = IC->getSubExpr();
+        bool Widens =
+            IC->getCastKind() == CK_IntegralCast &&
+            S.Context.getTypeSize(IC->getType()) >=
+                S.Context.getTypeSize(Sub->getType()) &&
+            !Sub->getType()->isBooleanType();
+        if (IC->getCastKind() != CK_LValueToRValue &&
+            IC->getCastKind() != CK_NoOp && !Widens)
+          return A;
+        A = Sub;
       }
     };
     auto Is = [&](const Expr *A, const ParmVarDecl *P) {

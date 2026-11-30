@@ -347,6 +347,9 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "this returns a pointer into a buffer as a pointer to one %0, so the "
      "caller can neither read it as a string nor index past it; return the "
      "index instead, or give the result a size ('__counted_by')"},
+    {"alloc-size-redecl", false,
+     "%0 is already defined, and its body was checked against the "
+     "'alloc_size' written there; put 'alloc_size' on the definition"},
     {"types-file", false,
      "%0 here is believed as the library's contract, and nothing checks it; "
      "put it in a types file, a header that starts with '#pragma clang "
@@ -2575,6 +2578,25 @@ static llvm::cl::opt<bool> SafeCRedeclared(
     llvm::cl::init(true));
 
 static void checkDeclAllowed(Sema &S, const Decl *D) {
+  // 'alloc_size' is checked against the body it is written on; a declaration
+  // after the definition that adds or changes it would give callers bounds
+  // the body never promised (blind round 7).
+  if (const auto *FD = dyn_cast<FunctionDecl>(D);
+      FD && !FD->isThisDeclarationADefinition() && S.getLangOpts().SafeC)
+    if (const auto *A = FD->getAttr<AllocSizeAttr>(); A && !A->isInherited())
+      if (const FunctionDecl *Def = FD->getDefinition();
+          Def && Def != FD &&
+          S.getSourceManager().isBeforeInTranslationUnit(Def->getLocation(),
+                                                         FD->getLocation())) {
+        const auto *DA = Def->getAttr<AllocSizeAttr>();
+        auto Same = [](ParamIdx X, ParamIdx Y) {
+          return X.isValid() == Y.isValid() &&
+                 (!X.isValid() || X.getSourceIndex() == Y.getSourceIndex());
+        };
+        if (!DA || !Same(DA->getElemSizeParam(), A->getElemSizeParam()) ||
+            !Same(DA->getNumElemsParam(), A->getNumElemsParam()))
+          S.SafeCDiag(FD->getLocation(), "alloc-size-redecl") << FD;
+      }
   // A program's declaration of a library function is believed as its
   // contract only in a types file ('#pragma clang safe_c types'); the
   // ownership checker reads the mark. Elsewhere an annotated one is an error

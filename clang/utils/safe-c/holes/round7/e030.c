@@ -1,0 +1,11 @@
+#include <stdio.h>
+struct T { int x, y; };
+static int two(void) { return 2; }
+int main(void) {
+  struct T arr[2] = {0};
+  struct T *p = arr;
+  int c = two();
+  (c + p)->y = 3;
+  printf("%d\n", arr[0].y);
+  return 0;
+}

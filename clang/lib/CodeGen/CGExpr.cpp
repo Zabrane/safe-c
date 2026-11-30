@@ -2164,8 +2164,15 @@ static Address EmitPointerWithAlignment(const Expr *E, LValueBaseInfo *BaseInfo,
   }
 
   // Pointer arithmetic: pointer +/- index.
+  /*TO_UPSTREAM(BoundsSafety) ON*/
+  // Not for a pointer with bounds: this path computes the address only, and
+  // '(p + k)->f' then had no range check (blind round 7, Safe C 2026-11-30).
+  // The wide-pointer path below keeps the bounds.
+  const auto *ArithPT = E->getType()->getAs<PointerType>();
+  bool WideArith = ArithPT && !ArithPT->hasRawPointerLayout();
+  /*TO_UPSTREAM(BoundsSafety) OFF*/
   if (auto *BO = dyn_cast<BinaryOperator>(E)) {
-    if (BO->isAdditiveOp())
+    if (BO->isAdditiveOp() && !WideArith)
       return emitPointerArithmetic(CGF, BO, BaseInfo, TBAAInfo, IsKnownNonNull);
   }
 

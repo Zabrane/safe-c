@@ -16892,6 +16892,12 @@ void Sema::CheckArrayAccess(const Expr *BaseExpr, const Expr *IndexExpr,
     index.setIsUnsigned(false);
     index = -index;
   }
+  /* TO_UPSTREAM(BoundsSafety) ON*/
+  // A constant wider than 64 bits (an '__int128' count, Safe C blind round 7)
+  // is left to the run-time check; the code below reads it as 64 bits.
+  if (index.getSignificantBits() > 64)
+    return;
+  /* TO_UPSTREAM(BoundsSafety) OFF*/
 
   if (IsUnboundedArray) {
     if (EffectiveType->isFunctionType())
