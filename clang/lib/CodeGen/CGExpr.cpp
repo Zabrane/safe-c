@@ -5262,29 +5262,51 @@ void CodeGenFunction::EmitUnreachable(SourceLocation Loc) {
 /// catching a double free (the hole gates tell them apart this way). Emitted into
 /// each module (linkonce_odr, hidden), not taken from a header or runtime
 /// library: Safe C has neither, and a header body would be checked as Safe C.
-static llvm::Function *getSafeCPanic(CodeGenModule &CGM) {
+/// __safec_panic_at(rec): rec is { const char *where, const char *why,
+/// unsigned line, unsigned col }; with line 0, 'where' is the function's name.
+/// One per module, generated here like __safec_panic: no runtime library.
+static llvm::Function *getSafeCPanicAt(CodeGenModule &CGM) {
   llvm::Module &M = CGM.getModule();
-  if (llvm::Function *F = M.getFunction("__safec_panic"))
+  if (llvm::Function *F = M.getFunction("__safec_panic_at"))
     return F;
   llvm::LLVMContext &Ctx = CGM.getLLVMContext();
   auto *F = llvm::Function::Create(
-      llvm::FunctionType::get(CGM.VoidTy, {CGM.Int8PtrTy, CGM.SizeTy}, false),
-      llvm::GlobalValue::LinkOnceODRLinkage, "__safec_panic", M);
+      llvm::FunctionType::get(CGM.VoidTy, {CGM.Int8PtrTy}, false),
+      llvm::GlobalValue::LinkOnceODRLinkage, "__safec_panic_at", M);
   F->setVisibility(llvm::GlobalValue::HiddenVisibility);
   F->setDoesNotReturn();
   F->setDoesNotThrow();
   F->addFnAttr(llvm::Attribute::Cold);
   F->addFnAttr(llvm::Attribute::NoInline);
+  auto *Rec = llvm::StructType::get(Ctx, {CGM.Int8PtrTy, CGM.Int8PtrTy,
+                                          CGM.Int32Ty, CGM.Int32Ty});
   llvm::IRBuilder<> B(llvm::BasicBlock::Create(Ctx, "", F));
+  llvm::Value *A = F->getArg(0);
+  auto Field = [&](unsigned I, llvm::Type *T) {
+    return B.CreateLoad(T, B.CreateStructGEP(Rec, A, I));
+  };
+  llvm::Value *Where = Field(0, CGM.Int8PtrTy), *Why = Field(1, CGM.Int8PtrTy);
+  llvm::Value *Line = Field(2, CGM.Int32Ty), *Col = Field(3, CGM.Int32Ty);
   llvm::FunctionCallee Flush = M.getOrInsertFunction(
       "fflush", llvm::FunctionType::get(CGM.IntTy, {CGM.Int8PtrTy}, false));
-  llvm::FunctionCallee Write = M.getOrInsertFunction(
-      "write", llvm::FunctionType::get(CGM.IntPtrTy,
-                                       {CGM.IntTy, CGM.Int8PtrTy, CGM.SizeTy},
-                                       false));
+  llvm::FunctionCallee Print = M.getOrInsertFunction(
+      "dprintf", llvm::FunctionType::get(CGM.IntTy, {CGM.IntTy, CGM.Int8PtrTy}, true));
   B.CreateCall(Flush, {llvm::ConstantPointerNull::get(CGM.Int8PtrTy)});
-  B.CreateCall(Write, {llvm::ConstantInt::get(CGM.IntTy, 2), F->getArg(0),
-                       F->getArg(1)});
+  auto *At = llvm::BasicBlock::Create(Ctx, "at", F);
+  auto *In = llvm::BasicBlock::Create(Ctx, "in", F);
+  auto *Stop = llvm::BasicBlock::Create(Ctx, "stop", F);
+  B.CreateCondBr(B.CreateICmpNE(Line, B.getInt32(0)), At, In);
+  llvm::Value *Two = llvm::ConstantInt::get(CGM.IntTy, 2);
+  B.SetInsertPoint(At);
+  B.CreateCall(Print, {Two, B.CreateGlobalString("panicked at %s:%u:%u:\n%s\n"),
+                       Where, Line, Col, Why});
+  B.CreateBr(Stop);
+  B.SetInsertPoint(In);
+  B.CreateCall(Print, {Two, B.CreateGlobalString(
+                                "panicked in '%s' (build with -g for the line):\n%s\n"),
+                       Where, Why});
+  B.CreateBr(Stop);
+  B.SetInsertPoint(Stop);
   B.CreateCall(CGM.getIntrinsic(llvm::Intrinsic::trap))->setDoesNotReturn();
   B.CreateUnreachable();
   return F;
@@ -5339,10 +5361,62 @@ void CodeGenFunction::EmitTrapCheck(llvm::Value *Checked,
   }
   /* TO_UPSTREAM(BoundsSafety) OFF*/
 
+  // Safe C: every failed check of the function branches to one block that
+  // calls __safec_panic_at with its location record, picked by a phi. Each
+  // check costs a branch and a record (file and message strings shared), not
+  // a call and a whole message of its own.
+  if (SafeCPanic && !CGM.getCodeGenOpts().TrapFuncReturns &&
+      CGM.getCodeGenOpts().getBoundsSafetyTrapMode() ==
+          CodeGenOptions::BoundsSafetyTrapModeKind::Hard) {
+    std::string Why;
+    if (!TrapCategory.empty())
+      Why = (TrapCategory + (TrapMessage.empty() ? "" : ": ")).str();
+    Why += TrapMessage.empty() && TrapCategory.empty() ? "check failed"
+                                                       : TrapMessage.str();
+    llvm::Constant *Where;
+    unsigned Line = 0, Col = 0;
+    if (CheckLocation) {
+      Where = CGM.GetAddrOfConstantCString(CheckLocation->getFilename().str())
+                  .getPointer();
+      Line = CheckLocation->getLine();
+      Col = CheckLocation->getColumn();
+    } else {
+      Where = CGM.GetAddrOfConstantCString(CurFn->getName().str()).getPointer();
+    }
+    llvm::Constant *WhyC = CGM.GetAddrOfConstantCString(Why).getPointer();
+    auto *RecTy = llvm::StructType::get(getLLVMContext(),
+                                        {Int8PtrTy, Int8PtrTy, Int32Ty, Int32Ty});
+    auto *RecInit = llvm::ConstantStruct::get(
+        RecTy, {Where, WhyC, llvm::ConstantInt::get(Int32Ty, Line),
+                llvm::ConstantInt::get(Int32Ty, Col)});
+    auto *Rec = new llvm::GlobalVariable(CGM.getModule(), RecTy, /*isConstant=*/true,
+                                         llvm::GlobalValue::PrivateLinkage, RecInit,
+                                         "safec.check");
+    Rec->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+    if (!SafeCPanicBB) {
+      SafeCPanicBB = llvm::BasicBlock::Create(getLLVMContext(), "safec.panic", CurFn);
+      llvm::IRBuilder<> PB(SafeCPanicBB);
+      SafeCPanicPhi = PB.CreatePHI(Int8PtrTy, 4, "safec.check");
+      llvm::CallInst *PanicCall =
+          PB.CreateCall(getSafeCPanicAt(CGM), {SafeCPanicPhi});
+      PanicCall->setDoesNotReturn();
+      PanicCall->setDoesNotThrow();
+      if (llvm::DISubprogram *SP = CurFn->getSubprogram())
+        PanicCall->setDebugLoc(llvm::DILocation::get(getLLVMContext(), 0, 0, SP));
+      PB.CreateUnreachable();
+    }
+    llvm::BasicBlock *From = Builder.GetInsertBlock();
+    auto *Br = Builder.CreateCondBr(Checked, Cont, SafeCPanicBB,
+                                    llvm::MDBuilder(getLLVMContext()).createLikelyBranchWeights());
+    if (!Annotation.empty())
+      Br->addAnnotationMetadata(Annotation);
+    SafeCPanicPhi->addIncoming(Rec, From);
+    EmitBlock(Cont);
+    return;
+  }
+
   NoMerge = NoMerge || !CGM.getCodeGenOpts().isOptimizedBuild() ||
             (CurCodeDecl && CurCodeDecl->hasAttr<OptimizeNoneAttr>());
-  // Each check says its own line, so none can share another's trap block.
-  NoMerge |= SafeCPanic;
 
   llvm::MDBuilder MDHelper(getLLVMContext());
 
@@ -5462,32 +5536,6 @@ void CodeGenFunction::EmitTrapCheck(llvm::Value *Checked,
         FnType, CGM.getCodeGenOpts().TrapFuncName);
       TrapCall = EmitNounwindRuntimeCall(TrapFunc, {TrapID});
       Builder.CreateBr(Cont);
-    } else if (SafeCPanic) {
-      // __safec_panic(msg, len), noreturn; msg is the whole text:
-      // "panicked at FILE:LINE:COL:\nCATEGORY: MESSAGE\n".
-      std::string Msg;
-      llvm::raw_string_ostream OS(Msg);
-      OS << "panicked ";
-      if (CheckLocation)
-        OS << "at " << CheckLocation->getFilename() << ":"
-           << CheckLocation->getLine() << ":" << CheckLocation->getColumn();
-      else
-        OS << "in '" << CurFn->getName() << "' (build with -g for the line)";
-      OS << ":\n";
-      if (!TrapCategory.empty())
-        OS << TrapCategory << (TrapMessage.empty() ? "" : ": ");
-      OS << (TrapMessage.empty() && TrapCategory.empty() ? "check failed"
-                                                         : TrapMessage)
-         << "\n";
-      TrapCall = EmitNounwindRuntimeCall(
-          getSafeCPanic(CGM),
-          {CGM.GetOrCreateGlobalStr(Msg, Builder, "safec.panic"),
-           llvm::ConstantInt::get(CGM.SizeTy, Msg.size())});
-      TrapCall->setDoesNotReturn();
-      TrapCall->addFnAttr(llvm::Attribute::NoMerge);
-      auto Unreachable = Builder.CreateUnreachable();
-      if (!Annotation.empty())
-        Unreachable->addAnnotationMetadata(Annotation);
     } else {
       if (CGM.getCodeGenOpts().SanitizeTrapLoop)
         TrapCall =

@@ -2282,6 +2282,10 @@ private:
   llvm::BasicBlock *TerminateLandingPad = nullptr;
   llvm::BasicBlock *TerminateHandler = nullptr;
   llvm::SmallVector<llvm::BasicBlock *, 2> TrapBBs;
+  /// Safe C: the one block a function's failed checks branch to, and the phi
+  /// that says which check failed (its location record).
+  llvm::BasicBlock *SafeCPanicBB = nullptr;
+  llvm::PHINode *SafeCPanicPhi = nullptr;
 
   /// Terminate funclets keyed by parent funclet pad.
   llvm::MapVector<llvm::Value *, llvm::BasicBlock *> TerminateFunclets;
