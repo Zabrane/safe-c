@@ -16855,6 +16855,32 @@ void Sema::CheckThreadLocalForLargeAlignment(VarDecl *VD) {
   }
 }
 
+/// RD holds a pthread mutex, which must start as PTHREAD_MUTEX_INITIALIZER.
+static bool holdsPthreadMutex(const RecordDecl *RD, unsigned Depth = 0) {
+  if (!RD || !RD->getDefinition() || Depth > 4)
+    return false;
+  for (const FieldDecl *F : RD->getDefinition()->fields()) {
+    QualType T = F->getType();
+    if (const auto *TT = T->getAs<TypedefType>();
+        TT && TT->getDecl()->getName() == "pthread_mutex_t")
+      return true;
+    if (holdsPthreadMutex(T->getAsRecordDecl(), Depth + 1))
+      return true;
+  }
+  return false;
+}
+/// '{0}', '{}' and the like: every byte zero.
+static bool zeroInit(const Expr *E) {
+  E = E->IgnoreParenImpCasts();
+  if (isa<ImplicitValueInitExpr>(E))
+    return true;
+  if (const auto *IL = dyn_cast<IntegerLiteral>(E))
+    return IL->getValue() == 0;
+  if (const auto *ILE = dyn_cast<InitListExpr>(E))
+    return llvm::all_of(ILE->inits(), [](const Expr *I) { return zeroInit(I); });
+  return false;
+}
+
 void Sema::FinalizeDeclaration(Decl *ThisDecl) {
   if (getLangOpts().SafeC && ThisDecl && isa<VarDecl>(ThisDecl)) {
     // Locals are checked with their function body.
@@ -16867,6 +16893,18 @@ void Sema::FinalizeDeclaration(Decl *ThisDecl) {
     // Inside '__unsafe' it may be anything (SafeCDiag is silent there).
     if (VD->isStaticLocal() && safec::sharedGlobal(VD))
       SafeCDiag(VD->getLocation(), "global-shared") << VD;
+    // A lock all threads share starts initialized: an all-zero pthread mutex
+    // locks nothing on some systems (blind attack 2026-11-29, g12).
+    // (Only a lock built on a pthread mutex: zero is not one on macOS, so
+    // '= {0}' does not count either. A lock type of the program's own may
+    // start at zero.)
+    if (const RecordDecl *LR = Context.getBaseElementType(VD->getType())->getAsRecordDecl();
+        LR && LR->hasAttr<CapabilityAttr>() && VD->hasGlobalStorage() &&
+        !VD->getTLSKind() &&
+        VD->isThisDeclarationADefinition() != VarDecl::DeclarationOnly &&
+        !SourceMgr.isInSystemHeader(VD->getLocation()) && holdsPthreadMutex(LR) &&
+        (!VD->getInit() || zeroInit(VD->getInit())))
+      SafeCDiag(VD->getLocation(), "lock-init") << VD;
     // The lock a global is guarded by is one global lock all threads share:
     // not '_Thread_local', not a local (review 2026-11-29).
     if (VD->hasGlobalStorage() && !SourceMgr.isInSystemHeader(VD->getLocation()))

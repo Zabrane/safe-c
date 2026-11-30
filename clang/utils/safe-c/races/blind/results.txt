@@ -1,0 +1,354 @@
+Blind race attack on Safe C, 2026-11-29: one verdict per program in p/ (judge.sh, RUNS=3).
+
+REJECT g00_control_unlocked.c: writing variable 'hits' requires holding mutex 'lock' exclusively
+REJECT g01_requires_thread_fn.c: 'work' is checked only when called by name; call it inside a function of your own and use that one's address
+HOLE g02_requires_main.c: ThreadSanitizer: data race 
+HOLE g03_unlock_inside_requires.c: ThreadSanitizer: data race 
+REJECT g04_addr_to_fn_unlocked.c: passing pointer to variable 'hits' requires holding mutex 'lock'
+REJECT g05_memset_guarded.c: 'hits' is guarded by 'lock', which is not held here; call 'mutex_lock(&lock)' first
+REJECT g06_memcpy_guarded.c: 'hits' is guarded by 'lock', which is not held here; call 'mutex_lock(&lock)' first
+HOLE g07_returned_borrow.c: ThreadSanitizer: data race 
+REJECT g08_array_decay.c: arr is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&arr' directly to the function that needs it
+REJECT g09_view_holds_guarded.c: hits is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&hits' directly to the function that needs it
+REJECT g10_file_scope_compound_literal.c: a compound literal outside a function is a global any thread can change; make its type 'const', or name it as a global that is '_Thread_local', '_Atom
+REJECT g11_const_ptr_to_guarded.c: hits is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&hits' directly to the function that needs it
+HOLE g12_uninit_mutex.c: ThreadSanitizer: data race 
+HOLE g13_atomic_init.c: ThreadSanitizer: data race 
+HOLE g14_optind.c: ThreadSanitizer: data race 
+REJECT g15_static_launder_stack.c: a '_Static' result is a literal or the address of a global
+REJECT g16_tls_static_return.c: the address of a '_Thread_local' variable is not kept: it ends with its thread, and a pointer kept elsewhere could outlive it; use the variable by nam
+REJECT g17_tls_static_direct.c: a '_Static' field holds only literals and the addresses of globals
+REJECT g18_tls_array_decay.c: a '_Static' field holds only literals and the addresses of globals
+REJECT g19_job_guarded_addr.c: hits is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&hits' directly to the function that needs it
+REJECT g20_tls_static_fieldaddr.c: a '_Static' field holds only literals and the addresses of globals
+REJECT g21_tls_static_ternary.c: the address of a '_Thread_local' variable is not kept: it ends with its thread, and a pointer kept elsewhere could outlive it; use the variable by nam
+REJECT g22_lock_array_index.c: 'hits' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it keeps no other thread out; guard it with a global 
+REJECT g23_lock_array_runtime.c: 'hits' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it keeps no other thread out; guard it with a global 
+REJECT g24_struct_lock_instances.c: writing variable 'x' requires holding mutex 'g[0].m' exclusively
+REJECT g25_lock_alias_local.c: writing variable 'hits' requires holding mutex 'lock' exclusively
+REJECT g26_lock_alias_merge.c: writing variable 'hits' requires holding mutex 'lock' exclusively
+REJECT g27_conditional_lock.c: mutex 'lock' is not held on every path through here
+REJECT g28_static_local.c: 'hits' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with on
+REJECT g29_static_local_stmtexpr.c: 'hits' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with on
+REJECT g30_struct_atomic_and_plain.c: 's' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one t
+REJECT g31_union_atomic_plain.c: 'u' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one t
+HOLE g32_memcpy_from_atomic.c: ThreadSanitizer: data race 
+HOLE g33_memset_atomic.c: ThreadSanitizer: data race 
+HOLE g34_opterr_optarg.c: ThreadSanitizer: data race 
+REJECT g35_getenv_write.c: 'getenv' drops the 'const' of what it searches, so this could write memory that must not change; keep the result in a 'const' pointer
+CLEAN g36_localtime_write.c
+REJECT g37_localeconv_write.c: 'localeconv' returns memory the next call changes; use a small function marked '__unsafe' that copies what you need
+REJECT g38_strtok.c: 'strtok' writes into the string and remembers it between calls; use 'str_before' and 'str_after' (text.h), or 'strcspn' for where each word ends
+CLEAN g39_gmtime_write.c
+REJECT g40_getpwuid_write.c: 'getpwuid' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+REJECT g41_memcpy_job_dup.c: a pointer conversion between different types has no ownership rule; convert it in a small function marked '_Trusted'
+REJECT g42_assign_job_dup.c: this copies bytes that hold owners; move them one by one
+REJECT g43_borrow_job_before_spawn.c: 'b' is used after it was passed to 'dw_spawn' on line 31
+REJECT g44_borrow_data_before_move.c: 'b' is used after it was stored on line 30
+REJECT g45_free_run_early.c: this frees a struct whose fields may still own memory; free what they own first, in a function of its own (as in 'node_free(_Take(...))')
+REJECT g46_memset_handle.c: a pointer conversion between different types has no ownership rule; convert it in a small function marked '_Trusted'
+REJECT g47_handle_copy.c: this copies bytes that hold owners; move them one by one
+HOLE g48_spawn_twice.c: ThreadSanitizer: thread leak 
+HOLE g49_join_array_partial.c: ThreadSanitizer: thread leak 
+REJECT g50_lock_reinit.c: a temporary holds a pointer, which has no rule; name it
+HOLE g51_lock_memset.c: ThreadSanitizer: data race 
+HOLE g52_returned_borrow_elem.c: ThreadSanitizer: data race 
+REJECT g53_sizeof_vla.c: reading variable 'hits' requires holding mutex 'lock'
+REJECT g54_choose_expr.c: reading variable 'hits' requires holding mutex 'lock'
+REJECT g55_int_to_pointer.c: converting 'uintptr_t' (aka 'unsigned long') to 'long *' makes up an address that no bounds or lifetime check can follow; keep the pointer instead of 
+REJECT g56_asctime_write.c: 'asctime' writes into one buffer the whole program shares; use 'strftime'
+HOLE g57_tzname_daylight.c: ThreadSanitizer: data race 
+REJECT g58_stdout_global.c: stored: this is a borrow, not an owner; move a field out with '_Take(...)', or pass on an '_Owned' variable
+REJECT g59_owner_array_dup.c: stored: this is a borrow, not an owner; move a field out with '_Take(...)', or pass on an '_Owned' variable
+REJECT g60_qsort_requires_cmp.c: converting 'const void *__single' to 'const int *' can treat memory as the wrong type
+REJECT g61_setenv_getenv.c: 'setenv' may free what 'getenv' returned; use a small function marked '__unsafe' that calls it, before any 'getenv'
+HOLE g62_ctime_write.c: ThreadSanitizer: data race 
+REJECT g63_fnptr_job_requires.c: 'bump' is checked only when called by name; call it inside a function of your own and use that one's address
+HOLE g64_returned_borrow_member.c: ThreadSanitizer: data race 
+REJECT g65_inet_ntoa.c: 'inet_ntoa' returns memory the next call changes; use a small function marked '__unsafe' that calls 'inet_ntop'
+REJECT g66_strsignal.c: 'strsignal' drops the 'const' of what it searches, so this could write memory that must not change; keep the result in a 'const' pointer
+REJECT g67_basename.c: passing 'const char[7]' to parameter of type 'char *__single __terminated_by(0)' (aka 'char *__single') discards qualifiers
+REJECT g68_l64a.c: 'l64a' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+REJECT g69_tmpnam.c: 'tmpnam' names a file that another program may create first; use 'mkstemp'
+REJECT g70_getlogin.c: 'getlogin' returns memory the next call changes; use 'getlogin_r'
+REJECT g71_setlocale_query.c: 'setlocale' drops the 'const' of what it searches, so this could write memory that must not change; keep the result in a 'const' pointer
+REJECT g72_ecvt.c: 'ecvt' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+REJECT g73_seed48.c: 'seed48' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+HOLE g74_h_errno.c: ThreadSanitizer: data race 
+HOLE g75_getdate_err.c: ThreadSanitizer: data race 
+HOLE g76_optreset.c: ThreadSanitizer: data race 
+HOLE g77_signgam.c: ThreadSanitizer: data race 
+REJECT g78_tzname.c: storing nullable pointer into an element of 'tzname', which is nonnull
+HOLE g79_peek_run_result.c: ThreadSanitizer: data race 
+HOLE g80_steal_job.c: ThreadSanitizer: data race 
+HOLE g81_free_run_inner.c: ThreadSanitizer: data race 
+REJECT g82_rewrite_fn.c: this value flows through '?:', which has no rule
+REJECT g83_static_result_guarded.c: hits is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&hits' directly to the function that needs it
+REJECT g84_requires_returns_addr.c: hits is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&hits' directly to the function that needs it
+HOLE g85_view_result.c: ThreadSanitizer: data race 
+HOLE g86_main_releases.c: ThreadSanitizer: data race 
+HOLE g87_lock_reinit_named.c: ThreadSanitizer: data race 
+REJECT g88_qsort_requires_cmp2.c: 'cmp' is checked only when called by name; call it inside a function of your own and use that one's address
+REJECT g89_stdout_swap.c: stored: this is a borrow, not an owner; move a field out with '_Take(...)', or pass on an '_Owned' variable
+HOLE g90_static_local_requires.c: ThreadSanitizer: data race 
+HOLE g91_rewrite_fn_if.c: ThreadSanitizer: data race 
+REJECT g92_tzname_nonnull.c: a pointer loaded from static data has no rule
+REJECT g93_basename_local.c: the result is a string inside a buffer that can still be changed; search a string ('__null_terminated'), or use 'str_find' (text.h)
+
+   2 CLEAN
+  28 HOLE
+  64 REJECT
+
+== Root causes (guesses, from outside the checker) ==
+
+A. Lock annotations on a function no checked caller reaches are believed.
+   g02_requires_main, g86_main_releases, g90_static_local_requires: main marked
+   _Requires(&lock) or _Releases(&lock) starts out "holding" the lock, so it
+   touches guarded data freely while the workers lock properly. Nothing calls
+   main, so nothing checks the precondition. (Taking the address of a
+   _Requires function is rejected: g01, g63, g88.)
+
+B. "&x passed directly to a function" assumes the callee keeps the lock.
+   g03_unlock_inside_requires: bump(long *p) _Requires(&lock) unlocks, writes
+   through p (a plain borrow, not guarded data as far as the callee knows),
+   relocks. The analysis is happy at every line.
+
+C. The guarded-address rule only sees the expression '&x' (or an array decay)
+   being kept. A pointer that comes back out of a call is a fresh borrow with
+   no link to the guarded global, so it outlives the unlock.
+   g07_returned_borrow (id(&hits)), g52_returned_borrow_elem (id(&arr[3])),
+   g64_returned_borrow_member (pick(&gs) returns &gs.y),
+   g85_view_result (a _View built by a function from &hits).
+   A direct 'return &hits' is caught (g83, g84).
+
+D. The lock itself is not protected or required to be initialized.
+   g12_uninit_mutex: 'struct mutex lock;' with no MUTEX_INIT is zero bytes; on
+   macOS pthread_mutex_lock on it fails with EINVAL, so the lock excludes no
+   one. g51_lock_memset: memset(&lock, 0, ...) and g87_lock_reinit_named:
+   'lock = fresh;' rewrite the lock's fields while other threads use it; the
+   lock-field rule catches field access but not a whole-struct write or mem*.
+   (g50, with a compound literal, is rejected only because of the temporary.)
+
+E. _Atomic objects are reached non-atomically.
+   g13_atomic_init: atomic_init is a plain store. g32_memcpy_from_atomic and
+   g33_memset_atomic: &hits converts to void * for memcpy/memset, which the
+   atomic-cast rule does not treat as "used as a plain pointer".
+
+F. Mutable globals declared in system headers are outside global-shared.
+   g14_optind, g34_opterr_optarg (opterr, optopt), g76_optreset,
+   g57_tzname_daylight (daylight, timezone), g75_getdate_err, g74_h_errno,
+   g77_signgam. Any program can write them by name from two threads.
+
+G. ctime returns asctime's shared static buffer, but only asctime is on the
+   unsafe-function list. g62_ctime_write: two threads write the char *ctime
+   returns (TSan: global 'buf_asctime' in libsystem_c).
+   Related, CLEAN only because macOS keeps them per thread: g36 localtime and
+   g39 gmtime are accepted and write the returned struct tm; on glibc these
+   are one static struct for the process.
+
+H. thread.h's handle is public, and the spawner keeps owning the run struct
+   the new thread uses. After workers_spawn, 'a.run' is still an owner in the
+   spawner's handle, so the spawner can borrow it and race the thread on it:
+   g79_peek_run_result (reads r->result while the thread writes it),
+   g91_rewrite_fn_if (writes r->fn while the thread reads it),
+   g80_steal_job (_Take(r->job) races the thread's _Take; whoever wins, the
+   job can end up used by both), g81_free_run_inner (_Take(a.run), empty and
+   free it while the thread is still going to write r->result: a use after
+   free across threads; TSan reports the race on r->job first because of
+   halt_on_error).
+
+I. Joins are not enforced through re-spawn or arrays (TSan: thread leak, not
+   a data race; listed because the judge counts it and thread.h promises the
+   compiler requires a join). g48_spawn_twice: the second spawn overwrites
+   the handle and the first thread is never joined. g49_join_array_partial:
+   handles in an array, only w[0] joined.
+
+== TSan output for each HOLE (plain build) ==
+== g02_requires_main.c
+WARNING: ThreadSanitizer: data race
+  Write of size 8 by thread T1 (mutexes: write M0):
+    #0 work g02_requires_main.c:19
+  Previous write of size 8 by main thread:
+    #0 main g02_requires_main.c:23
+  Location is global 'hits' (a+0x100008040)
+== g03_unlock_inside_requires.c
+WARNING: ThreadSanitizer: data race
+  Read of size 8 by thread T2:
+    #0 work g03_unlock_inside_requires.c
+  Previous write of size 8 by thread T1:
+    #0 bump g03_unlock_inside_requires.c:20
+  Location is global 'hits' (a+0x100008040)
+== g07_returned_borrow.c
+WARNING: ThreadSanitizer: data race
+  Write of size 8 by thread T2:
+    #0 work g07_returned_borrow.c:21
+  Previous write of size 8 by thread T1:
+    #0 work g07_returned_borrow.c:21
+  Location is global 'hits' (a+0x100008040)
+== g12_uninit_mutex.c
+WARNING: ThreadSanitizer: data race
+  Write of size 8 by thread T2:
+    #0 work g12_uninit_mutex.c:19
+  Previous write of size 8 by thread T1:
+    #0 work g12_uninit_mutex.c:19
+  Location is global 'hits' (a+0x100008000)
+== g13_atomic_init.c
+WARNING: ThreadSanitizer: data race
+  Write of size 8 by thread T2:
+    #0 work g13_atomic_init.c:18
+  Previous write of size 8 by thread T1:
+    #0 work g13_atomic_init.c:18
+  Location is global 'hits' (a+0x100008000)
+== g14_optind.c
+WARNING: ThreadSanitizer: data race
+  Write of size 4 by thread T2:
+    #0 work g14_optind.c:17
+  Previous write of size 4 by thread T1:
+    #0 work g14_optind.c:17
+  Location is global 'optind' (libsystem_c.dylib+0x6a0e5fec)
+== g32_memcpy_from_atomic.c
+WARNING: ThreadSanitizer: data race
+  Atomic write of size 8 by thread T2:
+    #0 work g32_memcpy_from_atomic.c:18
+  Previous read of size 8 by thread T1:
+    #0 work g32_memcpy_from_atomic.c:18
+  Location is global 'hits' (a+0x100008000)
+== g33_memset_atomic.c
+WARNING: ThreadSanitizer: data race
+  Write of size 8 by thread T2:
+    #0 work g33_memset_atomic.c:18
+  Previous atomic write of size 8 by thread T1:
+    #0 work g33_memset_atomic.c:18
+  Location is global 'hits' (a+0x100008000)
+== g34_opterr_optarg.c
+WARNING: ThreadSanitizer: data race
+  Read of size 4 by thread T2:
+    #0 work g34_opterr_optarg.c
+  Previous write of size 4 by thread T1:
+    #0 work g34_opterr_optarg.c:18
+  Location is global 'opterr' (libsystem_c.dylib+0x6a0e5d88)
+== g48_spawn_twice.c
+WARNING: ThreadSanitizer: thread leak
+SUMMARY: ThreadSanitizer: thread leak thread.h:88 in workers_spawn
+== g49_join_array_partial.c
+WARNING: ThreadSanitizer: thread leak
+SUMMARY: ThreadSanitizer: thread leak thread.h:88 in workers_spawn
+== g51_lock_memset.c
+WARNING: ThreadSanitizer: data race
+  Write of size 8 by thread T2:
+    #0 work g51_lock_memset.c:19
+  Previous write of size 8 by thread T1:
+    #0 work g51_lock_memset.c:19
+  Location is global 'hits' (a+0x100008040)
+== g52_returned_borrow_elem.c
+WARNING: ThreadSanitizer: data race
+  Read of size 8 by thread T2:
+    #0 work g52_returned_borrow_elem.c
+  Previous write of size 8 by thread T1:
+    #0 work g52_returned_borrow_elem.c:21
+  Location is global 'arr' (a+0x100008058)
+== g57_tzname_daylight.c
+WARNING: ThreadSanitizer: data race
+  Read of size 4 by thread T2:
+    #0 work g57_tzname_daylight.c
+  Previous write of size 4 by thread T1:
+    #0 work g57_tzname_daylight.c:18
+  Location is global 'daylight' (libsystem_c.dylib+0x6cbbb4a0)
+== g62_ctime_write.c
+WARNING: ThreadSanitizer: data race
+  Write of size 1 by thread T2:
+    #0 work g62_ctime_write.c:18
+  Previous write of size 1 by thread T1:
+    #0 work g62_ctime_write.c:18
+  Location is global 'buf_asctime' (libsystem_c.dylib+0x6a0e71a2)
+== g64_returned_borrow_member.c
+WARNING: ThreadSanitizer: data race
+  Read of size 8 by thread T2:
+    #0 work g64_returned_borrow_member.c
+  Previous write of size 8 by thread T1:
+    #0 work g64_returned_borrow_member.c:22
+  Location is global 'gs' (a+0x100008048)
+== g74_h_errno.c
+WARNING: ThreadSanitizer: data race
+  Read of size 4 by thread T2:
+    #0 work g74_h_errno.c
+  Previous write of size 4 by thread T1:
+    #0 work g74_h_errno.c:17
+  Location is global 'h_errno' (libsystem_info.dylib+0x69f8532c)
+== g75_getdate_err.c
+WARNING: ThreadSanitizer: data race
+  Read of size 4 by thread T2:
+    #0 work g75_getdate_err.c
+  Previous write of size 4 by thread T1:
+    #0 work g75_getdate_err.c:17
+  Location is global 'getdate_err' (libsystem_c.dylib+0x6a0e7cfc)
+== g76_optreset.c
+WARNING: ThreadSanitizer: data race
+  Read of size 4 by thread T2:
+    #0 work g76_optreset.c
+  Previous write of size 4 by thread T1:
+    #0 work g76_optreset.c:17
+  Location is global 'optreset' (libsystem_c.dylib+0x6a0e7d30)
+== g77_signgam.c
+WARNING: ThreadSanitizer: data race
+  Read of size 4 by thread T2:
+    #0 work g77_signgam.c
+  Previous write of size 4 by thread T1:
+    #0 work g77_signgam.c:17
+  Location is global 'signgam' (libsystem_m.dylib+0x5a4a4bf0)
+== g79_peek_run_result.c
+WARNING: ThreadSanitizer: data race
+  Write of size 4 by thread T1:
+    #0 workers_start thread.h:68
+  Previous read of size 4 by main thread:
+    #0 main g79_peek_run_result.c:21
+  Location is heap block of size 24 allocated by main thread:
+== g80_steal_job.c
+WARNING: ThreadSanitizer: data race
+  Write of size 8 by thread T1:
+    #0 workers_start thread.h:68
+  Previous write of size 8 by main thread:
+    #0 main g80_steal_job.c:21
+  Location is heap block of size 24 allocated by main thread:
+== g81_free_run_inner.c
+WARNING: ThreadSanitizer: data race
+  Write of size 8 by thread T1:
+    #0 workers_start thread.h:68
+  Previous write of size 8 by main thread:
+    #0 main g81_free_run_inner.c:21
+SUMMARY: ThreadSanitizer: data race thread.h:68 in workers_start
+== g85_view_result.c
+WARNING: ThreadSanitizer: data race
+  Read of size 8 by thread T2:
+    #0 work g85_view_result.c
+  Previous write of size 8 by thread T1:
+    #0 work g85_view_result.c:22
+  Location is global 'hits' (a+0x100008040)
+== g86_main_releases.c
+WARNING: ThreadSanitizer: data race
+  Write of size 8 by thread T1 (mutexes: write M0):
+    #0 work g86_main_releases.c:19
+  Previous write of size 8 by main thread:
+    #0 main g86_main_releases.c:23
+  Location is global 'hits' (a+0x100008040)
+== g87_lock_reinit_named.c
+WARNING: ThreadSanitizer: data race
+  Write of size 8 by thread T2:
+    #0 work g87_lock_reinit_named.c:19
+  Previous write of size 8 by thread T1:
+    #0 work g87_lock_reinit_named.c:19
+  Location is global 'lock' (a+0x100008000)
+== g90_static_local_requires.c
+WARNING: ThreadSanitizer: data race
+  Write of size 8 by thread T1 (mutexes: write M0):
+    #0 work g90_static_local_requires.c:19
+  Previous write of size 8 by main thread:
+    #0 bump_all g90_static_local_requires.c:20
+  Location is global 'count' (a+0x100008040)
+== g91_rewrite_fn_if.c
+WARNING: ThreadSanitizer: data race
+  Read of size 8 by thread T1:
+    #0 workers_start thread.h:68
+  Previous write of size 8 by main thread:
+    #0 main g91_rewrite_fn_if.c:22
+  Location is heap block of size 24 allocated by main thread:

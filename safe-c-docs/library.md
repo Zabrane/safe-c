@@ -16,7 +16,7 @@ What `conn_open` returns is an owner, and only `conn_close` may free it. Freeing
 `pclose` on what `fopen` returned.
 
 <!-- generated:libc -->
-Each is a compile error that says what to use (53 functions):
+Each is a compile error that says what to use (56 functions):
 
 | Function | Why | Use instead |
 |---|---|---|
@@ -37,6 +37,9 @@ Each is a compile error that says what to use (53 functions):
 | `getwd` | writes a path of any length | `getcwd(buffer, sizeof buffer)` |
 | `tmpnam`, `tempnam`, `mktemp` | names a file that another program may create first | `mkstemp` |
 | `asctime` | writes into one buffer the whole program shares | `strftime` |
+| `ctime` | writes into one buffer the whole program shares | `localtime_r` and `strftime` |
+| `localtime` | returns one struct the whole program shares | `localtime_r` |
+| `gmtime` | returns one struct the whole program shares | `gmtime_r` |
 | `asctime_r` | writes a string of any length | `strftime` |
 | `ctime_r` | writes a string of any length | `localtime_r` and `strftime` |
 | `putenv` | keeps the string it is given | a small function marked `__unsafe` that calls `setenv`, before any `getenv` |

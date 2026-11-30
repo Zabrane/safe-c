@@ -9,9 +9,13 @@
      struct workers w;
      workers_spawn(&w, work, _Take(j));   j moves into the new thread
      int r = workers_join(&w);           waits for it; work's result
-   A spawned thread must be joined (the compiler says so if not). If no thread
-   can be started, work runs right away on this one and join returns its
-   result, so the job is never lost.
+   A spawned thread must be joined: the compiler says so if a handle in a
+   variable is not, but not for handles in an array, so join each of those.
+   Spawning twice into one handle without a join in between leaves the first
+   thread unjoined: it runs on with the job it owns, which is a leak, not a
+   race, but join each spawn. If no
+   thread can be started, work runs right away on this one and join returns
+   its result, so the job is never lost.
 
    Data the threads share lives in globals marked with the lock that guards it:
      struct mutex lock = MUTEX_INIT;
@@ -50,13 +54,15 @@ mutex_unlock(struct mutex *l) _Releases(l) {
 #define THREAD_(f) THREAD_JOIN(THREAD_NAME, f)
 
 /* What the new thread is handed: the function, its job, and where it leaves
-   the result. Freed by join, after the thread has ended. */
-struct THREAD_(run) {
+   the result. Freed by join, after the thread has ended. Both structs are
+   '_Private': while the thread runs, the spawner must not reach what the
+   thread uses through its handle. */
+struct _Private THREAD_(run) {
   int (*fn)(THREAD_JOB *_Owned);
   THREAD_JOB *_Owned _Nullable job;
   int result;
 };
-struct THREAD_NAME {
+struct _Private THREAD_NAME {
   struct THREAD_(run) *_Owned _Nullable run;
   pthread_t _Unchecked _Nullable id;
   int result; /* when the job ran on this thread */

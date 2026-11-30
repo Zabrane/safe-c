@@ -88,7 +88,13 @@ shows what they access.
 
 | Rule | Lean |
 |---|---|
-| Guarded data is reached only with its lock, and no pointer to it is kept | - |
+| Guarded data is reached only with its lock, and no pointer to it is kept | [THREADS.md](../safe-c-lean/THREADS.md) (S3, S4) |
+| Safe C's own lock checker: every path into a point holds the same locks; a function returns holding what its `_Requires`, `_Acquires` and `_Releases` say; a `_Requires` lock is held for the whole call; `main` takes none | - |
+| A call whose first borrowed argument is guarded data does not return a borrow (a pointer or a `_View`) | - |
+| A global lock starts as `MUTEX_INIT`, and its address goes only to a function that takes, gives back or requires a lock | - |
+| An `_Atomic` object is reached only by atomic operations: not `atomic_init`, and not as `void *` except to `free` | - |
+| A variable of the C library that any thread may change (`optind`, `timezone`, `h_errno`) is used only in `__unsafe` | - |
+| A `_Private` struct's fields are used only by `_Trusted` functions (`thread.h`'s handles) | - |
 | A signal handler calls nothing but `write` and `_exit` | - |
 | A thread is given an owner, which moves into it: the spawning thread cannot use it after | [THREADS.md](../safe-c-lean/THREADS.md) |
 | What a thread is given owns everything it reaches (`_Send`): every pointer in it is `_Owned` or `_Static` (a `_Thread_local` address is neither) | [THREADS.md](../safe-c-lean/THREADS.md), owners only: `_Static` is not modeled |
@@ -112,7 +118,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 
 **Type attributes** (24): `PtrBidiIndexable`, `PtrIndexable`, `PtrSingle`, `PtrUnsafeIndexable`, `PtrTerminatedBy`, `PtrEndedBy`, `CountedBy`, `CountedByOrNull`, `SizedBy`, `SizedByOrNull`, `TypeNonNull`, `TypeNullable`, `TypeNullableResult`, `TypeNullUnspecified`, `AnnotateType`, `LifetimeBound`, `NoEscape`, `VectorSize`, `ExtVectorType`, `NoReturn`, `MayAlias`, `Mode`, `CDecl`, `NoThrow`
 
-**Errors** (84; the bounds, null and lifetime errors of Clang itself are not listed):
+**Errors** (89; the bounds, null and lifetime errors of Clang itself are not listed):
 
 | Rule | Message |
 |---|---|
@@ -120,6 +126,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `alloc-pointers` | the memory %0 returns is not zeroed, and %1 holds pointers, which would be garbage; use 'calloc' (or 'malloc', which Safe C zeroes) |
 | `alloca` | 'alloca' is checked only with a constant size and in a function with no variable-length array; use a fixed-size array, or 'malloc' and 'free' |
 | `atomic-cast` | a pointer to an '_Atomic' object used as a plain pointer makes unsynchronized accesses; keep the '_Atomic' type |
+| `atomic-init` | 'atomic_init' is not an atomic operation, so another thread's atomic access races with it; assign it ('x = 0;' is atomic) or use 'atomic_store' |
 | `atomic-member` | a field of an '_Atomic' struct is accessed without synchronization; load or store the whole struct |
 | `atomic-pointer` | this pointer's bounds are not checked by an atomic operation; pass '&variable' or '&s.field', or store it in a '__single' pointer first |
 | `attr-not-in-safe-c` | Safe C has no rules for the attribute '%0', which may change what the compiler believes; remove it |
@@ -145,10 +152,13 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `global-shared` | %0 can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one thread), '_Atomic', '_Guarded_by(lock)', 'const' if it never changes, or mark it '__unsafe' if one thread sets it before the others start |
 | `guard-not-shared` | %0 is guarded by a lock each thread has its own copy of, or that is not a global, so holding it keeps no other thread out; guard it with a global lock |
 | `guarded-address` | %0 is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&%0' directly to the function that needs it |
+| `guarded-result` | %0 is guarded by a lock, and this call returns a pointer that may be into it, which could be used after the lock is given back; read what you need under the lock, or pass it to a function that returns a number |
 | `init-override` | this replaces part of a value given whole earlier in the same braces, and the rest may depend on it; assign it after the declaration |
 | `library-field` | the fields of %0 belong to the library; use its functions |
+| `library-global` | %0 is a variable of the C library that any thread may change, so two threads could race on it; use it only inside '__unsafe' while one thread runs (as 'getopt' and 'optind' are used before threads start) |
 | `library-unchecked` | nothing says how much memory %0 accesses or keeps, so this call cannot be checked; use a checked function ('snprintf', 'fread', 'strtol'), or write one wrapper for it that checks its sizes, with the call itself in '__unsafe' |
 | `lock-field` | a lock's fields are used only by its lock and unlock functions (marked '__unsafe'); a write here races with every thread that takes the lock |
+| `lock-init` | %0 is a lock, and a lock that is not initialized may lock nothing; initialize it, as in '= MUTEX_INIT' |
 | `main-count` | the only count 'main' is given is 'argc' |
 | `nested-count` | %0 holds the count of another field, so replacing it whole would change that count unseen; assign its fields one by one |
 | `no-bounds-checks-needs-unsafe` | %0 is '_No_bounds_checks', which compiles it without run-time bounds checks; that is a promise only an audited function can make, so mark it '__unsafe' too (and say in a comment why every access is in bounds) |
@@ -162,6 +172,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `printf-n` | '%%n' stores through a pointer nothing checks; use the value 'printf' returns |
 | `printf-single` | '%%s' reads until a zero byte, and nothing says this pointer has one; declare it '__null_terminated' (a 'const char *' already is) |
 | `printf-star` | nothing checks that this buffer holds as many characters as '%%.*s' is told to print; print it with 'fwrite(p, 1, n, file)', or pass a terminated string ('__null_terminated') |
+| `private-field` | %0 is a field of %1, which is '_Private': only its own '_Trusted' functions use its fields; call them instead |
 | `range-designator` | '[a ... b] = x' runs 'x' once and copies the result into every element, so an owner or a call there would be shared by all of them; use a constant, or set the elements in a loop |
 | `realloc-pointers` | %0 holds pointers, and the memory 'realloc' adds is not zeroed, so its pointers would be garbage; 'calloc' the larger array and move the elements over ('_Take' each owned pointer) |
 | `redeclared` | %0 is a library function; include its header, whose declaration says what it accesses |

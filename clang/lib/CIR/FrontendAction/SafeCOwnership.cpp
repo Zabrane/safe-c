@@ -279,6 +279,9 @@ class FunctionCheck {
   // acquiring and releasing mean. ExitHeld: the locks held at every return.
   bool LocksOff = false;
   SmallVector<const VarDecl *, 2> ExitHeld;
+  // '_Requires' locks the function does not give back: held for the whole
+  // call, since its caller may have passed it pointers to their data.
+  SmallVector<const VarDecl *, 2> KeptHeld;
 
   // The block being run.
   State *S = nullptr;
@@ -1349,6 +1352,42 @@ private:
           D = KV.second.front().VD;
     return D;
   }
+  static bool isLockType(QualType T) {
+    const RecordDecl *RD = T->getAsRecordDecl();
+    return RD && RD->hasAttr<CapabilityAttr>();
+  }
+  /// Operand I of Op is a lock parameter of the function it calls: one a
+  /// lock attribute ('_Acquires(l)', '_Releases(l)', '_Requires(l)') names.
+  bool lockArgument(mlir::Operation *Op, unsigned I) const {
+    auto C = mlir::dyn_cast<cir::CallOp>(Op);
+    if (!C || !C.getCallee())
+      return false;
+    const auto *F = dyn_cast_or_null<FunctionDecl>(Gen.getDeclForMangledName(*C.getCallee()));
+    if (!F)
+      return false;
+    auto Names = [&](const Expr *E) {
+      E = E->IgnoreParenImpCasts();
+      if (const auto *U = dyn_cast<UnaryOperator>(E); U && U->getOpcode() == UO_AddrOf)
+        E = U->getSubExpr()->IgnoreParenImpCasts();
+      if (const auto *U = dyn_cast<UnaryOperator>(E); U && U->getOpcode() == UO_Deref)
+        E = U->getSubExpr()->IgnoreParenImpCasts();
+      const auto *DRE = dyn_cast<DeclRefExpr>(E);
+      const auto *P = DRE ? dyn_cast<ParmVarDecl>(DRE->getDecl()) : nullptr;
+      return P && P->getFunctionScopeIndex() == I;
+    };
+    for (const FunctionDecl *D : F->redecls()) {
+      for (const auto *A : D->specific_attrs<AcquireCapabilityAttr>())
+        if (llvm::any_of(A->args(), Names))
+          return true;
+      for (const auto *A : D->specific_attrs<ReleaseCapabilityAttr>())
+        if (llvm::any_of(A->args(), Names))
+          return true;
+      for (const auto *A : D->specific_attrs<RequiresCapabilityAttr>())
+        if (llvm::any_of(A->args(), Names))
+          return true;
+    }
+    return false;
+  }
   static bool isLockVar(const VarDecl *V) {
     return V && V->hasGlobalStorage() && !V->getTLSKind();
   }
@@ -1521,6 +1560,13 @@ private:
       if (!isHeld(S->Held, L))
         return fail("'" + Name + "' gives back " + lockName(L) +
                     ", which is not held here");
+      // (blind attack 2026-11-29, g03: unlock, write through '&hits' the
+      // caller passed, lock again.)
+      if (isHeld(KeptHeld, L))
+        return fail("'" + FD->getNameAsString() + "' requires " + lockName(L) +
+                    ", so it keeps it for the whole call: its caller may have passed "
+                    "it pointers to what the lock guards; give it back only in a "
+                    "function marked '_Releases'");
       llvm::erase(S->Held, L);
     }
     for (const VarDecl *L : A->Acquires) {
@@ -3080,13 +3126,22 @@ void FunctionCheck::ret(cir::ReturnOp Op) {
 
 void FunctionCheck::operation(mlir::Operation *Op) {
   // A guarded static local is used where its address is used.
-  for (mlir::Value O : Op->getOperands())
-    if (auto G = O.getDefiningOp<cir::GetGlobalOp>())
-      if (const VarDecl *D = globalDecl(G); D && D->isStaticLocal()) {
+  for (auto [I, O] : llvm::enumerate(Op->getOperands()))
+    if (auto G = O.getDefiningOp<cir::GetGlobalOp>()) {
+      const VarDecl *D = globalDecl(G);
+      if (D && D->isStaticLocal()) {
         guardedUse(D);
         if (Failed())
           return;
       }
+      // A lock's address goes only to the lock parameter of a lock function:
+      // 'memset(&lock, ...)' or 'lock = fresh' would change it while another
+      // thread holds it (blind attack 2026-11-29, g51, g87).
+      if (!LocksOff && D && isLockType(D->getType()) && !lockArgument(Op, I))
+        return fail(lockName(D) + " is a lock: its address goes only to a function "
+                    "that takes or gives back a lock ('mutex_lock(&" +
+                    D->getNameAsString() + ")')");
+    }
   if (auto A = mlir::dyn_cast<cir::AllocaOp>(Op))
     return alloca_(A);
   if (auto C = mlir::dyn_cast<cir::CastOp>(Op))
@@ -3494,11 +3549,21 @@ std::optional<Rejected> FunctionCheck::run() {
     std::optional<LockAttrs> A = lockAttrs(FD, FD->getNameAsString(), std::nullopt);
     if (!A)
       return Failure;
+    // No one calls main, so no one holds a lock for it (g02, g86, g90).
+    if (FD->isMain() && (!A->Requires.empty() || !A->Releases.empty() ||
+                         !A->Acquires.empty())) {
+      fail("'main' is called by no one, so no lock is held when it starts and "
+           "none is wanted when it returns; remove '_Requires', '_Acquires' and "
+           "'_Releases' from it");
+      return Failure;
+    }
     for (const VarDecl *L : llvm::concat<const VarDecl *const>(A->Requires, A->Releases))
       addLock(St.Held, L);
     for (const VarDecl *L : A->Requires)
-      if (!isHeld(A->Releases, L))
+      if (!isHeld(A->Releases, L)) {
         addLock(ExitHeld, L);
+        addLock(KeptHeld, L);
+      }
     for (const VarDecl *L : A->Acquires)
       addLock(ExitHeld, L);
   }

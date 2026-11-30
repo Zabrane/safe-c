@@ -400,6 +400,23 @@ const SafeCDiagInfo SafeCDiagTable[] = {
     {"atomic-cast", false,
      "a pointer to an '_Atomic' object used as a plain pointer makes "
      "unsynchronized accesses; keep the '_Atomic' type"},
+    {"private-field", false,
+     "%0 is a field of %1, which is '_Private': only its own '_Trusted' functions "
+     "use its fields; call them instead"},
+    {"library-global", false,
+     "%0 is a variable of the C library that any thread may change, so two "
+     "threads could race on it; use it only inside '__unsafe' while one thread "
+     "runs (as 'getopt' and 'optind' are used before threads start)"},
+    {"atomic-init", false,
+     "'atomic_init' is not an atomic operation, so another thread's atomic "
+     "access races with it; assign it ('x = 0;' is atomic) or use 'atomic_store'"},
+    {"lock-init", false,
+     "%0 is a lock, and a lock that is not initialized may lock nothing; "
+     "initialize it, as in '= MUTEX_INIT'"},
+    {"guarded-result", false,
+     "%0 is guarded by a lock, and this call returns a pointer that may be into "
+     "it, which could be used after the lock is given back; read what you need "
+     "under the lock, or pass it to a function that returns a number"},
     {"guarded-address", false,
      "%0 is guarded by a lock, and a pointer to it kept here could be used "
      "without the lock; pass '&%0' directly to the function that needs it"},
@@ -485,6 +502,12 @@ static const UnsafeFunction UnsafeFunctions[] = {
     {"tempnam", "names a file that another program may create first", "'mkstemp'"},
     {"mktemp", "names a file that another program may create first", "'mkstemp'"},
     {"asctime", "writes into one buffer the whole program shares", "'strftime'"},
+    // (blind attack 2026-11-29, g62: ctime returns asctime's buffer. glibc's
+    // localtime and gmtime share one struct tm too.)
+    {"ctime", "writes into one buffer the whole program shares",
+     "'localtime_r' and 'strftime'"},
+    {"localtime", "returns one struct the whole program shares", "'localtime_r'"},
+    {"gmtime", "returns one struct the whole program shares", "'gmtime_r'"},
     {"asctime_r", "writes a string of any length", "'strftime'"},
     {"ctime_r", "writes a string of any length", "'localtime_r' and 'strftime'"},
     {"putenv", "keeps the string it is given",
@@ -1388,6 +1411,11 @@ public:
       S.SafeCDiag(P->getExprLoc(), "atomic-pointer");
   }
   bool VisitAtomicExpr(AtomicExpr *E) {
+    // atomic_init is a plain store, not an atomic one (blind attack
+    // 2026-11-29, g13); '= value' on an '_Atomic' object is atomic.
+    if (E->getOp() == AtomicExpr::AO__c11_atomic_init ||
+        E->getOp() == AtomicExpr::AO__opencl_atomic_init)
+      S.SafeCDiag(E->getExprLoc(), "atomic-init");
     checkAtomicPointer(E->getPtr());
     if (E->isCmpXChg())
       checkAtomicPointer(E->getVal1());
@@ -1409,6 +1437,7 @@ public:
     return true;
   }
   bool VisitDeclRefExpr(DeclRefExpr *E) {
+    checkLibraryGlobal(E);
     collectVoid();
     const auto *F = dyn_cast<FunctionDecl>(E->getDecl());
     if (F && llvm::is_contained(S.safeC().UnsafeCalls, E->getExprLoc()))
@@ -1452,6 +1481,24 @@ public:
     if (const auto *F = dyn_cast<FieldDecl>(E->getMemberDecl());
         F && F->getParent()->hasAttr<CapabilityAttr>())
       S.SafeCDiag(E->getExprLoc(), "lock-field");
+    // A '_Private' struct's fields: only its '_Trusted' functions (blind
+    // attack 2026-11-29, g79-g81, g91: the spawner read and freed the running
+    // thread's data through its handle).
+    if (const auto *F = dyn_cast<FieldDecl>(E->getMemberDecl());
+        F && llvm::any_of(F->getParent()->specific_attrs<AnnotateAttr>(),
+                          [](const AnnotateAttr *A) {
+                            return A->getAnnotation() == "safec_private";
+                          })) {
+      const FunctionDecl *Cur = S.getCurFunctionDecl();
+      bool Trusted = Cur && llvm::any_of(Cur->redecls(), [](const FunctionDecl *D) {
+                       return llvm::any_of(D->specific_attrs<AnnotateAttr>(),
+                                           [](const AnnotateAttr *A) {
+                                             return A->getAnnotation() == "safec_trusted";
+                                           });
+                     });
+      if (!Trusted)
+        S.SafeCDiag(E->getExprLoc(), "private-field") << F << F->getParent();
+    }
     if (!E->isArrow() &&
         E->getBase()->IgnoreParenImpCasts()->getType()->isAtomicType())
       S.SafeCDiag(E->getExprLoc(), "atomic-member");
@@ -1616,7 +1663,7 @@ public:
         From->getPointeeType()->isAtomicType() &&
         C->getType()->isPointerType() &&
         !C->getType()->getPointeeType()->isAtomicType() &&
-        !C->getType()->isVoidPointerType())
+        (!C->getType()->isVoidPointerType() || !FreedArgs.contains(C)))
       S.SafeCDiag(C->getExprLoc(), "atomic-cast");
     // `FILE *f = malloc(...)`: nothing but the library makes a FILE.
     if (C->getType()->isPointerType() &&
@@ -2100,7 +2147,79 @@ public:
         return;
       }
   }
+  /// A variable the C library declares and any thread may change ('optind',
+  /// 'timezone', 'h_errno', 'signgam'): the program's globals must be
+  /// '_Thread_local', '_Atomic', guarded or 'const', and the library's are
+  /// none of these (blind attack 2026-11-29, g14, g34, g57, g74-g77). The
+  /// standard streams are set once before main.
+  void checkLibraryGlobal(const DeclRefExpr *E) {
+    const auto *VD = dyn_cast<VarDecl>(E->getDecl());
+    if (!VD || !VD->hasGlobalStorage() || VD->getTLSKind() || !VD->getIdentifier() ||
+        !S.getSourceManager().isInSystemHeader(VD->getLocation()) ||
+        S.getSourceManager().isInSystemHeader(E->getExprLoc()))
+      return;
+    QualType T = S.Context.getBaseElementType(VD->getType());
+    if (T.isConstQualified() || T->isAtomicType() || T->isFunctionType())
+      return;
+    // (mach_task_self() reads 'mach_task_self_', set once at startup.)
+    if (llvm::is_contained({"stdin", "stdout", "stderr", "__stdinp", "__stdoutp",
+                            "__stderrp", "mach_task_self_"},
+                           VD->getName()))
+      return;
+    S.SafeCDiag(E->getExprLoc(), "library-global") << VD;
+  }
+  /// '&hits' passed straight to a call is allowed: the lock analysis checks
+  /// the call. But a borrow the call returns comes from its first borrowed
+  /// argument, and would outlive the lock (blind attack 2026-11-29: g07 'id',
+  /// g52, g64 a field of it, g85 a '_View' made from it).
+  void checkGuardedResult(CallExpr *Call) {
+    const FunctionDecl *F = Call->getDirectCallee();
+    QualType R = Call->getType();
+    const RecordDecl *RRD = R->getAsRecordDecl();
+    bool Borrow = (R->isPointerType() && !R->isFunctionPointerType() &&
+                   safeCPointerKind(R) != "owned" && safeCPointerKind(R) != "static" &&
+                   safeCPointerKind(R) != "unchecked") ||
+                  (RRD && llvm::any_of(RRD->specific_attrs<AnnotateAttr>(),
+                                       [](const AnnotateAttr *A) {
+                                         return A->getAnnotation() == "safec_view";
+                                       }));
+    if (!Borrow)
+      return;
+    for (unsigned I = 0, N = Call->getNumArgs(); I < N; ++I) {
+      QualType PT = F && I < F->getNumParams() ? F->getParamDecl(I)->getType()
+                                               : Call->getArg(I)->getType();
+      if (!PT->isPointerType() || PT->isFunctionPointerType() ||
+          safeCPointerKind(PT) == "owned" || safeCPointerKind(PT) == "unchecked" ||
+          safeCPointerKind(PT) == "static")
+        continue;
+      // The first borrowed argument: what a returned borrow comes from.
+      const Expr *A = Call->getArg(I)->IgnoreParenImpCasts();
+      if (const auto *UO = dyn_cast<UnaryOperator>(A); UO && UO->getOpcode() == UO_AddrOf)
+        A = UO->getSubExpr();
+      if (const ValueDecl *D = guardedRoot(A))
+        S.SafeCDiag(Call->getArg(I)->getExprLoc(), "guarded-result") << D->getName();
+      return;
+    }
+  }
+  /// Arguments of 'free': the one place an '_Atomic' object's address may
+  /// become 'void *' (memcpy and memset would touch it without atomics:
+  /// blind attack 2026-11-29, g32, g33).
+  llvm::SmallPtrSet<const Expr *, 4> FreedArgs;
   bool VisitCallExpr(CallExpr *Call) {
+    if (const FunctionDecl *F = Call->getDirectCallee();
+        F && F->getIdentifier() && F->getName() == "free" && Call->getNumArgs() == 1)
+      for (const Expr *E = Call->getArg(0); E;) {
+        FreedArgs.insert(E);
+        if (const auto *CE = dyn_cast<CastExpr>(E))
+          E = CE->getSubExpr();
+        else if (const auto *PE = dyn_cast<ParenExpr>(E))
+          E = PE->getSubExpr();
+        else if (const auto *OVE = dyn_cast<OpaqueValueExpr>(E))
+          E = OVE->getSourceExpr();
+        else
+          E = nullptr;
+      }
+    checkGuardedResult(Call);
     checkFgets(Call);
     if (const FunctionDecl *F = Call->getDirectCallee();
         F && F->isExternC() && F->getIdentifier() && Call->getNumArgs() > 1 &&

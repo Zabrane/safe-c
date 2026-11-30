@@ -33,8 +33,9 @@ the ownership and borrow errors; the run-time bounds checks need a `safecc` buil
 
 - **No lifetimes.** A borrow lives in a local or a parameter. A returned borrow comes from the first borrowed
   parameter; any other function has to be written another way. Rust needs `'a` for what Safe C rejects.
-- **Aliasing is allowed.** Several mutable pointers to one object are fine. What ends them is a change to what the
-  object owns: freeing, taking, replacing, or a call that may.
+- **Aliasing is allowed, within a thread.** Several mutable pointers to one object are fine. What ends them is a change
+  to what the object owns: freeing, taking, replacing, or a call that may. No pointer is shared between threads: a
+  thread is given only what it owns, so this aliasing cannot become a data race.
 - **Threads** get a job they own (`_Owned`, and `_Send`: no borrows inside it) and reach shared data only under its lock
   (`_Guarded_by`), like Rust's `Send` and `Mutex`. A global any thread could change is an error unless it is `_Thread_local`,
   `_Atomic`, guarded by a lock, `const`, or marked `__unsafe` (Rust's `static mut`).
@@ -42,7 +43,7 @@ the ownership and borrow errors; the run-time bounds checks need a `safecc` buil
 - **No `Drop`**: free it by name. Forgetting to is a compile error; `(void)_Take(p)` lets it go on purpose.
 - **No generics, traits or shared ownership** (`Rc`). A graph uses handles ([pool.h](safe-c-std/pool.h)), which
   know when they are stale, or `_Unchecked` pointers and `_Trusted` functions.
-- **Proved in Lean.** 24 of the 38 rules in [rules.md](safe-c-docs/rules.md) are proved sound in Lean 4 models
+- **Proved in Lean.** 25 of the 44 rules in [rules.md](safe-c-docs/rules.md) are proved sound in Lean 4 models
   ([safe-c-lean](safe-c-lean), no `sorry`; the Lean column says which): a program that follows them has no use after free, double free, dangling stack access or out-of-bounds access; it runs or it
   traps. That clang enforces exactly those rules is tested (lit tests, four blind attacks, 10,394 corpus programs), not
   proved. Rust is in the same place: RustBelt proves a model of Rust, not rustc.

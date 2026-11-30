@@ -10340,7 +10340,7 @@ REJECT spatial/p/w9/i132.c
 ACCEPT spatial/p/w9/i133.c
 ACCEPT spatial/p/w9/i134.c
 ACCEPT spatial/p/w9/i135.c
-ACCEPT spatial/p/w9/i136.c
+REJECT spatial/p/w9/i136.c
 ACCEPT spatial/p/w9/i137.c
 REJECT spatial/p/w9/i138.c
 REJECT spatial/p/w9/i139.c

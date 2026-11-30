@@ -38,6 +38,7 @@
    @annotation `T *_Static` | Safe C | points only at string literals, globals or functions | `&'static T` | `struct op { const char *_Static name; int code; };`
    @annotation `_Noescape` | Safe C (Clang's `noescape`) | on a parameter: the function does not keep the pointer | a plain `&T` parameter, which cannot outlive the call | `size_t count_spaces(const char *s _Noescape);`
    @annotation `T *_Unchecked` | Safe C | kept for its value: stored, copied and compared freely, followed only inside a `_Trusted` function | `*const T` (a raw pointer) | `struct child { struct child *_Unchecked _Nullable up; };`
+   @annotation `struct _Private` | Safe C | its fields are read and written only by `_Trusted` functions, the ones that keep its promises (`thread.h`'s handles) | private fields | `struct _Private handle { struct run *_Owned _Nullable run; };`
    @annotation `struct _View` | Safe C | a struct holding borrows: lives in locals and parameters, and ends with what it borrows | a struct with a lifetime, `struct S<'a>` | `struct _View span { const int *__counted_by(n) p; int n; };`
    @annotation `_Tagged_by(f)`, `_When(V)` | Safe C | a union whose live member is named by the sibling field `f`: a member is read or written only where `f` is known to be one of its `_When` values; a `switch` on `f` must handle every value | an `enum` with data, and `match` | `struct shape { int kind; union _Tagged_by(kind) { double radius _When(0); double side _When(1); }; };`
    @annotation `_Guarded_by(m)` | Safe C (Clang's `guarded_by`) | data read or written only while holding lock `m`; Clang's thread-safety analysis checks it | `Mutex<T>` | `struct _Capability("mutex") mtx { int state; }; struct mtx stats_lock; int hits _Guarded_by(stats_lock);`
@@ -230,6 +231,14 @@ char *getenv(const char *__null_terminated);
 #else
 #define _View
 #endif
+/* On a struct: its fields are read and written only by '_Trusted' functions,
+   which keep its promises (a thread handle: the spawner must not reach the
+   running thread's data through it). */
+#if (defined(__clang__) && !defined(__SAFEC_EDITOR))
+#define _Private __attribute__((annotate("safec_private")))
+#else
+#define _Private
+#endif
 /* Move an owned pointer out of a field or global, leaving null (and a zero
    count): free(_Take(n->next)). Like Rust's Option::take. */
 #if (defined(__SAFE_C__) && !defined(__SAFEC_EDITOR))
@@ -244,6 +253,7 @@ char *getenv(const char *__null_terminated);
 #define _Unchecked
 #define _Empties
 #define _View
+#define _Private
 #define _Trusted
 #define _Send
 /* Evaluates lv twice; fine for the plain lvalues take is used on. */
