@@ -16,7 +16,7 @@ What `conn_open` returns is an owner, and only `conn_close` may free it. Freeing
 `pclose` on what `fopen` returned.
 
 <!-- generated:libc -->
-Each is a compile error that says what to use (59 functions):
+Each is a compile error that says what to use (73 functions):
 
 | Function | Why | Use instead |
 |---|---|---|
@@ -39,6 +39,20 @@ Each is a compile error that says what to use (59 functions):
 | `asctime` | writes into one buffer the whole program shares | `strftime` |
 | `ctime` | writes into one buffer the whole program shares | `localtime_r` and `strftime` |
 | `localtime` | returns one struct the whole program shares | `localtime_r` |
+| `mbtowc` | keeps a conversion state the whole program shares | `mbrtowc` with a state of your own |
+| `mblen` | keeps a conversion state the whole program shares | `mbrlen` with a state of your own |
+| `wctomb` | keeps a conversion state the whole program shares | `wcrtomb` with a state of your own |
+| `rand` | uses one generator the whole program shares | `rand_r`, or `arc4random` |
+| `srand` | seeds one generator the whole program shares | `rand_r`, or `arc4random` |
+| `random` | uses one generator the whole program shares | `arc4random` |
+| `srandom` | seeds one generator the whole program shares | `arc4random` |
+| `drand48` | uses one generator the whole program shares | `erand48` with a state of your own |
+| `lrand48` | uses one generator the whole program shares | `nrand48` with a state of your own |
+| `mrand48` | uses one generator the whole program shares | `jrand48` with a state of your own |
+| `srand48` | seeds one generator the whole program shares | `erand48` with a state of your own |
+| `lgamma` | writes 'signgam', which the whole program shares | `lgamma_r` |
+| `lgammaf` | writes 'signgam', which the whole program shares | `lgammaf_r` |
+| `lgammal` | writes 'signgam', which the whole program shares | `lgammal_r` |
 | `hcreate` | makes the one hash table the whole program shares | a map of your own (map.h) |
 | `hsearch` | uses the one hash table the whole program shares | a map of your own (map.h) |
 | `hdestroy` | frees the one hash table the whole program shares | a map of your own (map.h) |

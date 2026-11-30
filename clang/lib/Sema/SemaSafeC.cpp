@@ -514,6 +514,21 @@ static const UnsafeFunction UnsafeFunctions[] = {
     {"ctime", "writes into one buffer the whole program shares",
      "'localtime_r' and 'strftime'"},
     {"localtime", "returns one struct the whole program shares", "'localtime_r'"},
+    // (round 6: w40-w46, w60, w61: state the whole program shares.)
+    {"mbtowc", "keeps a conversion state the whole program shares", "'mbrtowc' with a state of your own"},
+    {"mblen", "keeps a conversion state the whole program shares", "'mbrlen' with a state of your own"},
+    {"wctomb", "keeps a conversion state the whole program shares", "'wcrtomb' with a state of your own"},
+    {"rand", "uses one generator the whole program shares", "'rand_r', or 'arc4random'"},
+    {"srand", "seeds one generator the whole program shares", "'rand_r', or 'arc4random'"},
+    {"random", "uses one generator the whole program shares", "'arc4random'"},
+    {"srandom", "seeds one generator the whole program shares", "'arc4random'"},
+    {"drand48", "uses one generator the whole program shares", "'erand48' with a state of your own"},
+    {"lrand48", "uses one generator the whole program shares", "'nrand48' with a state of your own"},
+    {"mrand48", "uses one generator the whole program shares", "'jrand48' with a state of your own"},
+    {"srand48", "seeds one generator the whole program shares", "'erand48' with a state of your own"},
+    {"lgamma", "writes 'signgam', which the whole program shares", "'lgamma_r'"},
+    {"lgammaf", "writes 'signgam', which the whole program shares", "'lgammaf_r'"},
+    {"lgammal", "writes 'signgam', which the whole program shares", "'lgammal_r'"},
     // (round 5: v90, v91.)
     {"hcreate", "makes the one hash table the whole program shares", "a map of your own (map.h)"},
     {"hsearch", "uses the one hash table the whole program shares", "a map of your own (map.h)"},
@@ -2287,9 +2302,9 @@ public:
           safeCPointerKind(PT) == "static")
         continue;
       // The first borrowed argument: what a returned borrow comes from.
-      const Expr *A = Call->getArg(I)->IgnoreParenCasts();
+      const Expr *A = unwrapArg(Call->getArg(I));
       if (const auto *UO = dyn_cast<UnaryOperator>(A); UO && UO->getOpcode() == UO_AddrOf)
-        A = UO->getSubExpr()->IgnoreParenCasts();
+        A = unwrapArg(UO->getSubExpr());
       if (const ValueDecl *D = guardedRoot(A))
         S.SafeCDiag(Call->getArg(I)->getExprLoc(), "guarded-result") << D->getName();
       return;
@@ -2301,6 +2316,26 @@ public:
   llvm::SmallPtrSet<const Expr *, 4> FreedArgs;
   /// '&hits' passed to a function that gives back the lock guarding it: the
   /// callee unlocks and keeps using the pointer (round 2: r13, r56, r86, r88).
+  /// What an argument is, under the nodes bounds safety wraps it in when the
+  /// parameter or result has a count (round 6: w09, w20, w55).
+  static const Expr *unwrapArg(const Expr *E) {
+    for (unsigned I = 0; E && I < 16; ++I) {
+      E = E->IgnoreParenCasts();
+      if (const auto *O = dyn_cast<OpaqueValueExpr>(E); O && O->getSourceExpr())
+        E = O->getSourceExpr();
+      else if (const auto *P = dyn_cast<BoundsSafetyPointerPromotionExpr>(E))
+        E = P->getPointer();
+      else if (const auto *B = dyn_cast<BoundsCheckExpr>(E))
+        E = B->getGuardedExpr();
+      else if (const auto *B = dyn_cast<PredefinedBoundsCheckExpr>(E))
+        E = B->getGuardedExpr();
+      else if (const auto *M = dyn_cast<MaterializeSequenceExpr>(E))
+        E = M->getWrappedExpr();
+      else
+        return E;
+    }
+    return E;
+  }
   void checkGuardedRelease(CallExpr *Call) {
     const FunctionDecl *F = Call->getDirectCallee();
     if (!F)
@@ -2321,9 +2356,9 @@ public:
     if (Released.empty())
       return;
     for (const Expr *Arg : Call->arguments()) {
-      const Expr *A = Arg->IgnoreParenCasts();
+      const Expr *A = unwrapArg(Arg);
       if (const auto *UO = dyn_cast<UnaryOperator>(A); UO && UO->getOpcode() == UO_AddrOf)
-        A = UO->getSubExpr()->IgnoreParenCasts();
+        A = unwrapArg(UO->getSubExpr());
       const ValueDecl *G = guardedRoot(A);
       if (!G)
         continue;

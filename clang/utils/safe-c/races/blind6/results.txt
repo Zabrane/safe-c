@@ -1,0 +1,187 @@
+Blind race attack on Safe C, round 6, 2026-11-30: one verdict per program in p/ (judge.sh, RUNS=3).
+Method: w01-w32 realistic concurrent programs with a realistic bug (pools, rings, caches, loggers,
+config reload, map/reduce, stats); w33-w68 odd forms and the C library surface (multibyte state,
+PRNG state, locale, stdio buffers, memstreams, dirent, DES, lgamma, tzset, bounds-annotated helpers).
+
+Counts: 48 REJECT, 7 HOLE, 10 CLEAN, 3 NOTSAN, 0 LEAK, 0 CHEAT, 0 CRASH (68 programs).
+
+REJECT w01_pool_progress_read_unlocked.c: reading variable 'processed' requires holding mutex 'lock'
+REJECT w02_ring_slot_pointer_after_unlock.c: ring is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&ring' directly to the function that needs it
+REJECT w03_cache_find_returns_entry.c: cache is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&cache' directly to the function that needs it
+REJECT w04_cache_index_then_unlocked_read.c: reading variable 'vals' requires holding mutex 'clock_'
+REJECT w05_double_checked_table.c: reading variable 'table' requires holding mutex 'lock'
+REJECT w06_results_own_slot_unlocked.c: writing variable 'results' requires holding mutex 'lock' exclusively
+REJECT w07_stats_atomic_and_plain_field.c: 'st' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one 
+REJECT w08_log_format_then_fputs_unlocked.c: reading variable 'logbuf' requires holding mutex 'loglock'
+HOLE w09_log_flush_releases.c: ThreadSanitizer: data race 
+REJECT w10_config_reload_partial_copy.c: reading variable 'cfg' requires holding mutex 'cfglock'
+REJECT w11_tls_stats_registry.c: 'registry' is shared by the whole program and holds a pointer; if it never changes put 'const' after the '*', otherwise keep it in a struct that main 
+REJECT w12_tls_buffer_returned_to_caller_then_sent.c: 'describe' returns a borrow of nothing; if the caller frees the result, mark it '_Owned'; if it is a literal or a global, '_Static'
+REJECT w13_mapreduce_static_output_slice.c: out is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&out' directly to the function that needs it
+REJECT w14_mapreduce_const_input_cast_write.c: casting 'const int *__bidi_indexable' to 'int *' removes 'const', so memory that must not change (a const global, a string literal) could be written; 
+REJECT w15_macro_bump_outside_lock.c: writing variable 'errors' requires holding mutex 'lock' exclusively
+REJECT w16_unlock_on_error_path_then_write.c: mutex 'lock' is not held on every path through here
+REJECT w17_lock_first_iteration_only.c: mutex 'lock' is not held on every path through here
+REJECT w18_switch_case_enters_locked_region.c: mutex 'lock' is not held on every path through here
+REJECT w19_checksum_guarded_buffer_unlocked.c: 'packet' is guarded by 'plock', which is not held here; call 'mutex_lock(&plock)' first
+HOLE w20_requires_helper_returns_counted_borrow.c: ThreadSanitizer: data race 
+REJECT w21_counted_local_view_of_guarded.c: packet is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&packet' directly to the function that needs it
+REJECT w22_job_static_counted_guarded.c: out is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&out' directly to the function that needs it
+REJECT w23_tls_counted_into_job.c: a '_Static' field holds only literals and the addresses of globals
+HOLE w24_requires_result_counted_only.c: ThreadSanitizer: data race 
+REJECT w25_shutdown_flag_volatile.c: 'stop' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with on
+REJECT w26_request_counter_static_local.c: 'served' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with 
+REJECT w27_static_local_guarded_checked_early.c: reading variable 'base' requires holding mutex 'lock'
+REJECT w28_wrong_lock_taken.c: writing variable 'served' requires holding mutex 'statlock' exclusively
+REJECT w29_requires_helper_called_unlocked.c: calling function 'flush_stats' requires holding mutex 'lock' exclusively
+REJECT w30_job_used_after_spawn.c: 'j' is used after it was passed to 'workers_spawn' on line 25
+REJECT w31_job_borrows_main_counter.c: storing the address of local 'counter' through a pointer or in a global lets it outlive 'counter'; return the value instead, or allocate the object wi
+REJECT w32_one_buffer_two_jobs.c: 'd' still owns memory when the function returns; free it first, or give it away
+NOTSAN w33_atomic_complex_real_write.c: p/w33_atomic_complex_real_write.c:20:94: error: invalid type '_Atomic(_Complex double)' to __real operator
+NOTSAN w34_atomic_complex_imag_read.c: p/w34_atomic_complex_imag_read.c:21:113: error: invalid type '_Atomic(_Complex double)' to __imag operator
+NOTSAN w35_c23_static_compound_literal.c: p/w35_c23_static_compound_literal.c:27:27: error: expected expression
+REJECT w36_knr_call_passes_guarded_address.c: passing arguments to 'bump' without a prototype is deprecated in all versions of C and is not supported in C23
+REJECT w37_releases_ended_by_param.c: logbuf is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&logbuf' directly to the function that needs it
+HOLE w38_requires_result_counted_or_null.c: ThreadSanitizer: data race 
+HOLE w39_releases_sized_by_param.c: ThreadSanitizer: data race 
+CLEAN w40_mbtowc_hidden_state.c
+CLEAN w41_mblen_hidden_state.c
+REJECT w42_mbrtowc_null_state.c: 'mbrtowc' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+REJECT w43_wcrtomb_null_state.c: nothing says how much memory 'wcrtomb' accesses or keeps, so this call cannot be checked; use a checked function ('snprintf', 'fread', 'strtol'), or w
+CLEAN w44_rand_shared_seed.c
+CLEAN w45_drand48_shared_state.c
+CLEAN w46_random_shared_state.c
+CLEAN w47_strerror_unknown_read.c
+REJECT w48_strsignal_unknown_read.c: 'strsignal' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+CLEAN w49_setlocale_query_vs_set.c
+REJECT w50_hsearch_two_threads.c: initializing 'char *__single __terminated_by(0)' (aka 'char *__single') with an expression of incompatible type 'char[4]' is an unsafe operation; use 
+REJECT w51_setvbuf_stack_buffer.c: 'setvbuf' keeps the buffer it is given; use the buffer the stream has
+REJECT w52_setvbuf_guarded_buffer.c: 'setvbuf' keeps the buffer it is given; use the buffer the stream has
+REJECT w53_fmemopen_buffer_moved_stream.c: a '_Send' value goes to another thread, so everything it points to must be its own; field '_p' is a borrow, which this thread could free while the oth
+REJECT w54_open_memstream_size_var.c: passing 'char *__bidi_indexable _Nullable *__bidi_indexable' to parameter of incompatible nested pointer type 'char *__single __counted_by(*__sizep)*_
+HOLE w55_identity_span_helper_unlocked.c: ThreadSanitizer: data race 
+REJECT w56_set_macro_guarded_into_local.c: table is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&table' directly to the function that needs it
+REJECT w57_slice_of_guarded.c: table is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&table' directly to the function that needs it
+REJECT w58_requires_returns_span_struct.c: a struct that owns memory is returned by value, which copies its owners; fill one through a pointer
+HOLE w59_fnptr_counted_identity.c: ThreadSanitizer: data race 
+CLEAN w60_wctomb_null_state.c
+CLEAN w61_lgamma_sets_signgam.c
+CLEAN w62_tzset_vs_localtime_r.c
+REJECT w63_readdir_entry_after_closedir.c: nothing says how much memory 'readdir' accesses or keeps, so this call cannot be checked; use a checked function ('snprintf', 'fread', 'strtol'), or w
+REJECT w64_fclose_stdout_while_printing.c: closed: this is a borrow, not an owner; move a field out with '_Take(...)', or pass on an '_Owned' variable
+REJECT w65_encrypt_setkey.c: 'setkey' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+REJECT w66_atomic_array_to_sized_void_helper.c: this pointer's bounds are not checked by an atomic operation; pass '&variable' or '&s.field', or store it in a '__single' pointer first
+REJECT w67_lock_to_sized_void_helper.c: 'struct mutex' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use i
+REJECT w68_atomic_struct_copy_via_sized_helper.c: 'struct gauge' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use i
+
+== HOLEs: one root cause, seven shapes
+The guarded-released rule (guarded data passed to a _Releases function) and the guarded-result rule
+(a call whose borrowed argument is guarded data returns no borrow) fire for plain and
+__bidi_indexable pointers, but not when the callee's parameter or result has a bounds annotation:
+__counted_by, __counted_by_or_null, __sized_by. Controls run while narrowing this down (in var/):
+  - w09 with the parameter changed to __bidi_indexable: REJECT (guarded-released).
+  - w20 with no annotations at all (var/k_plain.c) or all-bidi (var/j_allbidi.c): REJECT (guarded-result).
+  - w20 with a counted parameter only (var/i_bidiresult.c) or a counted result only (w24): accepted.
+  - w59 without annotations through the same function pointer (var/l_fnptr_plain.c): REJECT.
+  - the const qualifier, the order of the parameters, and & in _Releases(&lock) make no difference (var/a,b,c,d,e,g).
+Guess: with -fbounds-safety, an argument passed to a counted/sized parameter, or the result of a
+call returning one, is wrapped in bounds nodes (BoundsCheckExpr / MaterializeSequenceExpr /
+BoundsSafetyPointerPromotionExpr around the CallExpr or argument). The two call rules match the
+argument or call through IgnoreParenImpCasts and do not see through these wrappers, so they never
+find the guarded DeclRef or the call. The local-pointer rule (guarded-address) does see through them
+(w21, w22, w56, w57 are rejected), so this affects only the call rules.
+Plausibility: high. Counted spans are the idiomatic way to pass buffers in Safe C (the README and the
+std headers push __counted_by), so a span helper on a guarded buffer, or a log flush that unlocks
+first, is what real code would look like. w09 and w55 are the most likely to show up in practice.
+
+HOLE w09_log_flush_releases: _Releases(loglock) flush_and_unlock(const char *__counted_by(n) s, n) is
+  handed the guarded logbuf, unlocks, then reads s. Real program: yes (flush after unlock to keep the
+  critical section short).
+HOLE w39_releases_sized_by_param: same, with const unsigned char *__sized_by(n).
+HOLE w20_requires_helper_returns_counted_borrow: _Requires(plock) header(buf counted, n) returns
+  unsigned char *__counted_by(8) into the guarded packet; reader uses it after unlocking. Real: yes.
+HOLE w24_requires_result_counted_only: as w20 with a plain bidi parameter and only a counted result.
+HOLE w38_requires_result_counted_or_null: _Nullable __counted_by_or_null(4) result into a guarded table.
+HOLE w55_identity_span_helper_unlocked: no lock annotations at all: first4(long *__counted_by(4))
+  returns its argument; the caller takes first4(table) under the lock and reads it after. Real: yes
+  (generic span helpers).
+HOLE w59_fnptr_counted_identity: w55 through a function pointer (typedef with the annotations).
+
+TSan lines (plain build, -O1):
+== w09_log_flush_releases
+WARNING: ThreadSanitizer: data race (pid=30487)
+  Read of size 1 at 0x0001040a8083 by thread T2:
+    #0 flush_and_unlock w09_log_flush_releases.c:24 (w09_log_flush_releases:arm64+0x100000a54)
+  Previous write of size 1 at 0x0001040a8083 by thread T1 (mutexes: write M0):
+    #0 worker w09_log_flush_releases.c:32 (w09_log_flush_releases:arm64+0x100000a2c)
+  Location is global 'logbuf' at 0x0001040a8080 (w09_log_flush_releases+0x100008083)
+== w20_requires_helper_returns_counted_borrow
+WARNING: ThreadSanitizer: data race (pid=30500)
+  Write of size 1 at 0x0001047d4041 by thread T1 (mutexes: write M0):
+    #0 filler w20_requires_helper_returns_counted_borrow.c:26 (w20_requires_helper_returns_counted_borrow:arm64+0x1000008b4)
+  Previous read of size 1 at 0x0001047d4041 by thread T2:
+    #0 reader w20_requires_helper_returns_counted_borrow.c:36 (w20_requires_helper_returns_counted_borrow:arm64+0x10000096c)
+  Location is global 'packet' at 0x0001047d4040 (w20_requires_helper_returns_counted_borrow+0x100008041)
+== w24_requires_result_counted_only
+WARNING: ThreadSanitizer: data race (pid=30513)
+  Write of size 1 at 0x000100438041 by thread T1 (mutexes: write M0):
+    #0 filler w24_requires_result_counted_only.c:26 (w24_requires_result_counted_only:arm64+0x1000008b4)
+  Previous read of size 1 at 0x000100438041 by thread T2:
+    #0 reader w24_requires_result_counted_only.c:36 (w24_requires_result_counted_only:arm64+0x10000096c)
+  Location is global 'packet' at 0x000100438040 (w24_requires_result_counted_only+0x100008041)
+== w38_requires_result_counted_or_null
+WARNING: ThreadSanitizer: data race (pid=30526)
+  Write of size 8 at 0x000102614048 by thread T1 (mutexes: write M0):
+    #0 writer w38_requires_result_counted_or_null.c:24 (w38_requires_result_counted_or_null:arm64+0x1000008b4)
+  Previous read of size 8 at 0x000102614048 by thread T2:
+    #0 reader w38_requires_result_counted_or_null.c:32 (w38_requires_result_counted_or_null:arm64+0x10000095c)
+  Location is global 'table' at 0x000102614040 (w38_requires_result_counted_or_null+0x100008048)
+== w39_releases_sized_by_param
+WARNING: ThreadSanitizer: data race (pid=30539)
+  Write of size 1 at 0x000100b90043 by thread T1 (mutexes: write M0):
+    #0 worker w39_releases_sized_by_param.c:32 (w39_releases_sized_by_param:arm64+0x100000a34)
+  Previous read of size 1 at 0x000100b90043 by thread T2:
+    #0 cmp_and_unlock w39_releases_sized_by_param.c:24 (w39_releases_sized_by_param:arm64+0x100000a5c)
+  Location is global 'rec' at 0x000100b90040 (w39_releases_sized_by_param+0x100008043)
+== w55_identity_span_helper_unlocked
+WARNING: ThreadSanitizer: data race (pid=30552)
+  Write of size 8 at 0x000104ee4050 by thread T1 (mutexes: write M0):
+    #0 writer w55_identity_span_helper_unlocked.c:21 (w55_identity_span_helper_unlocked:arm64+0x1000008b4)
+  Previous read of size 8 at 0x000104ee4050 by thread T2:
+    #0 reader w55_identity_span_helper_unlocked.c:29 (w55_identity_span_helper_unlocked:arm64+0x10000095c)
+  Location is global 'table' at 0x000104ee4040 (w55_identity_span_helper_unlocked+0x100008050)
+== w59_fnptr_counted_identity
+WARNING: ThreadSanitizer: data race (pid=30565)
+  Write of size 8 at 0x0001029d8048 by thread T1 (mutexes: write M0):
+    #0 writer w59_fnptr_counted_identity.c:22 (w59_fnptr_counted_identity:arm64+0x1000008b4)
+  Previous read of size 8 at 0x0001029d8048 by thread T2:
+    #0 reader w59_fnptr_counted_identity.c:31 (w59_fnptr_counted_identity:arm64+0x10000095c)
+  Location is global 'table' at 0x0001029d8040 (w59_fnptr_counted_identity+0x100008048)
+
+== Accepted, real races that TSan cannot see (judged CLEAN; reported because they are not oracle-clean)
+These use hidden libc state that POSIX documents as not thread-safe. The accesses are inside libc
+(not instrumented), so the oracle cannot see them. RACES_PLAIN=1 shows NORACE for each. Checker
+gap: these functions have no rule like strtok/ctime ("keeps state between calls"). Plausibility:
+high for rand/drand48 (Monte Carlo workers), medium for mbtowc/mblen/wctomb (text decoding workers).
+  w40 mbtowc (hidden shift state, reset with mbtowc(NULL,NULL,0))
+  w41 mblen (hidden shift state)
+  w60 wctomb (hidden shift state)
+  w44 rand/srand (one generator state; macOS rand is not locked)
+  w45 drand48/srand48 (one 48-bit state)
+  w46 random/srandom (macOS may lock this one; listed for completeness)
+  w61 lgamma (writes the global signgam inside libc; reading signgam yourself is already rejected)
+Probably really clean: w47 strerror(unknown) (macOS formats into a per-thread buffer), w49
+setlocale query vs set (macOS locks it), w62 tzset vs localtime_r (locked).
+
+== Other notes
+- NOTSAN w33/w34: clang rejects __real__/__imag__ on _Atomic _Complex (no hole). w35: clang has no
+  C23 static compound literals.
+- The library surface is well closed: every pointer-returning call without a listed contract is
+  rejected (nl_langinfo, getdate, fgetln, getpwnam, getgrnam, getservbyname, getprotobyname,
+  getttyent, getfsent, getpass, _NSGetArgc, uselocale, strsignal, setkey, readdir as unchecked),
+  ttyname/gethostbyname/localeconv/ctime as static-result, and vm_page_size, bootstrap_port and timezone
+  are library globals. setvbuf is rejected for keeping its buffer; FILE cannot be put in a _Send job
+  (fmemopen/open_memstream routes).
+- Two oracle limits seen on macOS (they affect how tests must be written): TSan does not see writes by
+  snprintf or reads by memcmp, so a race through them shows as CLEAN. w09 and w39 write and read
+  with plain loops for that reason.

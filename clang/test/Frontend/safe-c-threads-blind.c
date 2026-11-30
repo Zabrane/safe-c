@@ -14,6 +14,7 @@
 // RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/round4.c
 // RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/round5.c
 // RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/ctor.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/round6.c
 
 //--- common.h
 #define THREAD_NAME workers
@@ -165,3 +166,24 @@ struct mutex lock = MUTEX_INIT;
 long hits _Guarded_by(lock);
 // No function of the program calls a constructor, as for main (v84).
 [[gnu::constructor]] static void init(void) _Requires(&lock) { hits = 1; } // expected-error {{'init' is called by no function of the program}}
+
+//--- round6.c
+// Round 6 of the blind attack: a count on the parameter or the result wraps
+// the argument, which the call rules look through.
+#include "common.h"
+#include <stdlib.h>
+struct mutex lock = MUTEX_INIT;
+long table[8] _Guarded_by(lock);
+static long *__counted_by(4) first4(long *__counted_by(4) p) { return p; }
+long span(void) {
+  mutex_lock(&lock);
+  long *__counted_by(4) q = first4(table); // expected-error {{table is guarded by a lock, and this call returns a pointer that may be into it}}
+  mutex_unlock(&lock);
+  return q[0];
+}
+static void flush(const long *__counted_by(n) s, size_t n) _Releases(&lock) { mutex_unlock(&lock); (void)s[0]; }
+void logger(void) {
+  mutex_lock(&lock);
+  flush(table, 8); // expected-error {{table is guarded by a lock that 'flush' gives back}}
+}
+int roll(void) { return rand(); } // expected-error {{'rand' uses one generator the whole program shares}}
