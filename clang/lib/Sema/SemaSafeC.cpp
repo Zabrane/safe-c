@@ -256,6 +256,10 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "be checked; use a checked function ('snprintf', 'fread', 'strtol'), or "
      "write one wrapper for it that checks its sizes, with the call itself in "
      "'__unsafe'"},
+    {"library-unchecked-ncmp", false,
+     "%0 is checked only with strings ('__null_terminated'), and this "
+     "argument is a buffer; to compare a prefix of a buffer use 'memcmp', "
+     "which checks the length against both buffers"},
     {"builtin-unchecked-name", false,
      "'%0' is a compiler builtin that accesses memory without any check; use "
      "'<stdatomic.h>' operations on an '_Atomic' object"},

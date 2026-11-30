@@ -5192,7 +5192,13 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
           Bad = true;
         }
       if (Bad) {
-        S.SafeCDiag(TheCall->getExprLoc(), "library-unchecked") << FD;
+        // strncmp's sizes depend on where the terminators are, so a buffer
+        // cannot be checked; memcmp is the checked way (usability round 2).
+        StringRef N = FD->getIdentifier() ? FD->getName() : StringRef();
+        S.SafeCDiag(TheCall->getExprLoc(),
+                    N == "strncmp" || N == "strncasecmp" ? "library-unchecked-ncmp"
+                                                         : "library-unchecked")
+            << FD;
         return;
       }
     }

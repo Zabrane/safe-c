@@ -13,3 +13,4 @@ int good(void) {
   free(copy);
   return 0;
 }
+
