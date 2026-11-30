@@ -675,10 +675,17 @@ public:
         bool Nested =
             E->isPointerType() &&
             (T->isArrayType() || E->getPointeeType()->isPointerType());
+        // A local table of string literals is the common case (usability
+        // round 2026-11-30): say the spelling that is accepted.
         if (Nested && !ownedAtEveryLevel(T))
           R.error(V->getLocation(),
-                  "this holds pointers that are not owners, "
-                  "which nothing can end when their owner does");
+                  T->isArrayType()
+                      ? "this array holds pointers that are not owners, which "
+                        "nothing can end when their owner does; a table that "
+                        "never changes (string literals, functions) is "
+                        "'static const char *const names[] = {...}'"
+                      : "this holds pointers that are not owners, which "
+                        "nothing can end when their owner does");
         return true;
       }
       bool VisitCompoundLiteralExpr(CompoundLiteralExpr *E) {
