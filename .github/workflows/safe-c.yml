@@ -110,7 +110,7 @@ jobs:
           cp safe-c-std/*.h $D/share/safe-c-std/
           mkdir -p $D/share/safe-c-types
           # Headers only, at their paths (libavutil/frame.h), not the tests.
-          (cd safe-c-types && find . -name "*.h" -not -path "./tests/*" | cpio -pdm "$D/share/safe-c-types")
+          (cd safe-c-types && find . -name "*.h" -not -path "./tests/*" | tar cf - -T -) | (cd $D/share/safe-c-types && tar xf -)
           cp -R build/lib/clang $D/lib/
           if [ -f build/lib/libLTO.dylib ]; then cp build/lib/libLTO.dylib $D/lib/; fi
           cp README.md $D/
@@ -122,6 +122,9 @@ jobs:
       - name: Packaged safecc works
         run: |
           D=safe-c-${{ matrix.name }}
+          # The library types ship too (they once landed outside the package).
+          [ -f $D/share/safe-c-types/zlib.h ] && [ -f $D/share/safe-c-types/libavformat/avformat.h ] ||
+            { echo 'the package has no safe-c-types headers'; exit 1; }
           $D/bin/safecc -fsyntax-only clang/utils/safe-c/smoke/move.c 2>&1 | grep -q "is used after it was passed" ||
             { echo 'safecc did not reject a use after move'; exit 1; }
           # Linux too: glibc's headers differ from Apple's, and a printf("...", f())
