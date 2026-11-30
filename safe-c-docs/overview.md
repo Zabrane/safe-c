@@ -206,7 +206,7 @@ Every annotation: [annotations](annotations.md). Every rule: [rules](rules.md) (
 | **Platform** | macOS (arm64) with Apple's SDK; Linux builds, but glibc's headers have no annotations |
 | **Cost** | 0% to 7% run time on the programs above, against the same code in plain Clang; ported libraries from 0.58x to 1.28x |
 
-Ported libraries: jsmn, inih, parson, puff (zlib's reference inflate) and cJSON with ownership on (cJSON's references are not sound), lz4 without. Every open item:
+Ported libraries: jsmn, inih, parson, puff (zlib's reference inflate) and cJSON with ownership on (cJSON's references are not sound), lz4 and zlib (inflate and deflate, [PORT.md](../safe-c-notes/ports/zlib/PORT.md)) without. Calling an unported library: [the FFmpeg demo](../safe-c-notes/demos/ffmpeg), which decodes video through stock FFmpeg with 22 lines of types, and stops six common FFmpeg mistakes. Every open item:
 [open issues](../safe-c-notes/review-2026-11-23.md), and `clang/utils/safe-c/holes`.
 
 ## Juliet

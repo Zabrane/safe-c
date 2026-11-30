@@ -65,6 +65,8 @@ file stays C.
   library, how to adopt it, and the limits
 - [Rules](safe-c-docs/rules.md),
   [annotations](safe-c-docs/annotations.md), [library types](safe-c-docs/types.md), [building](safe-c-docs/building.md)
+- [FFmpeg demo](safe-c-notes/demos/ffmpeg): a video thumbnailer against stock, unmodified FFmpeg, and six common FFmpeg
+  mistakes it stops (five at compile time, one at run time)
 - Docs and playground: [safe-c-project.github.io](https://safe-c-project.github.io/)
 
 Apache License v2.0 with LLVM Exceptions, like LLVM.
