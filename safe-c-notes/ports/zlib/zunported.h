@@ -1,4 +1,4 @@
-/* zunported.h: the zlib functions the Safe C inflate calls that are not
+/* zunported.h: the zlib functions the Safe C inflate and deflate call that are not
    ported (adler32.c, crc32.c and zutil.c are compiled as plain C).
 
    Safe C checks at link time that a function a Safe C file calls was itself
@@ -15,11 +15,19 @@ ZEXTERN uLong ZEXPORT adler32(uLong adler, const Bytef *_Nullable __counted_by(l
                                 uInt len);
 ZEXTERN uLong ZEXPORT crc32(uLong crc, const Bytef *_Nullable __counted_by(len) buf,
                                 uInt len);
+/* (deflate's gzip header CRC) */
+ZEXTERN uLong ZEXPORT crc32_z(uLong crc, const Bytef *_Nullable __counted_by(len) buf,
+                              z_size_t len);
 
 /* zutil.h's default allocator, for when the application gives none */
 #if defined(ZLIB_INTERNAL) && !defined(Z_SOLO)
 voidpf _Nullable ZLIB_INTERNAL zcalloc(voidpf _Nullable opaque, unsigned items, unsigned size);
 void ZLIB_INTERNAL zcfree(voidpf _Nullable opaque, voidpf ptr);
+#endif
+
+/* zutil.c's error strings (deflate's ERR_MSG) */
+#if defined(ZLIB_INTERNAL)
+extern z_const char * const z_errmsg[10];
 #endif
 
 #endif
