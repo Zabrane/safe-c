@@ -58,6 +58,21 @@ StringRef tableCloser(StringRef N) {
       .Default("");
 }
 
+/// The C library functions Safe C has a rule for; any other library function
+/// that takes or returns a pointer needs one from its header or a types file,
+/// or is rejected. Every one that returns a pointer is classed for threads too
+/// (the blind thread attack found each gap here, rounds 8-11):
+///  - Owner, ZeroedOwner, Reallocs: fresh memory the caller owns.
+///  - InsideFirst/InsideSecond: a borrow of that argument. The copies return
+///    their writable destination; the searches (memchr, strchr, strrchr,
+///    strstr, strpbrk, bsearch) are typed const when the searched text is
+///    (SemaChecking.cpp, constSafeCSearchResult), and one inside a
+///    '_Thread_local' stays the thread's (never '_Static').
+///  - EndOut: strtol's end pointer, which may not point into const text.
+///  - Static: errno's address, each thread's own ('ThreadLocal').
+///  - UntilNextCall: library storage; getenv, setlocale and strerror are typed
+///    const; localtime, gmtime, ctime and asctime are banned outright.
+/// A new entry that returns a pointer says which of these it is.
 Lib libraryContract(StringRef N) {
   N = libName(N);
   return llvm::StringSwitch<Lib>(N)
