@@ -3617,12 +3617,14 @@ std::optional<Rejected> FunctionCheck::run() {
     std::optional<LockAttrs> A = lockAttrs(FD, FD->getNameAsString(), std::nullopt);
     if (!A)
       return Failure;
-    // No one calls main, so no one holds a lock for it (g02, g86, g90).
-    if (FD->isMain() && (!A->Requires.empty() || !A->Releases.empty() ||
-                         !A->Acquires.empty())) {
-      fail("'main' is called by no one, so no lock is held when it starts and "
-           "none is wanted when it returns; remove '_Requires', '_Acquires' and "
-           "'_Releases' from it");
+    // No one calls main, so no one holds a lock for it (g02, g86, g90); nor
+    // a constructor or destructor, run before or after main (round 5: v84).
+    if ((FD->isMain() || FD->hasAttr<ConstructorAttr>() ||
+         FD->hasAttr<DestructorAttr>()) &&
+        (!A->Requires.empty() || !A->Releases.empty() || !A->Acquires.empty())) {
+      fail("'" + FD->getNameAsString() + "' is called by no function of the "
+           "program, so no lock is held when it starts and none is wanted when "
+           "it returns; remove '_Requires', '_Acquires' and '_Releases' from it");
       return Failure;
     }
     for (const VarDecl *L : llvm::concat<const VarDecl *const>(A->Requires, A->Releases))

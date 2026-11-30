@@ -514,6 +514,10 @@ static const UnsafeFunction UnsafeFunctions[] = {
     {"ctime", "writes into one buffer the whole program shares",
      "'localtime_r' and 'strftime'"},
     {"localtime", "returns one struct the whole program shares", "'localtime_r'"},
+    // (round 5: v90, v91.)
+    {"hcreate", "makes the one hash table the whole program shares", "a map of your own (map.h)"},
+    {"hsearch", "uses the one hash table the whole program shares", "a map of your own (map.h)"},
+    {"hdestroy", "frees the one hash table the whole program shares", "a map of your own (map.h)"},
     {"gmtime", "returns one struct the whole program shares", "'gmtime_r'"},
     {"asctime_r", "writes a string of any length", "'strftime'"},
     {"ctime_r", "writes a string of any length", "'localtime_r' and 'strftime'"},
@@ -1179,6 +1183,8 @@ public:
     }
   }
   bool VisitBinaryOperator(BinaryOperator *BO) {
+    if (BO->isAssignmentOp())
+      markWritten(BO->getLHS());
     if (BO->getOpcode() == BO_Assign && syncRecord(S.Context, BO->getLHS()->getType()))
       S.SafeCDiag(BO->getExprLoc(), "sync-copy") << BO->getLHS()->getType();
     // (Not the sums bounds safety makes of values it already has.)
@@ -1481,8 +1487,9 @@ public:
   }
   bool VisitMemberExprFields(MemberExpr *E) {
     const auto *F = dyn_cast<FieldDecl>(E->getMemberDecl());
-    if (F && isLibraryHandle(S.Context.getCanonicalTagType(F->getParent())) &&
-        !S.getSourceManager().isInSystemMacro(E->getExprLoc()))
+    // (Also from a system macro: clearerr_unlocked, feof_unlocked and
+    // ferror_unlocked are '(p)->_flags' with no lock: round 5, v18-v35.)
+    if (F && isLibraryHandle(S.Context.getCanonicalTagType(F->getParent())))
       S.SafeCDiag(E->getExprLoc(), "library-field") << F->getParent();
     return true;
   }
@@ -1845,6 +1852,7 @@ public:
            safec::peel(P)->getType()->isValueTerminatedType();
   }
   bool VisitUnaryOperator(UnaryOperator *UO) {
+    VisitUnaryOperatorWrites(UO);
     StringRef Tag;
     if (UO->isIncrementDecrementOp() && inString(UO->getSubExpr()))
       S.SafeCDiag(UO->getOperatorLoc(), "terminator-step");
@@ -2215,6 +2223,27 @@ public:
   /// '_Thread_local', '_Atomic', guarded or 'const', and the library's are
   /// none of these (blind attack 2026-11-29, g14, g34, g57, g74-g77). The
   /// standard streams are set once before main.
+  /// Names written, or whose address is taken (every way to write one later):
+  /// marked by the operator, which the walk sees before the name.
+  llvm::SmallPtrSet<const Expr *, 16> WrittenRefs;
+  void markWritten(const Expr *E) {
+    for (unsigned I = 0; E && I < 16; ++I) {
+      E = E->IgnoreParenImpCasts();
+      if (isa<DeclRefExpr>(E))
+        return (void)WrittenRefs.insert(E);
+      if (const auto *ME = dyn_cast<MemberExpr>(E); ME && !ME->isArrow())
+        E = ME->getBase();
+      else if (const auto *AS = dyn_cast<ArraySubscriptExpr>(E))
+        E = AS->getBase();
+      else
+        return;
+    }
+  }
+  bool VisitUnaryOperatorWrites(UnaryOperator *UO) {
+    if (UO->getOpcode() == UO_AddrOf || UO->isIncrementDecrementOp())
+      markWritten(UO->getSubExpr());
+    return true;
+  }
   void checkLibraryGlobal(const DeclRefExpr *E) {
     const auto *VD = dyn_cast<VarDecl>(E->getDecl());
     if (!VD || !VD->hasGlobalStorage() || VD->getTLSKind() || !VD->getIdentifier() ||
@@ -2224,10 +2253,12 @@ public:
     QualType T = S.Context.getBaseElementType(VD->getType());
     if (T.isConstQualified() || T->isAtomicType() || T->isFunctionType())
       return;
-    // (mach_task_self() reads 'mach_task_self_', set once at startup.)
+    // (mach_task_self() reads 'mach_task_self_', set once at startup.) Read
+    // only: written, or its address taken, it races (round 5: v78-v83).
     if (llvm::is_contained({"stdin", "stdout", "stderr", "__stdinp", "__stdoutp",
                             "__stderrp", "mach_task_self_"},
-                           VD->getName()))
+                           VD->getName()) &&
+        !WrittenRefs.contains(E))
       return;
     S.SafeCDiag(E->getExprLoc(), "library-global") << VD;
   }

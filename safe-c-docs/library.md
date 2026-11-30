@@ -16,7 +16,7 @@ What `conn_open` returns is an owner, and only `conn_close` may free it. Freeing
 `pclose` on what `fopen` returned.
 
 <!-- generated:libc -->
-Each is a compile error that says what to use (56 functions):
+Each is a compile error that says what to use (59 functions):
 
 | Function | Why | Use instead |
 |---|---|---|
@@ -39,6 +39,9 @@ Each is a compile error that says what to use (56 functions):
 | `asctime` | writes into one buffer the whole program shares | `strftime` |
 | `ctime` | writes into one buffer the whole program shares | `localtime_r` and `strftime` |
 | `localtime` | returns one struct the whole program shares | `localtime_r` |
+| `hcreate` | makes the one hash table the whole program shares | a map of your own (map.h) |
+| `hsearch` | uses the one hash table the whole program shares | a map of your own (map.h) |
+| `hdestroy` | frees the one hash table the whole program shares | a map of your own (map.h) |
 | `gmtime` | returns one struct the whole program shares | `gmtime_r` |
 | `asctime_r` | writes a string of any length | `strftime` |
 | `ctime_r` | writes a string of any length | `localtime_r` and `strftime` |

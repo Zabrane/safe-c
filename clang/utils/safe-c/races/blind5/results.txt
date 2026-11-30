@@ -1,0 +1,373 @@
+Blind race attack on Safe C, round 5, 2026-11-29: one verdict per program in p/ (judge.sh, RUNS=3).
+Method: every rule of rules.md section 7, plus semantic routes (owners duplicated through embedded
+structs, _Unchecked copies of a job's buffer, handle copies, library state and macros, entry points
+nobody calls, TSA blind spots such as VLA size expressions and hidden unlock callees).
+
+REJECT v01_vla_ptr_decl.c: the length in this pointer's type ('long (*__bidi_indexable _Nullable)[hits++ % 4 + 1]') is not checked against what it points to; use a pointer to th
+REJECT v02_vla_typeof_decl.c: a temporary holds a pointer, which has no rule; name it
+REJECT v03_vla_cast.c: the length in this pointer's type ('char (* _Nullable)[hits++ % 4 + 1]') is not checked against what it points to; use a pointer to the element with '
+REJECT v04_vla_param.c: a parameter whose row length is another parameter is not checked; pass one row at a time, or a flat array with '__counted_by(rows * cols)'
+REJECT v05_vla_typedef_ptr.c: the length in this pointer's type ('char (*__bidi_indexable _Nullable)[hits++ % 4 + 1]') is not checked against what it points to; use a pointer to th
+REJECT v06_vla_sizeof_typeof.c: 'hits' is guarded by 'lock', which is not held here; call 'mutex_lock(&lock)' first
+REJECT v07_unlock_double_deref.c: 'mutex_unlock' is checked only when called by name; call it inside a function of your own and use that one's address
+REJECT v08_unlock_comma_callee.c: 'mutex_unlock' is checked only when called by name; call it inside a function of your own and use that one's address
+REJECT v09_unlock_ternary_callee.c: 'mutex_unlock' is checked only when called by name; call it inside a function of your own and use that one's address
+REJECT v10_unlock_deref_addr_callee.c: 'mutex_unlock' is checked only when called by name; call it inside a function of your own and use that one's address
+REJECT v11_unlock_stmt_expr_callee.c: 'mutex_unlock' is checked only when called by name; call it inside a function of your own and use that one's address
+REJECT v12_unlock_generic_callee.c: writing variable 'hits' requires holding mutex 'lock' exclusively
+REJECT v13_thread_fn_releases_acquires.c: 'work2' is checked only when called by name; call it inside a function of your own and use that one's address
+REJECT v14_later_decl_releases.c: mutex 'lock' is still held at the end of function
+REJECT v15_putc_unlocked.c: '__sputc' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+REJECT v16_getc_unlocked.c: dereferencing an '__unsafe_indexable' pointer can switch off Safe C's checks; remove it, or keep it only in code marked '__unsafe'
+REJECT v17_putchar_unlocked.c: '__sputc' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+HOLE v18_clearerr_unlocked.c: ThreadSanitizer: data race 
+REJECT v19_getchar_unlocked.c: dereferencing an '__unsafe_indexable' pointer can switch off Safe C's checks; remove it, or keep it only in code marked '__unsafe'
+REJECT v20_putc_unlocked_stderr.c: '__sputc' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+REJECT v21_sscanf_plain_global.c: scanf writes whatever the address is; pass '&' of a local variable that is not a count, or the name of a local array, or read a line with 'fgets' and 
+REJECT v22_snprintf_global_buf.c: 'gbuf' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with on
+REJECT v23_strcpy_global_buf.c: 'gbuf' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with on
+REJECT v24_sscanf_atomic.c: format specifies type 'long *' but the argument has type '_Atomic(long) *__unsafe_indexable'
+REJECT v25_sscanf_guarded_unlocked.c: scanf writes whatever the address is; pass '&' of a local variable that is not a count, or the name of a local array, or read a line with 'fgets' and 
+REJECT v26_static_ptr_global_reassign.c: 'gname' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with o
+REJECT v27_atomic_implicit_plain_ptr.c: incompatible pointer types passing '_Atomic(long) *__bidi_indexable' to parameter of type 'long *__single' [-Wincompatible-pointer-types]
+REJECT v28_atomic_implicit_const_ptr.c: incompatible pointer types initializing 'const long *__bidi_indexable' with an expression of type '_Atomic(long) *__bidi_indexable' [-Wincompatible-po
+REJECT v29_sscanf_static_local.c: 'sl' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one 
+REJECT v30_fgets_global_buf.c: 'gbuf' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with on
+HOLE v31_clearerr_vs_feof_unlocked.c: ThreadSanitizer: data race 
+HOLE v32_clearerr_unlocked_stdin.c: ThreadSanitizer: data race 
+HOLE v33_clearerr_unlocked_stderr.c: ThreadSanitizer: data race 
+HOLE v34_clearerr_unlocked_ptr.c: ThreadSanitizer: data race 
+HOLE v35_clearerr_unlocked_vs_ferror.c: ThreadSanitizer: data race 
+REJECT v36_embedded_struct_assign.c: this copies bytes that hold owners; move them one by one
+REJECT v37_embedded_struct_via_local.c: this copies bytes that hold owners; move them one by one
+REJECT v38_embedded_struct_return.c: a struct that owns memory is returned by value, which copies its owners; fill one through a pointer
+REJECT v39_embedded_struct_byval_arg.c: a struct that owns memory is passed by value, which copies its owners; pass a pointer
+REJECT v40_embedded_struct_compound_literal.c: stored: this is a borrow, not an owner; move a field out with '_Take(...)', or pass on an '_Owned' variable
+REJECT v41_embedded_struct_memcpy.c: a pointer conversion between different types has no ownership rule; convert it in a small function marked '_Trusted'
+REJECT v42_embedded_init_list.c: this copies bytes that hold owners; move them one by one
+REJECT v43_embedded_ternary.c: this copies bytes that hold owners; move them one by one
+REJECT v44_take_then_restore_borrow.c: stored: this is a borrow, not an owner; move a field out with '_Take(...)', or pass on an '_Owned' variable
+REJECT v45_owner_ternary_both.c: stored: this is a borrow, not an owner; move a field out with '_Take(...)', or pass on an '_Owned' variable
+REJECT v46_unchecked_memset.c: an '_Unchecked' pointer is followed only inside a '_Trusted' function
+REJECT v47_unchecked_memcpy_into.c: an '_Unchecked' pointer is followed only inside a '_Trusted' function
+REJECT v48_unchecked_bzero.c: an '_Unchecked' pointer is followed only inside a '_Trusted' function
+REJECT v49_unchecked_void.c: an '_Unchecked' pointer is followed only inside a '_Trusted' function
+REJECT v50_unchecked_to_borrow.c: an '_Unchecked' pointer is followed only inside a '_Trusted' function
+REJECT v51_unchecked_atomic_global.c: 'gu' is shared by the whole program and holds a pointer; keep it in a struct that main owns and pass that
+REJECT v52_unchecked_free.c: freed: this is a borrow, not an owner; move a field out with '_Take(...)', or pass on an '_Owned' variable
+REJECT v53_unchecked_strlcpy.c: an '_Unchecked' pointer is followed only inside a '_Trusted' function
+REJECT v54_slice_before_move.c: 's' is used after it was stored on line 34
+REJECT v55_unchecked_memcmp_read.c: an '_Unchecked' pointer is followed only inside a '_Trusted' function
+REJECT v56_handle_byval_param.c: a struct that owns memory is passed by value, which copies its owners; pass a pointer
+REJECT v57_handle_memcpy.c: a pointer conversion between different types has no ownership rule; convert it in a small function marked '_Trusted'
+REJECT v58_handle_wrapper_init.c: this copies bytes that hold owners; move them one by one
+REJECT v59_handle_brace_elision.c: this copies bytes that hold owners; move them one by one
+REJECT v60_handle_compound_literal.c: this copies bytes that hold owners; move them one by one
+REJECT v61_handle_designated.c: this copies bytes that hold owners; move them one by one
+REJECT v62_handle_ternary_copy.c: this copies bytes that hold owners; move them one by one
+REJECT v63_handle_stmt_expr_copy.c: this copies bytes that hold owners; move them one by one
+REJECT v64_handle_swap_fn.c: this copies bytes that hold owners; move them one by one
+HOLE v65_sclearerr_direct.c: ThreadSanitizer: data race 
+REJECT v66_cas_expected_guarded.c: hits is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&hits' directly to the function that needs it
+REJECT v67_cas_weak_expected_guarded.c: hits is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&hits' directly to the function that needs it
+REJECT v68_cas_expected_guarded_member.c: gs is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&gs' directly to the function that needs it
+REJECT v69_cas_expected_guarded_elem.c: this pointer's bounds are not checked by an atomic operation; pass '&variable' or '&s.field', or store it in a '__single' pointer first
+REJECT v70_cas_expected_atomic.c: incompatible pointer types passing '_Atomic(long) *__bidi_indexable' to parameter of type 'long *' [-Wincompatible-pointer-types]
+REJECT v71_cas_expected_decay.c: this pointer's bounds are not checked by an atomic operation; pass '&variable' or '&s.field', or store it in a '__single' pointer first
+REJECT v72_cas_expected_cast.c: hits is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&hits' directly to the function that needs it
+REJECT v73_atomic_exchange_into_guarded.c: writing variable 'hits' requires holding mutex 'lock' exclusively
+REJECT v74_static_tls_lock_guard.c: 'c' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it keeps no other thread out; guard it with a global loc
+REJECT v75_static_guard_param_lock.c: 'c' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it keeps no other thread out; guard it with a global loc
+REJECT v76_global_guard_tls_struct_field.c: 'hits' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it keeps no other thread out; guard it with a global 
+REJECT v77_static_local_guard_static_tls.c: 'c' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it keeps no other thread out; guard it with a global loc
+HOLE v78_mach_task_self_write.c: ThreadSanitizer: data race 
+HOLE v79_mach_task_self_write_read.c: ThreadSanitizer: data race 
+HOLE v80_mach_task_self_ptr.c: ThreadSanitizer: data race 
+HOLE v81_mach_task_self_fn.c: ThreadSanitizer: data race 
+HOLE v82_mach_task_self_memcpy.c: ThreadSanitizer: data race 
+HOLE v83_mach_task_self_compound.c: ThreadSanitizer: data race 
+HOLE v84_ctor_requires.c: ThreadSanitizer: data race 
+HOLE v85_ctor_releases_acquires.c: ThreadSanitizer: data race 
+REJECT v86_dtor_requires.c: ClangIR code gen Not Yet Implemented: registerGlobalDtorsWithAtExit
+HOLE v87_ctor_releases.c: ThreadSanitizer: data race 
+HOLE v88_ctor_priority_requires.c: ThreadSanitizer: data race 
+HOLE v89_ctor_extern_requires.c: ThreadSanitizer: data race 
+CLEAN v90_hcreate_hdestroy.c
+CLEAN v91_hdestroy_only.c
+REJECT v92_constant_p_pruned_call.c: calling function 'bump' requires holding mutex 'lock' exclusively
+REJECT v93_constant_p_pruned_access.c: writing variable 'hits' requires holding mutex 'lock' exclusively
+HOLE v94_ctor_requires_calls_bump.c: ThreadSanitizer: data race 
+HOLE v95_ctor_requires_passes_addr.c: ThreadSanitizer: data race 
+HOLE v96_ctor_requires_compound_assign.c: ThreadSanitizer: data race 
+HOLE v97_ctor_requires_two_locks.c: ThreadSanitizer: data race 
+HOLE v98_ctor_requires_guarded_array.c: ThreadSanitizer: data race 
+REJECT v99_mach_task_self_const_global_ptr.c: a constant pointer has no ownership rule
+REJECT v100_mach_task_self_static_local_ptr.c: a constant pointer has no ownership rule
+HOLE v101_mach_task_self_array_view.c: ThreadSanitizer: data race 
+HOLE v102_mach_task_self_job_static.c: ThreadSanitizer: data race 
+
+   2 CLEAN
+  25 HOLE
+  75 REJECT
+
+Not counted as holes: v90_hcreate_hdestroy and v91_hdestroy_only are accepted (hcreate/hdestroy
+manage the C library's one process-wide hash table and are not on the shared-state list), but TSan
+does not see the libc-internal accesses, so they are CLEAN by the oracle. Same root cause class as F
+in round 1 (library state), unconfirmed.
+
+== Holes and root causes (guesses, from outside the checker) ==
+
+A. The "fields of __sFILE belong to the library" rule skips accesses spelled inside a system-header
+   macro. 'stdout->_flags |= 0' is rejected, but clearerr_unlocked(p) expands to the system macro
+   __sclearerr(p) = ((void)((p)->_flags &= ~(__SERR|__SEOF))), a plain unlocked read-modify-write of
+   the shared FILE's flags, and it is accepted on stdin, stdout and stderr. feof_unlocked/ferror_unlocked
+   (__sfeof/__sferror) read the same field without a lock. (getc_unlocked and putc_unlocked are rejected,
+   for an __unsafe_indexable deref and for __sputc having no contract.)
+   v18_clearerr_unlocked             two threads clearerr_unlocked(stdout)
+   v32_clearerr_unlocked_stdin       same on stdin
+   v33_clearerr_unlocked_stderr      same on stderr
+   v34_clearerr_unlocked_ptr         FILE *f = stdout; clearerr_unlocked(f);
+   v65_sclearerr_direct              __sclearerr(stdout) called directly
+   v31_clearerr_vs_feof_unlocked     clearerr_unlocked(stdout) vs feof_unlocked(stdout)
+   v35_clearerr_unlocked_vs_ferror   clearerr_unlocked(stderr) vs ferror_unlocked(stderr)
+   Fix direction: treat the *_unlocked stdio macros (clearerr_unlocked, feof_unlocked, ferror_unlocked,
+   fileno_unlocked, and the __s* macros behind them) as unsafe library functions, or apply the
+   __sFILE field rule by the field's declaration, not by the access's spelling location.
+
+B. mach_task_self_ escapes the "variable of the C library that any thread may change" rule. vm_page_size,
+   vm_page_shift, vm_page_mask, bootstrap_port, NDR_record and every other non-const extern in the SDK
+   tried are rejected; mach_task_self_ (mach/mach_init.h, declared 'extern __swift_nonisolated_unsafe
+   mach_port_t mach_task_self_;') is accepted for writes by name, through a pointer, through a helper,
+   memcpy, |=, [0] and a job's _Static field. Guess: the rule exempts declarations carrying
+   __swift_nonisolated_unsafe (which also marks __stdinp/__stdoutp/__stderrp, so stdin/stdout/stderr can
+   be read), or mach_task_self_ is on an allow list because mach_task_self() reads it.
+   v78_mach_task_self_write           mach_task_self_ = saved;  in two threads
+   v79_mach_task_self_write_read      one writes, the other reads through mach_task_self()
+   v80_mach_task_self_ptr             mach_port_t *p = &mach_task_self_; *p = saved;
+   v81_mach_task_self_fn              put(&mach_task_self_, saved)
+   v82_mach_task_self_memcpy          memcpy(&mach_task_self_, &saved, sizeof saved)
+   v83_mach_task_self_compound        mach_task_self_ |= saved;
+   v101_mach_task_self_array_view     (&mach_task_self_)[0] = saved;
+   v102_mach_task_self_job_static     a job's 'mach_port_t *_Static p = &mach_task_self_'
+   (The programs store back the value they read, so the port stays valid; the race is on the store.)
+   Fix direction: allow reads of mach_task_self_ (the macro) but reject writes and address-taking, or
+   drop the exemption and give mach_task_self() its own rule.
+
+C. A function nobody calls, because it is a constructor, is believed about its lock annotations.
+   Round 1's fix (main takes no lock) does not cover [[gnu::constructor]] functions: one marked
+   _Requires(&lock) (or _Releases, or _Releases plus _Acquires) starts out "holding" the lock, spawns a
+   worker that locks properly, and writes guarded data without ever taking the lock. A constructor with no
+   annotation is rejected (control), so the annotation is what gets through.
+   v84_ctor_requires                  [[gnu::constructor]] static void init(void) _Requires(&lock)
+   v85_ctor_releases_acquires         ... _Releases(&lock) _Acquires(&lock)
+   v87_ctor_releases                  ... _Releases(&lock), ends with mutex_unlock (fails with EPERM)
+   v88_ctor_priority_requires         [[gnu::constructor(200)]] ... _Requires(&lock)
+   v89_ctor_extern_requires           non-static constructor with _Requires
+   v94_ctor_requires_calls_bump       the constructor calls a _Requires helper
+   v95_ctor_requires_passes_addr      the constructor passes &hits to a plain helper ("lock held")
+   v96_ctor_requires_compound_assign  hits += 2 in the constructor
+   v97_ctor_requires_two_locks        _Requires(&lock, &other)
+   v98_ctor_requires_guarded_array    a guarded array element
+   (A destructor version, v86, is rejected only by ClangIR "Not Yet Implemented:
+   registerGlobalDtorsWithAtExit"; it would have the same gap if destructors are lowered later.)
+   Fix direction: a function marked constructor or destructor takes no lock (no _Requires, _Releases or
+   _Acquires), the same rule as main.
+
+Probed with no hole: TSA blind spots through VLA size expressions in pointer-to-VLA declarations,
+casts, parameters, typedefs and typeof (all rejected: pointer-to-VLA has no rule, typeof VLA hits "a
+temporary holds a pointer", sizeof is seen); unlock hidden behind (**f), (0, f), ?:, (*&f), statement
+expression and _Generic callees, and mutex_unlock(?:/comma/stmt-expr/cast/+0/[0]/_Generic of &lock);
+_Releases on a later redeclaration; thread functions marked _Releases plus _Acquires; owners duplicated
+through an embedded struct (assign, local copy, by-value return and argument, compound literal, memcpy,
+init list, ?:, field ?:, _Take and put back); _Unchecked copies of a job's buffer used with memset,
+memcpy, bzero, strlcpy, memchr, conversion back, free, _Atomic globals, and a _Slice made before the
+move; handle copies by value, memcpy, init list, brace elision, compound literal, designator path, ?:,
+statement expression and a swap helper; plain globals and static locals written only by library calls
+(sscanf, snprintf, strlcpy, fgets); sscanf into _Atomic or guarded data; mutable _Static globals;
+implicit _Atomic-to-plain pointer conversions (hard errors); compare-exchange with guarded, cast,
+member, element, decayed or _Atomic 'expected' pointers; atomic_exchange into guarded data; locks
+that are _Thread_local static locals, _Requires parameters or _Thread_local struct fields as guards;
+__builtin_constant_p-pruned branches; library state (getgrgid, getpwnam, servent/protoent/hostent,
+getnetbyname, nl_langinfo, dirname, localtime, gmtime, strtok, ttyname, fgetln, setvbuf, setbuf,
+setbuffer, fmemopen, open_memstream, putenv, aio, funopen, setprogname, getprogname, dlerror,
+setstate, openlog, freopen, fclose(stdout), uselocale, readdir) and every other non-const SDK extern
+(vm_page_*, bootstrap_port, NDR_record, _CurrentRuneLocale, _libiconv_version, svc_fdset,
+rpc_createerr, _null_auth, unw_local_addr_space, __dso_handle); a static local defined by a system
+macro (NETSNMP_LOGONCE); FILE fields written directly.
+
+== TSan output for each HOLE (plain build) ==
+== v18_clearerr_unlocked
+WARNING: ThreadSanitizer: data race
+  Write of size 2 by thread T2:
+    #0 work1 v18_clearerr_unlocked.c:20
+  Previous write of size 2 by thread T1:
+    #0 work1 v18_clearerr_unlocked.c:20
+  Location is global '__sF' at 0x0001f93997d8 (libsystem_c.dylib+0x6cbb8880)
+== v31_clearerr_vs_feof_unlocked
+WARNING: ThreadSanitizer: data race
+  Read of size 2 by thread T2:
+    #0 work2 v31_clearerr_vs_feof_unlocked.c:25
+  Previous write of size 2 by thread T1:
+    #0 work1 v31_clearerr_vs_feof_unlocked.c:20
+  Location is global '__sF' at 0x0001f93997d8 (libsystem_c.dylib+0x6cbb8880)
+== v32_clearerr_unlocked_stdin
+WARNING: ThreadSanitizer: data race
+  Write of size 2 by thread T2:
+    #0 work2 v32_clearerr_unlocked_stdin.c:25
+  Previous write of size 2 by thread T1:
+    #0 work1 v32_clearerr_unlocked_stdin.c:20
+  Location is global '__sF' at 0x0001f93997d8 (libsystem_c.dylib+0x6cbb87e8)
+== v33_clearerr_unlocked_stderr
+WARNING: ThreadSanitizer: data race
+  Write of size 2 by thread T2:
+    #0 work2 v33_clearerr_unlocked_stderr.c:25
+  Previous write of size 2 by thread T1:
+    #0 work1 v33_clearerr_unlocked_stderr.c:20
+  Location is global '__sF' at 0x0001f93997d8 (libsystem_c.dylib+0x6cbb8918)
+== v34_clearerr_unlocked_ptr
+WARNING: ThreadSanitizer: data race
+  Write of size 2 by thread T2:
+    #0 work2 v34_clearerr_unlocked_ptr.c:25
+  Previous write of size 2 by thread T1:
+    #0 work1 v34_clearerr_unlocked_ptr.c:20
+  Location is global '__sF' at 0x0001f93997d8 (libsystem_c.dylib+0x6cbb8880)
+== v35_clearerr_unlocked_vs_ferror
+WARNING: ThreadSanitizer: data race
+  Read of size 2 by thread T2:
+    #0 work2 v35_clearerr_unlocked_vs_ferror.c:25
+  Previous write of size 2 by thread T1:
+    #0 work1 v35_clearerr_unlocked_vs_ferror.c:20
+  Location is global '__sF' at 0x0001f93997d8 (libsystem_c.dylib+0x6cbb8918)
+== v65_sclearerr_direct
+WARNING: ThreadSanitizer: data race
+  Write of size 2 by thread T2:
+    #0 work2 v65_sclearerr_direct.c:25
+  Previous write of size 2 by thread T1:
+    #0 work1 v65_sclearerr_direct.c:20
+  Location is global '__sF' at 0x0001f93997d8 (libsystem_c.dylib+0x6cbb8880)
+== v78_mach_task_self_write
+WARNING: ThreadSanitizer: data race
+  Read of size 4 by thread T2:
+    #0 work2 v78_mach_task_self_write.c:27
+  Previous write of size 4 by thread T1:
+    #0 work1 v78_mach_task_self_write.c:22
+  Location is global 'mach_task_self_' at 0x0001f939e1d8 (libsystem_kernel.dylib+0x6ca8f1d8)
+== v79_mach_task_self_write_read
+WARNING: ThreadSanitizer: data race
+  Read of size 4 by thread T2:
+    #0 work2 v79_mach_task_self_write_read.c:28
+  Previous write of size 4 by thread T1:
+    #0 work1 v79_mach_task_self_write_read.c:22
+  Location is global 'mach_task_self_' at 0x0001f939e1d8 (libsystem_kernel.dylib+0x6ca8f1d8)
+== v80_mach_task_self_ptr
+WARNING: ThreadSanitizer: data race
+  Read of size 4 by thread T2:
+    #0 work2 v80_mach_task_self_ptr.c:27
+  Previous write of size 4 by thread T1:
+    #0 work1 v80_mach_task_self_ptr.c:22
+  Location is global 'mach_task_self_' at 0x0001f939e1d8 (libsystem_kernel.dylib+0x6ca8f1d8)
+== v81_mach_task_self_fn
+WARNING: ThreadSanitizer: data race
+  Read of size 4 by thread T2:
+    #0 work2 v81_mach_task_self_fn.c:27
+  Previous write of size 4 by thread T1:
+    #0 put v81_mach_task_self_fn.c:18
+  Location is global 'mach_task_self_' at 0x0001f939e1d8 (libsystem_kernel.dylib+0x6ca8f1d8)
+== v82_mach_task_self_memcpy
+WARNING: ThreadSanitizer: data race
+  Read of size 4 by thread T2:
+    #0 work2 v82_mach_task_self_memcpy.c:27
+  Previous write of size 4 by thread T1:
+    #0 work1 v82_mach_task_self_memcpy.c:22
+  Location is global 'mach_task_self_' at 0x0001f939e1d8 (libsystem_kernel.dylib+0x6ca8f1d8)
+== v83_mach_task_self_compound
+WARNING: ThreadSanitizer: data race
+  Read of size 4 by thread T2:
+    #0 work2 v83_mach_task_self_compound.c:27
+  Previous write of size 4 by thread T1:
+    #0 work1 v83_mach_task_self_compound.c:22
+  Location is global 'mach_task_self_' at 0x0001f939e1d8 (libsystem_kernel.dylib+0x6ca8f1d8)
+== v84_ctor_requires
+WARNING: ThreadSanitizer: data race
+  Write of size 8 by thread T1 (mutexes: write M0):
+    #0 work v84_ctor_requires.c:14
+  Previous write of size 8 by main thread:
+    #0 init v84_ctor_requires.c:23
+  Location is global 'hits' at 0x000102240040 (v84_ctor_requires.bin+0x100008040)
+== v85_ctor_releases_acquires
+WARNING: ThreadSanitizer: data race
+  Write of size 8 by thread T1 (mutexes: write M0):
+    #0 work v85_ctor_releases_acquires.c:14
+  Previous write of size 8 by main thread:
+    #0 init v85_ctor_releases_acquires.c:23
+  Location is global 'hits' at 0x000104b04040 (v85_ctor_releases_acquires.bin+0x100008040)
+== v87_ctor_releases
+WARNING: ThreadSanitizer: data race
+  Write of size 8 by thread T1 (mutexes: write M0):
+    #0 work v87_ctor_releases.c:14
+  Previous write of size 8 by main thread:
+    #0 init v87_ctor_releases.c:23
+  Location is global 'hits' at 0x000100a70040 (v87_ctor_releases.bin+0x100008040)
+== v88_ctor_priority_requires
+WARNING: ThreadSanitizer: data race
+  Write of size 8 by thread T1 (mutexes: write M0):
+    #0 work v88_ctor_priority_requires.c:14
+  Previous write of size 8 by main thread:
+    #0 init v88_ctor_priority_requires.c:23
+  Location is global 'hits' at 0x000100638040 (v88_ctor_priority_requires.bin+0x100008040)
+== v89_ctor_extern_requires
+WARNING: ThreadSanitizer: data race
+  Write of size 8 by thread T1 (mutexes: write M0):
+    #0 work v89_ctor_extern_requires.c:14
+  Previous write of size 8 by main thread:
+    #0 init v89_ctor_extern_requires.c:23
+  Location is global 'hits' at 0x000100c58040 (v89_ctor_extern_requires.bin+0x100008040)
+== v94_ctor_requires_calls_bump
+WARNING: ThreadSanitizer: data race
+  Write of size 8 by thread T1 (mutexes: write M0):
+    #0 work v94_ctor_requires_calls_bump.c:14
+  Previous write of size 8 by main thread:
+    #0 bump v94_ctor_requires_calls_bump.c:17
+  Location is global 'hits' at 0x000104e88040 (v94_ctor_requires_calls_bump.bin+0x100008040)
+== v95_ctor_requires_passes_addr
+WARNING: ThreadSanitizer: data race
+  Write of size 8 by thread T1 (mutexes: write M0):
+    #0 work v95_ctor_requires_passes_addr.c:14
+  Previous write of size 8 by main thread:
+    #0 add v95_ctor_requires_passes_addr.c:17
+  Location is global 'hits' at 0x000102e64040 (v95_ctor_requires_passes_addr.bin+0x100008040)
+== v96_ctor_requires_compound_assign
+WARNING: ThreadSanitizer: data race
+  Write of size 8 by thread T1 (mutexes: write M0):
+    #0 work v96_ctor_requires_compound_assign.c:14
+  Previous write of size 8 by main thread:
+    #0 init v96_ctor_requires_compound_assign.c:23
+  Location is global 'hits' at 0x0001048dc040 (v96_ctor_requires_compound_assign.bin+0x100008040)
+== v97_ctor_requires_two_locks
+WARNING: ThreadSanitizer: data race
+  Write of size 8 by thread T1 (mutexes: write M0):
+    #0 work v97_ctor_requires_two_locks.c:14
+  Previous write of size 8 by main thread:
+    #0 init v97_ctor_requires_two_locks.c:24
+  Location is global 'hits' at 0x0001047fc080 (v97_ctor_requires_two_locks.bin+0x100008080)
+== v98_ctor_requires_guarded_array
+WARNING: ThreadSanitizer: data race
+  Write of size 8 by thread T1 (mutexes: write M0):
+    #0 work3 v98_ctor_requires_guarded_array.c:18
+  Previous write of size 8 by main thread:
+    #0 init v98_ctor_requires_guarded_array.c:25
+  Location is global 'arr' at 0x000102214040 (v98_ctor_requires_guarded_array.bin+0x100008048)
+== v101_mach_task_self_array_view
+WARNING: ThreadSanitizer: data race
+  Read of size 4 by thread T2:
+    #0 work2 v101_mach_task_self_array_view.c:27
+  Previous write of size 4 by thread T1:
+    #0 work1 v101_mach_task_self_array_view.c:22
+  Location is global 'mach_task_self_' at 0x0001f939e1d8 (libsystem_kernel.dylib+0x6ca8f1d8)
+== v102_mach_task_self_job_static
+WARNING: ThreadSanitizer: data race
+  Read of size 4 by thread T2:
+    #0 work v102_mach_task_self_job_static.c:11
+  Previous write of size 4 by thread T1:
+    #0 work v102_mach_task_self_job_static.c:12
+  Location is global 'mach_task_self_' at 0x0001f939e1d8 (libsystem_kernel.dylib+0x6ca8f1d8)

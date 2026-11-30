@@ -12,6 +12,8 @@
 // RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/lockptr.c
 // RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/round3.c
 // RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/round4.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/round5.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/ctor.c
 
 //--- common.h
 #define THREAD_NAME workers
@@ -48,7 +50,7 @@ int peek(struct workers *w) { return w->result; } // expected-error {{'result' i
 struct mutex lock = MUTEX_INIT;
 long hits _Guarded_by(lock);
 // No one calls main, so no one holds the lock for it (g02).
-int main(void) _Requires(&lock) { // expected-error {{'main' is called by no one, so no lock is held when it starts}}
+int main(void) _Requires(&lock) { // expected-error {{'main' is called by no function of the program, so no lock is held when it starts}}
   hits++;
   return 0;
 }
@@ -143,3 +145,23 @@ struct counter g;
 // Brace elision and a designator path (u61, u62).
 long elided(void) { struct pair2 c[1] = { 1, g }; return atomic_load(&c[0].s.a); } // expected-error {{holds an '_Atomic' or a lock}}
 long designated(void) { struct pair2 c = { .s = g }; return atomic_load(&c.s.a); } // expected-error {{holds an '_Atomic' or a lock}}
+
+//--- round5.c
+// Round 5 of the blind attack.
+#include "common.h"
+#include <stdio.h>
+#include <search.h>
+#include <mach/mach.h>
+// A FILE's fields through a system macro, with no lock (v18).
+void clear(void) { clearerr_unlocked(stdout); } // expected-error {{the fields of}}
+// Read only: a C library global that is set once (v78).
+mach_port_t self(void) { return mach_task_self_; }
+void keep(mach_port_t p) { mach_task_self_ = p; } // expected-error {{'mach_task_self_' is a variable of the C library that any thread may change}}
+int table(void) { return hcreate(8); } // expected-error {{'hcreate' makes the one hash table the whole program shares}}
+
+//--- ctor.c
+#include "common.h"
+struct mutex lock = MUTEX_INIT;
+long hits _Guarded_by(lock);
+// No function of the program calls a constructor, as for main (v84).
+[[gnu::constructor]] static void init(void) _Requires(&lock) { hits = 1; } // expected-error {{'init' is called by no function of the program}}

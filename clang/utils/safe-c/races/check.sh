@@ -5,7 +5,7 @@
 # and its plain build must race, which shows the oracle still sees races.
 # blind/p: the blind attack of 2026-11-29; none may be a HOLE (two LEAKs, a
 # thread never joined, are known and documented in thread.h). blind2/p: its
-# second round, blind3/p and blind4/p its third and fourth, the same way. Fails when fewer
+# second round, blind3/p to blind5/p its third to fifth, the same way. Fails when fewer
 # programs are found than exist today.
 H=$(cd "$(dirname "$0")" && pwd); bad=0
 ok=$(bash "$H/judge.sh" "$H"/ok/*.c 2>/dev/null)
@@ -14,10 +14,10 @@ racy=$(bash "$H/judge.sh" "$H"/racy/*.c 2>/dev/null)
 echo "$racy" | grep -v "^REJECT" | sed 's/^/racy: /'
 seen=$(RACES_PLAIN=1 bash "$H/judge.sh" "$H"/racy/*.c 2>/dev/null)
 echo "$seen" | grep -v "^RACE" | sed 's/^/oracle: /'
-blind=$(bash "$H/judge.sh" "$H"/blind/p/*.c "$H"/blind2/p/*.c "$H"/blind3/p/*.c "$H"/blind4/p/*.c 2>/dev/null)
+blind=$(bash "$H/judge.sh" "$H"/blind/p/*.c "$H"/blind2/p/*.c "$H"/blind3/p/*.c "$H"/blind4/p/*.c "$H"/blind5/p/*.c 2>/dev/null)
 echo "$blind" | grep -E "^(HOLE|CRASH|NOTSAN|CHEAT)" | sed 's/^/blind: /'
 nblind=$(echo "$blind" | grep -c .); nbad=$(echo "$blind" | grep -cE "^(HOLE|CRASH|NOTSAN|CHEAT)")
-[ "$nblind" -ge 461 ] && [ "$nbad" -eq 0 ] || bad=1
+[ "$nblind" -ge 563 ] && [ "$nbad" -eq 0 ] || bad=1
 nok=$(echo "$ok" | grep -c "^CLEAN"); nrej=$(echo "$racy" | grep -c "^REJECT"); nseen=$(echo "$seen" | grep -c "^RACE")
 nall=$(ls "$H"/ok/*.c | wc -l | tr -d " "); nracy=$(ls "$H"/racy/*.c | wc -l | tr -d " ")
 [ "$nok" -eq "$nall" ] && [ "$nall" -ge 5 ] || bad=1
