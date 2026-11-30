@@ -265,8 +265,7 @@ _Trusted static char *_Owned __null_terminated end_string(unsigned char *_Owned 
 
 CJSON_PUBLIC(void) cJSON_InitHooks(cJSON_Hooks* hooks)
 {
-    /* Safe C: global_hooks is; this is the only write. */
-    __unsafe
+    /* Safe C: global_hooks is '__unsafe'; this is the only write. */
     {
         global_hooks.allocate = internal_malloc;
         global_hooks.deallocate = internal_free;
@@ -1526,8 +1525,7 @@ CJSON_PUBLIC(char *_Owned _Nullable __null_terminated) cJSON_PrintBuffered(const
 _Trusted static cJSON_bool print_into(const cJSON *_Nullable const item, unsigned char *__counted_by(length) buffer, const size_t length, const cJSON_bool format)
 {
     printbuffer p = { 0, 0, 0, 0, true, 0, { 0, 0, 0 } };
-    /* unsafe: see above */
-    __unsafe { p.buffer = buffer; }
+    p.buffer = buffer;
     p.length = length;
     p.format = format;
     copy_hooks(&p.hooks, &global_hooks);

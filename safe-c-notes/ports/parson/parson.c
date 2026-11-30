@@ -2504,15 +2504,13 @@ int json_boolean(const JSON_Value *_Nullable value) {
 }
 
 void json_set_allocation_functions(JSON_Malloc_Function malloc_fun, JSON_Free_Function free_fun) {
-    /* unsafe: settings, set before other calls (parson.h says so) */
-    __unsafe {
-        settings.malloc_hook = malloc_fun;
-        settings.free_hook = free_fun;
-    }
+    /* settings is '__unsafe': set before other calls (parson.h says so) */
+    settings.malloc_hook = malloc_fun;
+    settings.free_hook = free_fun;
 }
 
 void json_set_escape_slashes(int escape_slashes) {
-    __unsafe { settings.escape_slashes = escape_slashes; } /* unsafe: as above */
+    settings.escape_slashes = escape_slashes; /* as above */
 }
 
 /* _Trusted: frees the '_Unchecked' old format: our copy, and no longer reachable when the hook is called. */
@@ -2531,5 +2529,5 @@ void json_set_float_serialization_format(const char *_Nullable format _Noescape)
 }
 
 void json_set_number_serialization_function(JSON_Number_Serialization_Function _Nullable func) {
-    __unsafe { settings.number_hook = func; } /* unsafe: as above */
+    settings.number_hook = func; /* as above */
 }
