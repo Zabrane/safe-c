@@ -19,3 +19,9 @@ int avcodec_open2(AVCodecContext *avctx, const AVCodec *_Nullable codec,
                   AVDictionary *_Unchecked _Nullable *_Nullable options);
 int avcodec_send_packet(AVCodecContext *avctx, const AVPacket *_Nullable avpkt);
 int avcodec_receive_frame(AVCodecContext *avctx, AVFrame *frame);
+
+/* avcodec.h:2161 "Fill the codec context based on the values from the
+   supplied codec parameters. Any allocated fields in codec ... are freed and
+   replaced with duplicates" of par's: it copies par, keeps no pointer to it. */
+int avcodec_parameters_to_context(AVCodecContext *codec,
+                                  const struct AVCodecParameters *par);

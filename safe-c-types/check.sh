@@ -16,6 +16,7 @@ for f in "$H"/tests/*.c; do
   F=; case $lib in
     zlib) L=-lz ;;
     avcodec) P="libavcodec libavutil" ;;
+    avformat) P="libavformat libavcodec libavutil" ;;
     *) P=lib$lib ;;
   esac
   if [ "$lib" != zlib ]; then
