@@ -414,6 +414,12 @@ public:
   }
   void field(const FieldDecl *F) {
     QualType T = F->getType(), E = Ctx.getBaseElementType(T);
+    // The lock checker finds a field's declaration through its struct's name;
+    // a struct with none would let guarded fields go unchecked.
+    if ((F->hasAttr<GuardedByAttr>() || F->hasAttr<PtGuardedByAttr>()) &&
+        F->getParent()->getDeclName().isEmpty())
+      error(F->getLocation(), "a guarded field in a struct with no name has no rule "
+                              "yet; name the struct");
     if (view(E) || indirectView(T))
       return error(F->getLocation(),
                    "a '_View' lives only in locals and parameters; "

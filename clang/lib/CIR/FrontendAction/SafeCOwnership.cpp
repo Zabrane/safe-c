@@ -210,6 +210,10 @@ struct State {
   // Absent: the variable is not declared on this path. Fields() with nothing
   // empty: nothing known.
   llvm::DenseMap<Value, Fields> F;
+  // The global locks held on this path (canonical declarations, in source
+  // order so that equal sets compare equal). Every path into a block must
+  // hold the same ones: the lock set is not joined, a difference is an error.
+  SmallVector<const VarDecl *, 2> Held;
 };
 
 /// What an SSA value is, the same on every path.
@@ -269,6 +273,12 @@ class FunctionCheck {
   int FirstBorrow = -1;
   // The variable each pointer of a view is, named by the first access to it.
   std::map<std::pair<void *, const FieldDecl *>, Value> ViewFields;
+
+  // Locks. Off in a function marked 'no_thread_safety_analysis' (only the
+  // '__unsafe' lock and unlock of thread.h may be): its body is what
+  // acquiring and releasing mean. ExitHeld: the locks held at every return.
+  bool LocksOff = false;
+  SmallVector<const VarDecl *, 2> ExitHeld;
 
   // The block being run.
   State *S = nullptr;
@@ -1322,6 +1332,205 @@ private:
     }
   }
 
+  //===--------------------------------------------------------------------===//
+  // Locks (rules.md section 7; safe-c-lean/SafeC/Thread.lean, 'held' and
+  // 'globOk'): guarded data is touched only with its lock held. This does not
+  // rely on Clang's thread-safety analysis, which is not designed to be sound.
+  //===--------------------------------------------------------------------===//
+
+  /// The variable a 'cir.get_global' names: a file-scope one, or a static
+  /// local ('function.variable').
+  const VarDecl *globalDecl(cir::GetGlobalOp G) const {
+    const auto *D = dyn_cast_or_null<VarDecl>(Gen.getDeclForMangledName(G.getName()));
+    if (!D)
+      for (auto &KV : Locals)
+        if (KV.second.size() == 1 && KV.second.front().VD->isStaticLocal() &&
+            G.getName() == (cir::FuncOp(Fn).getSymName() + "." + KV.first()).str())
+          D = KV.second.front().VD;
+    return D;
+  }
+  static bool isLockVar(const VarDecl *V) {
+    return V && V->hasGlobalStorage() && !V->getTLSKind();
+  }
+  /// The global lock an attribute's argument names ('lock' or '&lock').
+  static const VarDecl *namedLock(const Expr *E) {
+    E = E->IgnoreParenImpCasts();
+    if (const auto *U = dyn_cast<UnaryOperator>(E); U && U->getOpcode() == UO_AddrOf)
+      E = U->getSubExpr()->IgnoreParenImpCasts();
+    const auto *DRE = dyn_cast<DeclRefExpr>(E);
+    const auto *V = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+    return isLockVar(V) && !isa<ParmVarDecl>(V) ? V->getCanonicalDecl() : nullptr;
+  }
+  static const ParmVarDecl *namedParam(const Expr *E) {
+    const auto *DRE = dyn_cast<DeclRefExpr>(E->IgnoreParenImpCasts());
+    return DRE ? dyn_cast<ParmVarDecl>(DRE->getDecl()) : nullptr;
+  }
+  /// The global lock a call is passed: '&lock' and nothing else, so that the
+  /// lock a call takes is known here.
+  const VarDecl *lockArg(Value A) const {
+    auto G = A.getDefiningOp<cir::GetGlobalOp>();
+    const VarDecl *V = G ? globalDecl(G) : nullptr;
+    return isLockVar(V) ? V->getCanonicalDecl() : nullptr;
+  }
+  static bool before(const VarDecl *A, const VarDecl *B) {
+    return A->getLocation().getRawEncoding() < B->getLocation().getRawEncoding() ||
+           (A->getLocation() == B->getLocation() && A < B);
+  }
+  static bool isHeld(ArrayRef<const VarDecl *> H, const VarDecl *L) {
+    return llvm::is_contained(H, L);
+  }
+  static void addLock(SmallVectorImpl<const VarDecl *> &H, const VarDecl *L) {
+    if (!isHeld(H, L))
+      H.insert(llvm::lower_bound(H, L, before), L);
+  }
+  static std::string lockName(const VarDecl *L) {
+    return "'" + L->getNameAsString() + "'";
+  }
+  /// A lock one set holds and the other does not.
+  static const VarDecl *differ(ArrayRef<const VarDecl *> A, ArrayRef<const VarDecl *> B) {
+    for (const VarDecl *L : A)
+      if (!isHeld(B, L))
+        return L;
+    for (const VarDecl *L : B)
+      if (!isHeld(A, L))
+        return L;
+    return nullptr;
+  }
+  static constexpr const char *LockOnlyGlobal =
+      "a lock is taken or given back only as '&lock' of a global lock";
+
+  /// D is read, written or has its address taken here.
+  void guardedUse(const NamedDecl *D) {
+    if (LocksOff)
+      return;
+    for (const Decl *R : D->redecls()) {
+      if (R->hasAttr<PtGuardedByAttr>())
+        return fail("'" + D->getNameAsString() + "' is '_Pt_guarded_by', which has no "
+                    "rule yet; keep the data in a global marked '_Guarded_by'");
+      for (const auto *G : R->specific_attrs<GuardedByAttr>())
+      for (const Expr *GA : G->args()) {
+        const VarDecl *L = namedLock(GA);
+        if (!L)
+          return fail("'" + D->getNameAsString() + "' is guarded by something that is "
+                      "not a global lock, which has no rule yet; guard it with a "
+                      "global lock");
+        if (!isHeld(S->Held, L))
+          return fail("'" + D->getNameAsString() + "' is guarded by " + lockName(L) +
+                      ", which is not held here; call 'mutex_lock(&" +
+                      L->getNameAsString() + ")' first");
+      }
+    }
+  }
+  /// A member access of a field that may be guarded. By name: CIR's member
+  /// index is not the field's when bit-fields share storage, and then the
+  /// storage's name is no field's, so such a struct with a guarded field fails.
+  void guardedMember(cir::GetMemberOp M) {
+    const RecordDecl *RD = recordOf(pointee(M.getAddr().getType()));
+    if (!RD || LocksOff)
+      return;
+    for (const FieldDecl *F : RD->fields())
+      if (!M.getName().empty() && F->getName() == M.getName())
+        return guardedUse(F);
+    for (const FieldDecl *F : RD->fields())
+      if (F->hasAttr<GuardedByAttr>() || F->hasAttr<PtGuardedByAttr>())
+        return fail("'" + F->getNameAsString() + "' is guarded by a lock, and this "
+                    "part of its struct has no rule yet; make it a field of its own "
+                    "that is not a bit-field");
+  }
+
+  /// The lock attributes of a function, as the global locks a call to it (or
+  /// its own body, with Args empty) names. Fails if one cannot be known.
+  struct LockAttrs {
+    SmallVector<const VarDecl *, 2> Requires, Acquires, Releases;
+  };
+  std::optional<LockAttrs> lockAttrs(const FunctionDecl *F, const Twine &Name,
+                                     std::optional<mlir::OperandRange> Args) {
+    LockAttrs Out;
+    auto Fail = [&](const Twine &M) {
+      fail(M);
+      return std::nullopt;
+    };
+    // A parameter is the lock its call passes; in the function's own body it
+    // is unknown, so nothing it guards can be reached (guards are globals).
+    auto Resolve = [&](const Expr *E, SmallVectorImpl<const VarDecl *> &To,
+                       bool OwnRequires) -> bool {
+      if (const VarDecl *G = namedLock(E)) {
+        addLock(To, G);
+        return true;
+      }
+      if (const ParmVarDecl *P = namedParam(E)) {
+        if (!Args) {
+          if (OwnRequires)
+            return true;
+          fail(LockOnlyGlobal);
+          return false;
+        }
+        unsigned I = P->getFunctionScopeIndex();
+        if (const VarDecl *G = I < Args->size() ? lockArg((*Args)[I]) : nullptr) {
+          addLock(To, G);
+          return true;
+        }
+      }
+      fail(LockOnlyGlobal);
+      return false;
+    };
+    for (const FunctionDecl *D : F->redecls()) {
+      if (D->hasAttr<TryAcquireCapabilityAttr>())
+        return Fail("'" + Name + "' may or may not take a lock, which has no rule yet; "
+                    "take it with a function that always does");
+      for (const auto *A : D->specific_attrs<RequiresCapabilityAttr>()) {
+        if (A->isShared())
+          return Fail("'" + Name + "' needs a lock held shared, which has no rule yet");
+        for (const Expr *E : A->args())
+          if (!Resolve(E, Out.Requires, true))
+            return std::nullopt;
+      }
+      for (const auto *A : D->specific_attrs<AcquireCapabilityAttr>()) {
+        if (A->isShared() || !A->args_size())
+          return Fail("'" + Name + "' takes a lock in a way that has no rule yet; "
+                      "say which global lock it takes, as in '_Acquires(&lock)'");
+        for (const Expr *E : A->args())
+          if (!Resolve(E, Out.Acquires, false))
+            return std::nullopt;
+      }
+      for (const auto *A : D->specific_attrs<ReleaseCapabilityAttr>()) {
+        if (A->isShared() || !A->args_size())
+          return Fail("'" + Name + "' gives back a lock in a way that has no rule yet; "
+                      "say which global lock it gives back, as in '_Releases(&lock)'");
+        for (const Expr *E : A->args())
+          if (!Resolve(E, Out.Releases, false))
+            return std::nullopt;
+      }
+    }
+    return Out;
+  }
+  /// A call: the locks it needs are held, and it takes and gives back the
+  /// ones it says.
+  void lockCall(const FunctionDecl *Callee, StringRef Name, mlir::OperandRange Args) {
+    if (LocksOff)
+      return;
+    std::optional<LockAttrs> A = lockAttrs(Callee, Name, Args);
+    if (!A)
+      return;
+    for (const VarDecl *L : A->Requires)
+      if (!isHeld(S->Held, L))
+        return fail("'" + Name + "' is called only with " + lockName(L) +
+                    " held, and it is not held here; call 'mutex_lock(&" +
+                    L->getNameAsString() + ")' first");
+    for (const VarDecl *L : A->Releases) {
+      if (!isHeld(S->Held, L))
+        return fail("'" + Name + "' gives back " + lockName(L) +
+                    ", which is not held here");
+      llvm::erase(S->Held, L);
+    }
+    for (const VarDecl *L : A->Acquires) {
+      if (isHeld(S->Held, L))
+        return fail(lockName(L) + " is already held here, so taking it again would "
+                    "wait forever; give it back first");
+      addLock(S->Held, L);
+    }
+  }
+
   void operation(mlir::Operation *Op);
   void call(cir::CallOp Op);
   void ret(cir::ReturnOp Op);
@@ -1410,6 +1619,12 @@ void FunctionCheck::flow(mlir::Block *To, mlir::ValueRange Args, State O) {
     return;
   }
   State &Old = It->second;
+  // Not joined: after the join a lock would be both held and not. (The block
+  // keeps the first path's locks, and the last pass over the blocks meets this
+  // path again and reports it.)
+  if (const VarDecl *L = differ(Old.Held, O.Held))
+    return fail(lockName(L) + " is held on some paths into here and not on others; "
+                "lock and unlock it on every path");
   const State Was = Old;
   bool Changed = false;
   for (auto &KV : Was.N) {
@@ -2262,6 +2477,11 @@ void FunctionCheck::call(cir::CallOp Op) {
         Callee = D;
         break;
       }
+  if (Callee) {
+    lockCall(Callee, Name, Op.getArgOperands());
+    if (Failed())
+      return;
+  }
   const bool Ours = Through || ours(Callee);
   Lib K0 = Ours ? Lib::None : libraryContract(Name);
   unsigned FreeArg = 0;
@@ -2766,6 +2986,16 @@ void FunctionCheck::call(cir::CallOp Op) {
 }
 
 void FunctionCheck::ret(cir::ReturnOp Op) {
+  if (!LocksOff)
+    if (const VarDecl *L = differ(S->Held, ExitHeld)) {
+      std::string F = "'" + FD->getNameAsString() + "'";
+      if (isHeld(S->Held, L))
+        return fail(lockName(L) + " is still held when " + F + " returns; call "
+                    "'mutex_unlock(&" + L->getNameAsString() + ")' first on every "
+                    "path, or mark " + F + " '_Acquires(&" + L->getNameAsString() + ")'");
+      return fail(lockName(L) + " is not held when " + F + " returns, and " + F +
+                  " says it is ('_Acquires' or '_Requires' without '_Releases')");
+    }
   Value V = Op->getNumOperands() ? Op->getOperand(0) : Value();
   for (const ParmVarDecl *P : FD->parameters()) {
     if (!R.changesView(P->getType()))
@@ -2849,6 +3079,14 @@ void FunctionCheck::ret(cir::ReturnOp Op) {
 }
 
 void FunctionCheck::operation(mlir::Operation *Op) {
+  // A guarded static local is used where its address is used.
+  for (mlir::Value O : Op->getOperands())
+    if (auto G = O.getDefiningOp<cir::GetGlobalOp>())
+      if (const VarDecl *D = globalDecl(G); D && D->isStaticLocal()) {
+        guardedUse(D);
+        if (Failed())
+          return;
+      }
   if (auto A = mlir::dyn_cast<cir::AllocaOp>(Op))
     return alloca_(A);
   if (auto C = mlir::dyn_cast<cir::CastOp>(Op))
@@ -2885,12 +3123,14 @@ void FunctionCheck::operation(mlir::Operation *Op) {
       return;
     }
     Vals[Res] = mk(Val::Static);
-    const auto *D = dyn_cast_or_null<VarDecl>(Gen.getDeclForMangledName(G.getName()));
-    if (!D)
-      for (auto &KV : Locals) // a static local is 'function.variable'
-        if (KV.second.size() == 1 && KV.second.front().VD->isStaticLocal() &&
-            G.getName() == (Fn.getSymName() + "." + KV.first()).str())
-          D = KV.second.front().VD;
+    const VarDecl *D = globalDecl(G);
+    // Every use of a guarded global starts here, whatever then loads, stores
+    // or passes its address. (A static local's address is taken once where it
+    // is declared, before any lock: its uses are checked in operation().)
+    if (D && !D->isStaticLocal())
+      guardedUse(D);
+    if (Failed())
+      return;
     Vals[Res].Table = D && R.mine(D) && R.isTable(D->getType());
     Vals[Res].ThreadLocal = D && D->getTLSKind();
     if (D && !Vals[Res].Table && !R.isShareable(D->getType()) && R.mine(D) && ownersIn(pointee(Res.getType())))
@@ -2898,6 +3138,11 @@ void FunctionCheck::operation(mlir::Operation *Op) {
     return;
   }
   if (mlir::isa<cir::GetMemberOp, cir::PtrStrideOp, cir::GetElementOp>(Op)) {
+    if (auto M = mlir::dyn_cast<cir::GetMemberOp>(Op)) {
+      guardedMember(M);
+      if (Failed())
+        return;
+    }
     Value Src = Op->getOperand(0), Res = Op->getResult(0);
     Val *V = val(Src);
     if (!V)
@@ -3240,6 +3485,23 @@ std::optional<Rejected> FunctionCheck::run() {
   }
   mlir::Block &Entry = Fn.getBody().front();
   State St;
+  LocksOff = llvm::any_of(FD->redecls(), [](const FunctionDecl *D) {
+    return D->hasAttr<NoThreadSafetyAnalysisAttr>();
+  });
+  if (!LocksOff) {
+    // Held on entry: what it requires, and what it gives back. Held at every
+    // return: those, less what it gives back, plus what it takes.
+    std::optional<LockAttrs> A = lockAttrs(FD, FD->getNameAsString(), std::nullopt);
+    if (!A)
+      return Failure;
+    for (const VarDecl *L : llvm::concat<const VarDecl *const>(A->Requires, A->Releases))
+      addLock(St.Held, L);
+    for (const VarDecl *L : A->Requires)
+      if (!isHeld(A->Releases, L))
+        addLock(ExitHeld, L);
+    for (const VarDecl *L : A->Acquires)
+      addLock(ExitHeld, L);
+  }
   for (unsigned I = 0; I < FD->getNumParams(); ++I) {
     QualType T = FD->getParamDecl(I)->getType();
     const RecordDecl *View = R.view(T);

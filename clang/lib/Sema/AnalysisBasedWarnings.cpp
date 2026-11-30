@@ -62,6 +62,7 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/Support/CommandLine.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/TimeProfiler.h"
 #include <algorithm>
@@ -70,6 +71,14 @@
 #include <optional>
 
 using namespace clang;
+
+// Tests only: Safe C turns Clang's thread-safety analysis on and its errors
+// cannot be silenced, which would hide whether the ownership checker's own lock
+// rules (SafeCOwnership.cpp) reject a program by themselves.
+static llvm::cl::opt<bool> SafeCNoThreadSafety(
+    "safe-c-no-thread-safety-analysis", llvm::cl::Hidden,
+    llvm::cl::desc("Do not force Clang's thread-safety analysis on under "
+                   "-fsafe-c (tests of Safe C's own lock checker)"));
 
 //===----------------------------------------------------------------------===//
 // Unreachable code analysis.
@@ -3619,8 +3628,11 @@ sema::AnalysisBasedWarnings::getPolicyInEffectAt(SourceLocation Loc) {
       P.enableCheckUnreachable |= PolicyOverrides.enableCheckUnreachable;
       P.enableThreadSafetyAnalysis |=
           PolicyOverrides.enableThreadSafetyAnalysis;
-      P.enableThreadSafetyAnalysis |= S.getLangOpts().SafeC;
+      P.enableThreadSafetyAnalysis |=
+          S.getLangOpts().SafeC && !SafeCNoThreadSafety;
       P.enableConsumedAnalysis |= PolicyOverrides.enableConsumedAnalysis;
+      if (SafeCNoThreadSafety)
+        P.enableThreadSafetyAnalysis = false;
       return P;
     }
   }
@@ -3643,8 +3655,10 @@ sema::AnalysisBasedWarnings::getPolicyInEffectAt(SourceLocation Loc) {
   P.enableCheckUnreachable |= PolicyOverrides.enableCheckUnreachable;
   P.enableThreadSafetyAnalysis |= PolicyOverrides.enableThreadSafetyAnalysis;
   // Safe C (M5): locked data is checked always, like lifetimes.
-  P.enableThreadSafetyAnalysis |= S.getLangOpts().SafeC;
+  P.enableThreadSafetyAnalysis |= S.getLangOpts().SafeC && !SafeCNoThreadSafety;
   P.enableConsumedAnalysis |= PolicyOverrides.enableConsumedAnalysis;
+  if (SafeCNoThreadSafety)
+    P.enableThreadSafetyAnalysis = false;
   return P;
 }
 

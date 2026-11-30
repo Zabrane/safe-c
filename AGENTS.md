@@ -53,7 +53,7 @@ New errors go in the table in `SemaSafeC.cpp` and are issued with `S.SafeCDiag(L
 ```sh
 cmake -G Ninja -S llvm -B build.noindex -DCMAKE_BUILD_TYPE=Release -DLLVM_ENABLE_ASSERTIONS=ON \
   -DLLVM_ENABLE_PROJECTS=clang -DCLANG_ENABLE_CIR=ON -DLLVM_TARGETS_TO_BUILD="AArch64;X86"
-ninja -C build.noindex clang FileCheck count not split-file llvm-lit
+ninja -C build.noindex clang FileCheck count not split-file   # llvm-lit is in build.noindex/bin already
 ```
 
 `-DCLANG_ENABLE_CIR=ON` is required: without it there is no ownership checker. The first build takes an hour or more; after that,
