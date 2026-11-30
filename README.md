@@ -44,8 +44,8 @@ the ownership and borrow errors; the run-time bounds checks need a `safecc` buil
 - **No generics, traits or shared ownership** (`Rc`). A graph uses handles ([pool.h](safe-c-std/pool.h)), which
   know when they are stale, or `_Unchecked` pointers and `_Trusted` functions.
 - **Proved in Lean.** 25 of the 46 rules in [rules.md](safe-c-docs/rules.md) are proved sound in Lean 4 models
-  ([safe-c-lean](safe-c-lean), no `sorry`; the Lean column says which): a program that follows them has no use after free, double free, dangling stack access or out-of-bounds access; it runs or it
-  traps. That clang enforces exactly those rules is tested (lit tests, four blind attacks, 10,394 corpus programs), not
+  ([safe-c-lean](safe-c-lean), no `sorry`; the Lean column says which): a program that follows them has no use after free, double free, dangling stack access, out-of-bounds access or data
+  race; it runs or it traps. That clang enforces exactly those rules is tested (lit tests, four blind attacks on memory and two on threads, 10,394 corpus programs), not
   proved. Rust is in the same place: RustBelt proves a model of Rust, not rustc.
 
 ## More
