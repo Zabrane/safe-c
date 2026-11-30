@@ -2108,8 +2108,13 @@ void FunctionCheck::cast(cir::CastOp Op) {
     if (N && N->K == Node::Own && N->Made)
       return fail("this was made by '" + N->Made->Name + "', so '" +
                   N->Made->Closers[0] + "' must free it, not 'free'");
-    return fail("the library made this and only its own function closes it, as "
-                "'fclose' does");
+    // Read as an instruction to call fclose until 2026-11-30 (FFmpeg demo).
+    std::string What = "this";
+    if (auto RT = mlir::dyn_cast<cir::RecordType>(F); RT && RT.getName())
+      What = "this '" + RT.getName().getValue().str() + "'";
+    return fail("the library made " + What + ", so only the library's own "
+                "function frees it, not 'free' (as a FILE is closed by "
+                "'fclose')");
   }
   if (ToVoid && OnlyFreed()) {
     if (V.K == Val::Owner)

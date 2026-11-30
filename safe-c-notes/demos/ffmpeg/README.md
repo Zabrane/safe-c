@@ -96,9 +96,8 @@ So 9 more functions cost 22 lines of declarations. Contracts kept conservative:
 
 - After `int r = avformat_open_input(&ic, ...)`, writing `if (r < 0 || !ic) { ...; return 1; }` is not enough: the
   checker still says `ic` "may be null after the call" at the next use. Two separate `if`s work. The same `||` test on
-  a `malloc` result works. Repro: `../compiler-issues/or_null_test.c`.
+  a `malloc` result works. Repro: `../../usability-2026-11-30/probe/or_null_test.c`.
 - The checker cannot tie "returns < 0" to "`*ps` was set to null", so the failure path calls `avformat_close_input(&ic)`
   on a pointer FFmpeg has already nulled (a no-op).
-- `free(ic)` on a context from `avformat_open_input` is rejected, but the message names `fclose`:
-  `the library made this and only its own function closes it, as 'fclose' does`. Repro:
-  `../compiler-issues/free_demuxer_message.c`.
+- `free(ic)` on a context from `avformat_open_input` is rejected; the message named `fclose` until 2026-11-30 and now
+  says `the library made this 'AVFormatContext', so only the library's own function frees it, not 'free'`.
