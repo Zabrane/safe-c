@@ -19,26 +19,26 @@ count as caught: only a compiler error or a compiler-inserted trap does. Harness
 <!-- generated:juliet -->
 | CWE | Rust catches it at | Cases | Safe C at compile time | Safe C at run time (trap) | Missed, fixed input | Missed, needs other input |
 |---|---|---|---|---|---|---|
-| 476 NULL dereference | compile time | 170 | 170 (100.0%) | 0 (0.0%) | 0 | 0 |
-| 690 unchecked return value | compile time | 270 | 270 (100.0%) | 0 (0.0%) | 0 | 0 |
-| 415 double free | compile time | 65 | 65 (100.0%) | 0 (0.0%) | 0 | 0 |
+| 476 NULL dereference | compile time | 180 | 180 (100.0%) | 0 (0.0%) | 0 | 0 |
+| 690 unchecked return value | compile time | 285 | 285 (100.0%) | 0 (0.0%) | 0 | 0 |
+| 415 double free | compile time | 70 | 70 (100.0%) | 0 (0.0%) | 0 | 0 |
 | 416 use after free | compile time | 65 | 65 (100.0%) | 0 (0.0%) | 0 | 0 |
-| 121 stack buffer overflow | run time | 817 | 0 (0.0%) | 817 (100.0%) | 0 | 0 |
-| 122 heap buffer overflow | run time | 990 | 0 (0.0%) | 950 (95.9%) | 40* | 0 |
-| 124 buffer underwrite | run time | 300 | 0 (0.0%) | 300 (100.0%) | 0 | 0 |
-| 126 buffer over-read | run time | 368 | 0 (0.0%) | 272 (73.9%) | 96* | 0 |
-| 127 buffer under-read | run time | 356 | 0 (0.0%) | 356 (100.0%) | 0 | 0 |
-| 369 divide by zero | run time | 420 | 0 (0.0%) | 280 (66.6%) | 35* | 105 |
+| 121 stack buffer overflow | run time | 1840 | 52 (2.8%) | 1788 (97.1%) | 0 | 0 |
+| 122 heap buffer overflow | run time | 1285 | 0 (0.0%) | 1241 (96.5%) | 42* | 2 |
+| 124 buffer underwrite | run time | 508 | 0 (0.0%) | 508 (100.0%) | 0 | 0 |
+| 126 buffer over-read | run time | 700 | 12 (1.7%) | 580 (82.8%) | 102* | 6 |
+| 127 buffer under-read | run time | 668 | 0 (0.0%) | 668 (100.0%) | 0 | 0 |
+| 369 divide by zero | run time | 444 | 0 (0.0%) | 296 (66.6%) | 36* | 112 |
 
-\* CWE 122: the 40 fixed-input misses are overflow only on 32-bit targets.
-\* CWE 126: the 96 fixed-input misses are missing-terminator cases (CWE 170) that cannot over-read under Safe C: local arrays are zero-filled, so the copy stays terminated inside the buffer (Rust requires the same initialization).
-\* CWE 369: the 35 fixed-input misses are floating-point division, which is defined (infinity) in C and Rust.
+\* CWE 122: the 42 fixed-input misses are overflow only on 32-bit targets.
+\* CWE 126: the 102 fixed-input misses are missing-terminator cases (CWE 170) that cannot over-read under Safe C: local arrays are zero-filled, so the copy stays terminated inside the buffer (Rust requires the same initialization).
+\* CWE 369: the 36 fixed-input misses are floating-point division, which is defined (infinity) in C and Rust.
 
-**Bugs Rust rejects at compile time** (null, unchecked returns, double free, use after free): Safe C rejects 100.0% of them at compile time (570 of 570).
+**Bugs Rust rejects at compile time** (null, unchecked returns, double free, use after free): Safe C rejects 100.0% of them at compile time (600 of 600).
 
-**Bugs Rust catches at run time** (bounds, division by zero, where Rust panics): of the 2975 whose bug happens with the harness's input, Safe C traps on 2975 (100.0%); the other 0 get past it. 105 more need an input the harness does not give (a random value, a socket, a file), so a Rust program would not panic on them in this run either, and 171 are not bugs on this target (marked *).
+**Bugs Rust catches at run time** (bounds, division by zero, where Rust panics): of the 5145 whose bug happens with the harness's input, Safe C traps on 5145 (100.0%); the other 0 get past it. 120 more need an input the harness does not give (a random value, a socket, a file), so a Rust program would not panic on them in this run either, and 180 are not bugs on this target (marked *).
 
-Cases are `strict`: only those whose fixed `good()` version compiles and runs under Safe C after porting (below), 3821 of 11522. Of the rest, 49 use a variable that is set only under a condition known at run time (on the other path it is uninitialized or still null), which Rust rejects too; the others still need porting work. Generated from `safe-c-notes/juliet-port7-2026-11-30.json` by `clang/utils/safe-c/gen-readme.ts`.
+Cases are `strict`: only those whose fixed `good()` version compiles and runs under Safe C after porting (below), 6045 of 11522. Of the rest, 49 use a variable that is set only under a condition known at run time (on the other path it is uninitialized or still null), which Rust rejects too; the others still need porting work. Generated from `safe-c-notes/juliet-port8-2026-11-30.json` by `clang/utils/safe-c/gen-readme.ts`.
 <!-- end generated:juliet -->
 
 **How the suite was ported.** Juliet is written for plain C, so its fixed `good()`
@@ -59,6 +59,8 @@ the fixed version must run clean and the buggy one must still be caught:
   `void *`.
 - A local pointer that is given what `malloc`, `calloc` or `realloc` returns is `_Owned
   _Nullable` (11,904 of them).
+- A buffer from `ALLOCA(N*sizeof(T))` at a function's top is a local array of `N` (8,098):
+  the same stack memory for the same lifetime, with a block Safe C knows.
 - `atoi` becomes `strtol` (1,932 calls): `atoi` is undefined for a number out of range, so
   Safe C rejects it.
 - In the fixed versions of 415 and 416, the data Juliet leaves allocated ("Possible memory
