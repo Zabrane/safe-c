@@ -10,6 +10,7 @@
 // RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/lockstore.c
 // RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/round2.c
 // RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/lockptr.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/round3.c
 
 //--- common.h
 #define THREAD_NAME workers
@@ -105,4 +106,22 @@ static void bump(long *p) _Releases(&lock) { mutex_unlock(&lock); (*p)++; }
 void caller(void) {
   mutex_lock(&lock);
   bump(&hits); // expected-error {{hits is guarded by a lock that 'bump' gives back}}
+}
+
+//--- round3.c
+// Round 3 of the blind attack.
+#include "common.h"
+#include <stdatomic.h>
+struct mutex lock = MUTEX_INIT;
+long hits _Guarded_by(lock);
+struct counter { _Atomic long a; };
+struct pair { long k; struct counter s; };
+struct counter g;
+// A whole struct of atomics copied as one element of a braced list (t25).
+long listed(void) { struct pair c = { 1, g }; return atomic_load(&c.s.a); } // expected-error {{holds an '_Atomic' or a lock, and copying, assigning or clearing it whole}}
+static void bump(long *p) _Releases(&lock) { mutex_unlock(&lock); (*p)++; }
+// A cast to the same type does not hide guarded data (t53).
+void cast(void) {
+  mutex_lock(&lock);
+  bump((long *)&hits); // expected-error {{hits is guarded by a lock that 'bump' gives back}}
 }

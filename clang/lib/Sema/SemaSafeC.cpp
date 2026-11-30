@@ -1153,6 +1153,23 @@ public:
       return FT->isAtomicType() || syncRecord(Ctx, FT, Depth + 1);
     });
   }
+  /// '{ 1, g }': an element of a braced list is copied with no read of it
+  /// as a whole in the tree (round 3: t25, t61, t63, t66, t67, t70, t127).
+  /// (The tree walk sees the list as written; the copies, as reads of whole
+  /// values, are in its semantic form.)
+  llvm::SmallPtrSet<const InitListExpr *, 8> SeenLists;
+  bool VisitInitListExpr(InitListExpr *ILE) {
+    const InitListExpr *Sem =
+        ILE->isSyntacticForm() && ILE->getSemanticForm() ? ILE->getSemanticForm() : ILE;
+    if (!SeenLists.insert(Sem).second)
+      return true;
+    for (const Expr *I : Sem->inits()) {
+      const auto *C = I ? dyn_cast<ImplicitCastExpr>(I->IgnoreParens()) : nullptr;
+      if (C && C->getCastKind() == CK_LValueToRValue && syncRecord(S.Context, C->getType()))
+        S.SafeCDiag(I->getExprLoc(), "sync-copy") << C->getType();
+    }
+    return true;
+  }
   bool VisitBinaryOperator(BinaryOperator *BO) {
     if (BO->getOpcode() == BO_Assign && syncRecord(S.Context, BO->getLHS()->getType()))
       S.SafeCDiag(BO->getExprLoc(), "sync-copy") << BO->getLHS()->getType();
@@ -2230,9 +2247,9 @@ public:
           safeCPointerKind(PT) == "static")
         continue;
       // The first borrowed argument: what a returned borrow comes from.
-      const Expr *A = Call->getArg(I)->IgnoreParenImpCasts();
+      const Expr *A = Call->getArg(I)->IgnoreParenCasts();
       if (const auto *UO = dyn_cast<UnaryOperator>(A); UO && UO->getOpcode() == UO_AddrOf)
-        A = UO->getSubExpr();
+        A = UO->getSubExpr()->IgnoreParenCasts();
       if (const ValueDecl *D = guardedRoot(A))
         S.SafeCDiag(Call->getArg(I)->getExprLoc(), "guarded-result") << D->getName();
       return;
@@ -2264,9 +2281,9 @@ public:
     if (Released.empty())
       return;
     for (const Expr *Arg : Call->arguments()) {
-      const Expr *A = Arg->IgnoreParenImpCasts();
+      const Expr *A = Arg->IgnoreParenCasts();
       if (const auto *UO = dyn_cast<UnaryOperator>(A); UO && UO->getOpcode() == UO_AddrOf)
-        A = UO->getSubExpr();
+        A = UO->getSubExpr()->IgnoreParenCasts();
       const ValueDecl *G = guardedRoot(A);
       if (!G)
         continue;
