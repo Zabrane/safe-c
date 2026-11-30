@@ -2480,7 +2480,7 @@ void FunctionCheck::store(cir::StoreOp Op) {
     // global is written by its name, where its own rules apply.
     if (isStaticBase(B) && !namedGlobal(D))
       return fail("this writes static data through a pointer, which any thread "
-                  "may hold; copy it first (main's arguments are read only)");
+                  "may hold; write the global by its name, or copy it first");
     if (ownersIn(T))
       return fail("this copies a struct that owns memory; move its fields one by "
                   "one");

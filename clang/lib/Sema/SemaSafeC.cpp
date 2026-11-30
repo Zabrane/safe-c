@@ -1116,14 +1116,6 @@ public:
         ME->getMemberDecl()->hasAttr<DependerDeclsAttr>())
       S.SafeCDiag(E->getExprLoc(), "nested-count") << ME->getMemberDecl();
   }
-  /// A struct or union holding an '_Atomic' or a lock: copying, assigning or
-  /// clearing it whole reads and writes those bytes without the atomics or
-  /// the lock (blind attack round 2, 2026-11-29: r29-r34, r89, r93, r94 copied
-  /// an all-atomic global; r62, r96 wrote over a held lock through a
-  /// '_Requires' parameter).
-  static bool syncRecord(const ASTContext &Ctx, QualType T) {
-    return safec::holdsSync(Ctx, T);
-  }
   /// '{ 1, g }': an element of a braced list is copied with no read of it
   /// as a whole in the tree (round 3: t25, t61, t63, t66, t67, t70, t127).
   /// (The tree walk sees the list as written; the copies, as reads of whole
@@ -1157,14 +1149,14 @@ public:
         E = U->getBase()->IgnoreParens();
       }
       const auto *C = dyn_cast<ImplicitCastExpr>(E);
-      if (C && C->getCastKind() == CK_LValueToRValue && syncRecord(S.Context, C->getType()))
+      if (C && C->getCastKind() == CK_LValueToRValue && safec::holdsSync(S.Context, C->getType()))
         S.SafeCDiag(I->getExprLoc(), "sync-copy") << C->getType();
     }
   }
   bool VisitBinaryOperator(BinaryOperator *BO) {
     if (BO->isAssignmentOp())
       markWritten(BO->getLHS());
-    if (BO->getOpcode() == BO_Assign && syncRecord(S.Context, BO->getLHS()->getType()))
+    if (BO->getOpcode() == BO_Assign && safec::holdsSync(S.Context, BO->getLHS()->getType()))
       S.SafeCDiag(BO->getExprLoc(), "sync-copy") << BO->getLHS()->getType();
     // (Not the sums bounds safety makes of values it already has.)
     if (BO->isAdditiveOp() && BO->getType()->isAnyPointerType() &&
@@ -1699,7 +1691,7 @@ public:
     // memset(&g, ...) of a struct holding atomics or a lock (r33, r34, r96).
     if (QualType From = C->getSubExpr()->getType();
         From->isPointerType() && C->getType()->isPointerType() &&
-        syncRecord(S.Context, From->getPointeeType()) &&
+        safec::holdsSync(S.Context, From->getPointeeType()) &&
         !S.Context.hasSameUnqualifiedType(From->getPointeeType(),
                                           C->getType()->getPointeeType()) &&
         !FreedArgs.contains(C))
@@ -2410,7 +2402,7 @@ public:
 
   bool VisitImplicitCastExpr(ImplicitCastExpr *ICE) {
     if (ICE->getCastKind() == CK_LValueToRValue &&
-        syncRecord(S.Context, ICE->getType()))
+        safec::holdsSync(S.Context, ICE->getType()))
       S.SafeCDiag(ICE->getExprLoc(), "sync-copy") << ICE->getType();
     if (ICE->getCastKind() == CK_ArrayToPointerDecay) {
       // 'struct node *p = table;' keeps a pointer into a guarded array, as

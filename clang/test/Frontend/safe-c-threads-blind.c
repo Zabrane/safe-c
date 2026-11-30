@@ -27,6 +27,7 @@
 // RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/apple.c
 // RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/round11.c
 // RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/bsearch.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/staticwrite.c
 
 //--- common.h
 #define THREAD_NAME workers
@@ -298,4 +299,14 @@ static void put(void *_Nullable p) { (void)p; } // expected-note {{passing argum
 void find(const char *__counted_by(4) t) {
   char key = 'b';
   put(bsearch(&key, t, 4, 1, cmp)); // expected-error {{passing 'const void *}}
+}
+
+//--- staticwrite.c
+// Static data written through a pointer, which any thread may hold (round 8);
+// by its name, its own rules apply.
+__unsafe static char buf[8];
+void by_name(int i) { buf[i & 7] = 1; }
+void through(int i) {
+  char *p = buf;
+  p[i & 7] = 1; // expected-error {{this writes static data through a pointer, which any thread may hold}}
 }
