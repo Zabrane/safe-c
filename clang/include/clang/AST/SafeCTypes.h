@@ -15,6 +15,7 @@
 
 namespace clang {
 class Expr;
+class FunctionDecl;
 class ValueDecl;
 class VarDecl;
 namespace safec {
@@ -60,6 +61,41 @@ const VarDecl *rootVar(const Expr *E);
 /// mark ('_Owned', '__counted_by', nullability) and bit-field width. Clang's
 /// own compatibility check ignores the marks.
 bool sameStructWritten(const RecordDecl *A, const RecordDecl *B);
+
+enum class Lib {
+  None,
+  Frees,        // takes the owner in the first argument
+  Owner,        // returns a new owner
+  ZeroedOwner,  // the same, zero-filled
+  Reads,        // accesses memory during the call only, returns no pointer
+  InsideFirst,  // the same, and the result is null or inside the first argument
+  InsideSecond, // the same, the second
+  Callback,     // reads, and calls the function it is given during the call or,
+                // when that takes no pointer, at any time
+  EndOut,       // reads, and sets *arg 2 to null or inside the first argument
+  OwnerOut,     // reads, and sets *arg 1 to a new owner, or null, or not at all
+  Reallocs,     // takes the owner in the first argument, returns a new one
+  Stops,        // never returns
+  Static, // returns a pointer to storage that lives as long as the program
+  UntilNextCall // returns a pointer into storage a later call may change
+};
+
+/// A C library name without its builtin or fortified spelling
+/// ("__builtin___memcpy_chk" is memcpy).
+llvm::StringRef libName(llvm::StringRef N);
+
+/// errno is '(*f())' for one of these: the address of each thread's own.
+bool errnoFunction(llvm::StringRef N);
+
+/// What a C library function does with pointers (SafeCTypes.cpp has the
+/// table); Lib::None for one Safe C has no rule for.
+Lib libraryContract(llvm::StringRef N);
+
+/// A call to F returns memory the caller owns: F's result is '_Owned' in some
+/// declaration (the program's, or a types file's), F is a C library function
+/// the table says allocates, or a declaration names its free function
+/// (GCC's 'malloc(dealloc, 1)', Clang's 'ownership_returns').
+bool returnsOwner(const FunctionDecl *F);
 
 } // namespace safec
 } // namespace clang

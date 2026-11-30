@@ -41,23 +41,10 @@ inline bool ownedAtEveryLevel(QualType T) {
 // header can give its own: see attrContract.
 //===----------------------------------------------------------------------===//
 
-enum class Lib {
-  None,
-  Frees,        // takes the owner in the first argument
-  Owner,        // returns a new owner
-  ZeroedOwner,  // the same, zero-filled
-  Reads,        // accesses memory during the call only, returns no pointer
-  InsideFirst,  // the same, and the result is null or inside the first argument
-  InsideSecond, // the same, the second
-  Callback,     // reads, and calls the function it is given during the call or,
-                // when that takes no pointer, at any time
-  EndOut,       // reads, and sets *arg 2 to null or inside the first argument
-  OwnerOut,     // reads, and sets *arg 1 to a new owner, or null, or not at all
-  Reallocs,     // takes the owner in the first argument, returns a new one
-  Stops,        // never returns
-  Static, // returns a pointer to storage that lives as long as the program
-  UntilNextCall // returns a pointer into storage a later call may change
-};
+using safec::Lib;
+using safec::libName;
+using safec::libraryContract;
+using safec::errnoFunction;
 
 //===----------------------------------------------------------------------===//
 // Checks on declarations, for a whole file

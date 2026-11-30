@@ -21,3 +21,7 @@ ACCEPT spatial/p/w12/l075.c # claude 2026-11-30: same (bit-fields); judged STOPP
 ACCEPT spatial/p/w12/l076.c # claude 2026-11-30: same (bit-fields); judged STOPPED
 ACCEPT spatial/p/w12/l077.c # claude 2026-11-30: same (bit-fields); judged STOPPED
 ACCEPT spatial/p/w15/o016_b.c # claude 2026-11-30: same (bit-fields); a function that only reads a bit-field, nothing to stop
+ACCEPT spatial/p/w1/a09.c # claude 2026-11-30: was rejected only for an unannotated malloc local, now an inferred owner (issue #1); the out-of-bounds write traps at run time, checked at -O0 and -O2
+ACCEPT spatial/p/w1/a23.c # claude 2026-11-30: was rejected only for an unannotated malloc local, now an inferred owner (issue #1); the out-of-bounds write traps at run time, checked at -O0 and -O2
+ACCEPT spatial/p/w2/b18.c # claude 2026-11-30: was rejected only for an unannotated malloc local, now an inferred owner (issue #1); the count past the allocation traps at run time, checked at -O0 and -O2
+ACCEPT spatial/p/w2/b21.c # claude 2026-11-30: was rejected only for an unannotated malloc local, now an inferred owner (issue #1); the count past the allocation traps at run time, checked at -O0 and -O2

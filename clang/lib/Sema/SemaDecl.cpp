@@ -15393,6 +15393,28 @@ static bool unannotatedStaticPointerIsNonnull(Sema &S, const VarDecl *VD) {
   return !S.getSourceManager().isInSystemHeader(VD->getLocation());
 }
 
+/// Safe C: whether \p E hands its caller a new owner: a call whose result
+/// is '_Owned' (by its declaration, a types file or the C library table), or
+/// '_Take(...)'. Casts between pointer types keep it ('(char *)malloc(n)').
+static bool isSafeCFreshOwner(const Expr *E) {
+  E = E->IgnoreParenCasts();
+  while (const auto *OVE = dyn_cast<OpaqueValueExpr>(E)) {
+    if (!OVE->getSourceExpr())
+      break;
+    E = OVE->getSourceExpr()->IgnoreParenCasts();
+  }
+  if (const auto *MSE = dyn_cast<MaterializeSequenceExpr>(E))
+    return isSafeCFreshOwner(MSE->getWrappedExpr());
+  if (const auto *PPE = dyn_cast<BoundsSafetyPointerPromotionExpr>(E))
+    return isSafeCFreshOwner(PPE->getPointer());
+  const auto *CE = dyn_cast<CallExpr>(E);
+  if (!CE)
+    return false;
+  if (CE->getBuiltinCallee() == Builtin::BI__builtin_safec_take)
+    return true;
+  return safec::returnsOwner(CE->getDirectCallee());
+}
+
 void Sema::AddInitializerToDecl(Decl *RealDecl, Expr *Init, bool DirectInit) {
   llvm::scope_exit ResetDeclForInitializer([this]() {
     if (!this->ExprEvalContexts.empty())
@@ -15448,6 +15470,23 @@ void Sema::AddInitializerToDecl(Decl *RealDecl, Expr *Init, bool DirectInit) {
         VDecl->setType(
             Context.getQualifiedType(NewTy, VDecl->getType().getQualifiers()));
       }
+  // Safe C: an unannotated local pointer initialized from a fresh owner (a
+  // call that returns one, or '_Take(...)') is that owner, exactly as if
+  // '_Owned' were written, so every ownership check after it is unchanged.
+  // Not from another variable: 'char *d = c' could be a move or a borrow, and
+  // a silent move there would surprise; that one stays explicit (issue #1).
+  if (getLangOpts().SafeC && VDecl && Init && VDecl->isLocalVarDecl() &&
+      VDecl->hasLocalStorage() && VDecl->getTypeSourceInfo() &&
+      !Init->isTypeDependent() && VDecl->getType()->isPointerType() &&
+      !VDecl->getType()->isFunctionPointerType() &&
+      safec::pointerKind(VDecl->getTypeSourceInfo()->getType()).empty() &&
+      safec::pointerKind(VDecl->getType()).empty() && isSafeCFreshOwner(Init)) {
+    QualType T = VDecl->getType();
+    auto *A = AnnotateTypeAttr::CreateImplicit(Context, "safec_owned", nullptr, 0);
+    QualType Bare = T.getUnqualifiedType();
+    VDecl->setType(Context.getQualifiedType(
+        Context.getAttributedType(A, Bare, Bare), T.getQualifiers()));
+  }
   if (!VDecl) {
     assert(!isa<FieldDecl>(RealDecl) && "field init shouldn't get here");
     Diag(RealDecl->getLocation(), diag::err_illegal_initializer);

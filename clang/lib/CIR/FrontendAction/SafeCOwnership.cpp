@@ -40,13 +40,6 @@ namespace {
 // Library contracts (the Lib kinds are in SafeCOwnershipRules.h)
 //===----------------------------------------------------------------------===//
 
-StringRef libName(StringRef N) {
-  if (N.consume_front("__builtin_"))
-    N.consume_front("___");
-  N.consume_back("_chk");
-  return N;
-}
-
 // The function that frees what a library function in the table returns, for
 // libraries whose headers do not say (Apple's do not).
 StringRef tableCloser(StringRef N) {
@@ -58,73 +51,6 @@ StringRef tableCloser(StringRef N) {
       .Default("");
 }
 
-/// The C library functions Safe C has a rule for; any other library function
-/// that takes or returns a pointer needs one from its header or a types file,
-/// or is rejected. Every one that returns a pointer is classed for threads too
-/// (the blind thread attack found each gap here, rounds 8-11):
-///  - Owner, ZeroedOwner, Reallocs: fresh memory the caller owns.
-///  - InsideFirst/InsideSecond: a borrow of that argument. The copies return
-///    their writable destination; the searches (memchr, strchr, strrchr,
-///    strstr, strpbrk, bsearch) are typed const when the searched text is
-///    (SemaChecking.cpp, constSafeCSearchResult), and one inside a
-///    '_Thread_local' stays the thread's (never '_Static').
-///  - EndOut: strtol's end pointer, which may not point into const text.
-///  - Static: errno's address, each thread's own ('ThreadLocal').
-///  - UntilNextCall: library storage; getenv, setlocale and strerror are typed
-///    const; localtime, gmtime, ctime and asctime are banned outright.
-/// A new entry that returns a pointer says which of these it is.
-/// errno is '(*f())' for one of these: the address of each thread's own.
-static bool errnoFunction(StringRef N) {
-  return llvm::is_contained({"__error", "__errno_location", "___errno"}, N);
-}
-
-Lib libraryContract(StringRef N) {
-  N = libName(N);
-  if (errnoFunction(N))
-    return Lib::Static;
-  return llvm::StringSwitch<Lib>(N)
-      .Cases({"free", "fclose", "pclose", "closedir"}, Lib::Frees)
-      .Case("realloc", Lib::Reallocs)
-      .Cases({"qsort", "signal", "atexit"}, Lib::Callback)
-      .Cases({"bsearch", "localtime_r", "gmtime_r"}, Lib::InsideSecond)
-      .Cases({"strtol", "strtoul", "strtoll", "strtoull", "strtod", "strtof",
-              "strtold"},
-             Lib::EndOut)
-      .Case("asprintf", Lib::OwnerOut)
-      .Cases({"malloc", "strdup", "strndup", "fopen", "fdopen", "popen", "opendir", "tmpfile",
-              "realpath"},
-             Lib::Owner)
-      .Case("calloc", Lib::ZeroedOwner)
-      .Cases({"memset", "memcpy", "memmove", "memchr", "strchr", "strrchr",
-              "strstr", "strpbrk", "strncpy", "strcpy", "strcat", "strncat",
-              "fgets", "getcwd", "wmemcpy", "wmemmove", "wmemset"},
-             Lib::InsideFirst)
-      .Cases({"abort", "exit", "_exit", "__assert_rtn", "__assert_fail"}, Lib::Stops)
-      .Cases({"strerror", "getenv", "localtime", "gmtime", "ctime", "asctime",
-              "readdir", "setlocale"},
-             Lib::UntilNextCall)
-      .Cases({"printf", "fprintf", "dprintf", "snprintf", "sprintf", "puts",
-              "fputs", "fputc", "putc", "perror", "fread", "fwrite", "fflush",
-              "fseek", "ftell", "rewind", "feof", "ferror", "clearerr", "fileno",
-              "fgetc", "getc", "ungetc", "sscanf", "scanf", "fscanf"},
-             Lib::Reads)
-      .Cases({"read", "write", "pread", "pwrite", "open", "close", "unlink",
-              "remove", "rename", "mkdir", "rmdir", "access", "stat", "fstat",
-              "lstat", "bind", "connect", "accept", "listen", "setsockopt",
-              "getsockopt", "send", "recv", "sendto", "recvfrom", "select",
-              "poll", "pipe", "waitpid", "system", "strcoll", "mkstemp",
-              "getlogin_r", "ttyname_r", "ptsname_r", "mblen", "mbtowc", "wctomb",
-              "mbstowcs", "wcstombs", "fgetpos", "fsetpos", "frexp", "wmemcmp"},
-             Lib::Reads)
-      .Cases({"strlen", "strnlen", "strcmp", "strncmp", "strcasecmp",
-              "strncasecmp", "memcmp", "strcspn", "strspn", "strlcpy", "strlcat",
-              "bzero", "atoi", "atol", "atof", "time", "clock_gettime",
-              "setenv", "unsetenv", "gettimeofday", "mktime", "timegm", "strftime", "pthread_mutex_lock",
-              "pthread_mutex_unlock", "pthread_mutex_trylock", "sigemptyset",
-              "sigfillset", "sigaddset"},
-             Lib::Reads)
-      .Default(Lib::None);
-}
 
 /// The name written in C: macOS renames some symbols ("\01_open$NOCANCEL").
 StringRef cName(StringRef N) {
@@ -387,6 +313,16 @@ private:
     return Out;
   }
   std::string here() const { return lineOf(Cur); }
+  /// Sema made this local an owner from its initializer (SemaDecl.cpp,
+  /// isSafeCFreshOwner): say so, since the reader never wrote '_Owned'.
+  std::string inferredOwner(Value V) const {
+    auto It = Vars.find(V);
+    const VarDecl *VD = It == Vars.end() ? nullptr : It->second.VD;
+    if (!VD || !VD->getTypeSourceInfo() || !isOwned(VD->getType()) ||
+        isOwned(VD->getTypeSourceInfo()->getType()))
+      return "";
+    return " (" + nameOf(V) + " is an owner because its initializer returns one)";
+  }
   std::string nameOf(Value V) const {
     auto It = Vars.find(V);
     return It == Vars.end() || It->second.Name.empty() ? std::string("this pointer")
@@ -717,7 +653,7 @@ private:
       return false;
     fail(nameOf(A) + (N->K == Node::Dead ? " may still own memory (it is not freed on every path) "
                                           : " still owns memory ") +
-         When + "; free it first, or give it away");
+         When + "; free it first, or give it away" + inferredOwner(A));
     return true;
   }
   /// The owners a return would lose: variables, and results never kept.
@@ -2499,8 +2435,9 @@ void FunctionCheck::store(cir::StoreOp Op) {
       // Written '_Owned' but read as a plain pointer: a string result kept
       // in a variable that does not say it holds one (usability round 2:
       // 'char *_Owned _Nullable copy = strdup(s)').
-      if (X.VD && X.VD->getTypeSourceInfo() &&
-          safec::pointerKind(X.VD->getTypeSourceInfo()->getType()) == "owned")
+      if (X.VD && (isOwned(X.VD->getType()) ||
+                   (X.VD->getTypeSourceInfo() &&
+                    isOwned(X.VD->getTypeSourceInfo()->getType()))))
         return fail(nameOf(A) + " is '_Owned', but as a local 'char *' it is "
                     "a buffer with bounds, and the value is converted on the way "
                     "in, which loses the owner; for a string (strdup, asprintf) "

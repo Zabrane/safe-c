@@ -14,6 +14,7 @@
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/Basic/SourceManager.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/StringSwitch.h"
 #include <functional>
 
 namespace clang::safec {
@@ -342,6 +343,102 @@ bool sameStructWritten(const RecordDecl *A, const RecordDecl *B) {
          FA->getBitWidthValue() != FB->getBitWidthValue()))
       return false;
   return FA == A->field_end() && FB == B->field_end();
+}
+
+llvm::StringRef libName(llvm::StringRef N) {
+  if (N.consume_front("__builtin_"))
+    N.consume_front("___");
+  N.consume_back("_chk");
+  return N;
+}
+
+/// The C library functions Safe C has a rule for; any other library function
+/// that takes or returns a pointer needs one from its header or a types file,
+/// or is rejected. Every one that returns a pointer is classed for threads too
+/// (the blind thread attack found each gap here, rounds 8-11):
+///  - Owner, ZeroedOwner, Reallocs: fresh memory the caller owns.
+///  - InsideFirst/InsideSecond: a borrow of that argument. The copies return
+///    their writable destination; the searches (memchr, strchr, strrchr,
+///    strstr, strpbrk, bsearch) are typed const when the searched text is
+///    (SemaChecking.cpp, constSafeCSearchResult), and one inside a
+///    '_Thread_local' stays the thread's (never '_Static').
+///  - EndOut: strtol's end pointer, which may not point into const text.
+///  - Static: errno's address, each thread's own ('ThreadLocal').
+///  - UntilNextCall: library storage; getenv, setlocale and strerror are typed
+///    const; localtime, gmtime, ctime and asctime are banned outright.
+/// A new entry that returns a pointer says which of these it is.
+/// errno is '(*f())' for one of these: the address of each thread's own.
+bool errnoFunction(StringRef N) {
+  return llvm::is_contained({"__error", "__errno_location", "___errno"}, N);
+}
+
+Lib libraryContract(StringRef N) {
+  N = libName(N);
+  if (errnoFunction(N))
+    return Lib::Static;
+  return llvm::StringSwitch<Lib>(N)
+      .Cases({"free", "fclose", "pclose", "closedir"}, Lib::Frees)
+      .Case("realloc", Lib::Reallocs)
+      .Cases({"qsort", "signal", "atexit"}, Lib::Callback)
+      .Cases({"bsearch", "localtime_r", "gmtime_r"}, Lib::InsideSecond)
+      .Cases({"strtol", "strtoul", "strtoll", "strtoull", "strtod", "strtof",
+              "strtold"},
+             Lib::EndOut)
+      .Case("asprintf", Lib::OwnerOut)
+      .Cases({"malloc", "strdup", "strndup", "fopen", "fdopen", "popen", "opendir", "tmpfile",
+              "realpath"},
+             Lib::Owner)
+      .Case("calloc", Lib::ZeroedOwner)
+      .Cases({"memset", "memcpy", "memmove", "memchr", "strchr", "strrchr",
+              "strstr", "strpbrk", "strncpy", "strcpy", "strcat", "strncat",
+              "fgets", "getcwd", "wmemcpy", "wmemmove", "wmemset"},
+             Lib::InsideFirst)
+      .Cases({"abort", "exit", "_exit", "__assert_rtn", "__assert_fail"}, Lib::Stops)
+      .Cases({"strerror", "getenv", "localtime", "gmtime", "ctime", "asctime",
+              "readdir", "setlocale"},
+             Lib::UntilNextCall)
+      .Cases({"printf", "fprintf", "dprintf", "snprintf", "sprintf", "puts",
+              "fputs", "fputc", "putc", "perror", "fread", "fwrite", "fflush",
+              "fseek", "ftell", "rewind", "feof", "ferror", "clearerr", "fileno",
+              "fgetc", "getc", "ungetc", "sscanf", "scanf", "fscanf"},
+             Lib::Reads)
+      .Cases({"read", "write", "pread", "pwrite", "open", "close", "unlink",
+              "remove", "rename", "mkdir", "rmdir", "access", "stat", "fstat",
+              "lstat", "bind", "connect", "accept", "listen", "setsockopt",
+              "getsockopt", "send", "recv", "sendto", "recvfrom", "select",
+              "poll", "pipe", "waitpid", "system", "strcoll", "mkstemp",
+              "getlogin_r", "ttyname_r", "ptsname_r", "mblen", "mbtowc", "wctomb",
+              "mbstowcs", "wcstombs", "fgetpos", "fsetpos", "frexp", "wmemcmp"},
+             Lib::Reads)
+      .Cases({"strlen", "strnlen", "strcmp", "strncmp", "strcasecmp",
+              "strncasecmp", "memcmp", "strcspn", "strspn", "strlcpy", "strlcat",
+              "bzero", "atoi", "atol", "atof", "time", "clock_gettime",
+              "setenv", "unsetenv", "gettimeofday", "mktime", "timegm", "strftime", "pthread_mutex_lock",
+              "pthread_mutex_unlock", "pthread_mutex_trylock", "sigemptyset",
+              "sigfillset", "sigaddset"},
+             Lib::Reads)
+      .Default(Lib::None);
+}
+
+bool returnsOwner(const FunctionDecl *F) {
+  if (!F)
+    return false;
+  for (const FunctionDecl *D : F->redecls()) {
+    if (pointerKind(D->getReturnType()) == "owned")
+      return true;
+    for (const auto *A : D->specific_attrs<RestrictAttr>())
+      if (A->getDeallocator())
+        return true;
+    for (const auto *A : D->specific_attrs<OwnershipAttr>())
+      if (A->getOwnKind() == OwnershipAttr::Returns)
+        return true;
+  }
+  // The table is for the C library only: a program's own 'malloc' is its own.
+  SourceManager &SM = F->getASTContext().getSourceManager();
+  if (!F->getBuiltinID() && !SM.isInSystemHeader(F->getLocation()))
+    return false;
+  Lib K = libraryContract(F->getName());
+  return K == Lib::Owner || K == Lib::ZeroedOwner || K == Lib::Reallocs;
 }
 
 } // namespace clang::safec
