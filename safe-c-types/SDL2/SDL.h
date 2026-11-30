@@ -1,4 +1,4 @@
-/* SDL2's init, error string, events and windows. Line numbers are SDL 2.30's.
+/* SDL2's init, error string and events. Line numbers are SDL 2.30's.
    SDL.h includes its other headers with quote includes ("SDL_video.h"), which
    resolve next to SDL.h and skip the types directories, so there is no types
    file per header; this one includes the real SDL.h and then declares every
@@ -11,8 +11,9 @@
    - SDL_GetWindowSurface and the surface calls: the surface is the window's
      and dies with it.
    - SDL_RWFromFile, SDL_LoadWAV, SDL_GL_* and the rest of the API.
-   One thing the types cannot check: SDL_Quit tears down any window still
-   open, so SDL_DestroyWindow must come before it. */
+   - SDL_CreateWindow and SDL_DestroyWindow: SDL_Quit tears down any window
+     still open, so a SDL_DestroyWindow after it is a use after free that an
+     _Owned window would let through. */
 #pragma once
 #include_next <SDL2/SDL.h>
 #pragma clang safe_c types
@@ -31,11 +32,3 @@ const char *SDL_GetError(void) _Until_next_call;
    event"; "If event is NULL, it simply returns 1 if there is an event in the
    queue" (:876). Returns 1 or 0. */
 int SDL_PollEvent(SDL_Event *_Nullable event);
-
-/* SDL_video.h:805 "returns the SDL_Window that was created or NULL on failure";
-   title is "in UTF-8 encoding" and is copied. The caller owns the window until
-   SDL_DestroyWindow. */
-void SDL_DestroyWindow(SDL_Window *_Owned window);
-SDL_Window *_Owned _Nullable SDL_CreateWindow(const char *title, int x, int y,
-                                              int w, int h, Uint32 flags)
-    __attribute__((malloc(SDL_DestroyWindow, 1)));
