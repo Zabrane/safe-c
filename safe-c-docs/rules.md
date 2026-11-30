@@ -45,7 +45,7 @@ shows what they access.
 |---|---|
 | Casts go to `void *`, to the same type, or between types with no pointers and no stricter alignment | core |
 | Bytes never become pointers: not through `void *`, `memcpy`, `read`, unions or varargs | core (casts) |
-| A union with pointers is tagged; a member is used only where its tag is known; tag and member are written together | Tag |
+| A union holds no pointers, tagged or not (a struct with one nullable field per member does that job); a tagged union's member is used only where its tag is known; tag and member are written together | Tag |
 | Nullable pointers are checked before use | core |
 
 ## 4. Every block has one owner
