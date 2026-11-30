@@ -14,3 +14,10 @@ int good(void) {
   return 0;
 }
 
+
+// An owner picked with ?: is borrowed, not moved; the message says so.
+struct node { struct node *_Owned _Nullable next; };
+struct node *_Owned _Nullable pick(struct node *_Owned _Nullable a, struct node *_Owned _Nullable b) {
+  struct node *_Owned _Nullable r = a ? a : b; // expected-error {{an owner picked with '?:' is borrowed, not moved; pick it in an 'if' and an 'else'}}
+  return r;
+}

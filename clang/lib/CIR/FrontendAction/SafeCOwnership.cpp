@@ -983,9 +983,15 @@ private:
         moveOwner(Of, Why);
       return;
     }
+    // 'a ? a : b' joins two owners as borrows of them (usability round 2).
+    if (Joined.contains(V))
+      return fail(Why + ": an owner picked with '?:' is borrowed, not moved; "
+                        "pick it in an 'if' and an 'else'");
     fail(Why + ": this is a borrow, not an owner; move a field out with "
                "'_Take(...)', or pass on an '_Owned' variable");
   }
+  /// Values that join an owner variable's value from two paths ('?:').
+  llvm::DenseSet<Value> Joined;
 
   /// A signal arrives in the middle of anything, 'malloc' included.
   void signalHandler(Value V) {
@@ -1694,6 +1700,7 @@ void FunctionCheck::flow(mlir::Block *To, mlir::ValueRange Args, State O) {
     case Val::OwnerOf:
       NN = borrow(V, true);
       From = node(O, V);
+      Joined.insert(Arg);
       break;
     case Val::Pointer:
     case Val::Address:
