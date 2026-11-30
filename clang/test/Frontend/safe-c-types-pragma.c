@@ -20,6 +20,9 @@ char *clock_name(void);
 struct clock { int sec; const char *_Static _Nullable zone; };
 int clock_now(struct clock *c);
 char *_Static clock_name(void);
+// A C library builtin with no contract of the compiler's own.
+#include <wchar.h>
+size_t wcslen(const wchar_t *s __attribute__((noescape)));
 
 //--- ok.c
 // expected-no-diagnostics
@@ -28,7 +31,7 @@ int main(void) {
   struct clock c = {0};
   if (clock_now(&c) || !c.zone)
     return 1;
-  return clock_name()[0] == c.zone[0];
+  return clock_name()[0] == c.zone[0] && wcslen(L"ab") == 2;
 }
 
 //--- restate.c

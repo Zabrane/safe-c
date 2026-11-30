@@ -2645,10 +2645,12 @@ void FunctionCheck::call(cir::CallOp Op) {
               : dyn_cast_or_null<FunctionDecl>(Gen.getDeclForMangledName(Sym));
   // The program's redeclaration that gives a library function its contract
   // is the one the call is checked against.
+  bool Contracted = false; // a types file's declaration, believed
   if (Callee)
     for (const FunctionDecl *D : Callee->redecls())
       if (const FunctionDecl *Prev = D->getPreviousDecl(); Prev && R.addsContract(D, Prev)) {
         Callee = D;
+        Contracted = true;
         break;
       }
   if (Callee) {
@@ -2656,7 +2658,8 @@ void FunctionCheck::call(cir::CallOp Op) {
     if (Failed())
       return;
   }
-  const bool Ours = Through || ours(Callee);
+  // A builtin (wcslen) given a contract by a types file is read the same way.
+  const bool Ours = Through || ours(Callee) || Contracted;
   Lib K0 = Ours ? Lib::None : libraryContract(Name);
   unsigned FreeArg = 0;
   std::string FreeFamily = libName(Name).str();

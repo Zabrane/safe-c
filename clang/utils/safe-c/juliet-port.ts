@@ -217,6 +217,11 @@ function port(text: string, file: string, caseText: string): string {
       (_m, ind) => { bump("leakFrees"); return `${ind}free(data); /* ported: Safe C rejects the leak */`; });
     return `${head}\n{\n${b}\n}`;
   });
+  // (u) A buffer from ALLOCA(N*sizeof(T)) at a function's top is a local
+  // array of N: the same stack memory for the same lifetime, but with a block
+  // Safe C knows (alloca's result has none).
+  if (!off.has("u")) text = text.replace(/^(\s+)((?:unsigned )?\w+) \* (\w+) = \(\2 \*\)ALLOCA\((\d+)\*sizeof\(\2\)\);$/gm,
+    (_m, ind, ty, name, n) => { bump("allocaArrays"); return `${ind}${ty} ${name}Storage[${n}];\n${ind}${ty} * ${name} = ${name}Storage;`; });
   // (b) strcpy/strcat/wcscpy/wcscat: checked copies that trap (juliet_port.h).
   // The header also holds the constant flags of (f), so every file includes it.
   if (/\b(strcpy|strcat|wcscpy|wcscat|strncat|wcsncat|strncpy|wcsncpy)\s*\(/.test(text)) stats.strfns++;

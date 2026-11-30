@@ -15,6 +15,13 @@
  * states them (they free nothing and return their first argument). */
 #include <juliet_port.h>
 #pragma clang safe_c types
+/* std_testcase_io.h declares these without a prototype ('()'); they take
+ * nothing. */
+int globalReturnsTrue(void);
+int globalReturnsFalse(void);
+int globalReturnsTrueOrFalse(void);
+/* wchar.h leaves wcslen unannotated: it reads the string and keeps nothing. */
+size_t wcslen(const wchar_t *s __attribute__((noescape)));
 static inline char *juliet_strcpy(char *_Nonnull __bidi_indexable d, const char *_Nonnull __bidi_indexable s);
 static inline char *juliet_strcat(char *_Nonnull __bidi_indexable d, const char *_Nonnull __bidi_indexable s);
 static inline wchar_t *juliet_wcscpy(wchar_t *_Nonnull __bidi_indexable d, const wchar_t *_Nonnull __bidi_indexable s);
