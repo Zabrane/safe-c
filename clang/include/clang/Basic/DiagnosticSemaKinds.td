@@ -13425,7 +13425,9 @@ def warn_safe_c_void_pointer_cast : Warning<
   InGroup<SafeCVoidCast>, DefaultError;
 def note_safe_c_void_pointer_cast_fix : Note<
   "keep the typed pointer instead of 'void *' (annotate the callback or API "
-  "with '__attribute__((callback(...)))'), or convert inside '__unsafe'">;
+  "with '__attribute__((callback(...)))'), or convert inside '__unsafe' in a "
+  "small function marked '_Trusted' (both are needed when the type holds "
+  "pointers)">;
 def warn_safe_c_string_retained : Warning<
   "a buffer passed as a terminated string is checked for its terminator only "
   "for the call, but %0 may keep the pointer, and a later write to the buffer "
