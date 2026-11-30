@@ -15,3 +15,7 @@ int rand(void) {
   at = *end == ',' ? end + 1 : list;
   return (int)v;
 }
+/* Through juliet_rand.h: what the tests call. srand does nothing, so every
+ * run reads the same list. */
+int juliet_rand(void) { return rand(); }
+void juliet_srand(unsigned seed) { (void)seed; }

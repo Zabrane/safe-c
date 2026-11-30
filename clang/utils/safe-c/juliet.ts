@@ -65,7 +65,7 @@ const sh = async (cmd: string[], o: { cwd?: string; timeoutMs?: number; input?: 
 // The support headers (std_testcase.h, io) are harness code, not the code
 // under test: include them as system headers so Safe C trusts them, as a
 // ported project would mark an unported header legacy.
-const base = ["-isystem", SUP, "-DINCLUDEMAIN", ...sys, ...extra];
+const base = ["-isystem", SUP, "-include", join(import.meta.dir, "juliet_rand.h"), "-DINCLUDEMAIN", ...sys, ...extra];
 const supBase = ["-w", "-I", SUP, ...sys];
 // The line that says why a build failed: an error first, then a linker
 // failure (Undefined symbols), and only then anything ld printed (its
@@ -130,7 +130,7 @@ async function asanCase(c: Case, dir: string, support: string[]) {
   const objs: string[] = [];
   for (const [i, f] of c.files.entries()) {
     const o = join(dir, `asan${i}.o`);
-    const r = await sh([baselineCc, "-w", "-include", safecH, "-I", SUP, "-DINCLUDEMAIN", "-DOMITGOOD", "-D_FORTIFY_SOURCE=0",
+    const r = await sh([baselineCc, "-w", "-include", safecH, "-include", join(import.meta.dir, "juliet_rand.h"), "-I", SUP, "-DINCLUDEMAIN", "-DOMITGOOD", "-D_FORTIFY_SOURCE=0",
                         ...asanFlags, ...sys, "-I", dirname(f), "-c", f, "-o", o]);
     if (r.code !== 0) { res.asan = "buildfail"; res.asanErr = firstError(r.err); return res; }
     objs.push(o);

@@ -190,6 +190,33 @@ function port(text: string, file: string, caseText: string): string {
     text = text.replace(new RegExp(`(?<!const )\\b${ty} (\\*[^;)\\n]*\\bdata|\\*[^;)\\n]*(?:Data|structFirst|unionFirst|unionSecond|\\w*Source\\(|dataPtr|dataArray))`, "g"), (_m, r) => { bump("constText"); return `const ${ty} ${r}`; });
     text = text.replace(new RegExp(`(funcPtr\\) \\()(${ty} \\*)`, "g"), "$1const $2");
   }
+  // (r) atoi is undefined for a number out of range, so Safe C rejects it;
+  // strtol gives the same value for every number atoi defines.
+  if (!off.has("r")) text = text.replace(/\batoi\(([^()]*)\)/g, (_m, a) => { bump("strtol"); return `(int)strtol(${a}, NULL, 10)`; });
+  // (s) A local pointer that a function sets to what malloc, calloc or
+  // realloc returns owns that block, and Safe C wants the variable to say so
+  // (Rust: Option<Box<T>>). Per function, since another may borrow into the
+  // same name.
+  if (!off.has("s")) text = text.replace(/^(\w[^\n;]*\))\n\{\n([\s\S]*?)\n\}/gm, (fn, head, body) => {
+    const alloc = /\b(\w+) = (?:\([^()]*\))?(?:malloc|calloc|realloc)\(/g;
+    const names = new Set([...body.matchAll(alloc)].map(m => m[1]));
+    if (!names.size) return fn;
+    const b = body.replace(/^(\s+)((?:const |unsigned )?\w+) \* ?(\w+)( = [^;]*)?;$/gm, (m, ind, ty, n, init) => {
+      if (!names.has(n)) return m;
+      bump("ownedLocals"); return `${ind}${ty} *_Owned _Nullable ${n}${init ?? ""};`;
+    });
+    return `${head}\n{\n${b}\n}`;
+  });
+  // (t) Fixed versions in CWE 415/416 leave data allocated where Juliet
+  // writes "Possible memory leak here". Safe C rejects a leak, so a fixed
+  // function that never frees data frees it there. Buggy functions keep
+  // theirs, so they still double free or use after free.
+  if (!off.has("t")) text = text.replace(/^(\w[^\n;]*\b\w*(?:good|G2B|B2G)\w*\([^\n;]*\))\n\{\n([\s\S]*?)\n\}/gm, (fn, head, body) => {
+    if (/\bfree\(data\)/.test(body)) return fn;
+    const b = body.replace(/^(\s+)\/\* POTENTIAL INCIDENTAL - Possible memory leak here if data was not freed \*\//m,
+      (_m, ind) => { bump("leakFrees"); return `${ind}free(data); /* ported: Safe C rejects the leak */`; });
+    return `${head}\n{\n${b}\n}`;
+  });
   // (b) strcpy/strcat/wcscpy/wcscat: checked copies that trap (juliet_port.h).
   // The header also holds the constant flags of (f), so every file includes it.
   if (/\b(strcpy|strcat|wcscpy|wcscat|strncat|wcsncat|strncpy|wcsncpy)\s*\(/.test(text)) stats.strfns++;

@@ -212,14 +212,14 @@ Ported libraries: jsmn, inih, parson, puff (zlib's reference inflate) and cJSON 
 ## Juliet
 
 <!-- generated:summary -->
-**None missed.** On a ported copy of NIST's Juliet suite, 6,773 of 11,522 cases in 10 bug classes (those whose fixed version builds after porting):
+**None missed.** On a ported copy of NIST's Juliet suite, 3,821 of 11,522 cases in 10 bug classes (those whose fixed version builds after porting):
 
 | Bugs | Caught | When |
 |---|---|---|
-| Null, double free, use after free | **608 of 608** | compile time, as in Rust |
-| Out of bounds, divide by zero, that the harness can make happen | **5,545 of 5,545** | at the bad access |
+| Null, double free, use after free | **570 of 570** | compile time, as in Rust |
+| Out of bounds, divide by zero, that the harness can make happen | **2,975 of 2,975** | at the bad access |
 
-Not counted: 394 need an input the harness does not give (a random value, a file, a socket), and 226 are not bugs on this target (32-bit-only overflows, floating-point division, buffers that stay terminated). 4,749 cases do not build after porting. For 3,221 of the traps the harness could not rule out one raised by the platform, and the run predates the current ownership checker.
+Not counted: 105 need an input the harness does not give (a random value, a file, a socket), and 171 are not bugs on this target (32-bit-only overflows, floating-point division, buffers that stay terminated). 7,701 cases do not build after porting: the porter has not caught up with rules added since 2026-11-24, when 6,773 cases built. Every trap counted is one of Safe C's own checks (the harness tells them from the platform's).
 
 A case counts only when Safe C gives a compile error or traps at the bug. [Full table, the port and the exclusions](safe-c-docs/results.md).
 <!-- end generated:summary -->
