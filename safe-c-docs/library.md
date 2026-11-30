@@ -16,7 +16,7 @@ What `conn_open` returns is an owner, and only `conn_close` may free it. Freeing
 `pclose` on what `fopen` returned.
 
 <!-- generated:libc -->
-Each is a compile error that says what to use (47 functions):
+Each is a compile error that says what to use (53 functions):
 
 | Function | Why | Use instead |
 |---|---|---|
@@ -26,6 +26,11 @@ Each is a compile error that says what to use (47 functions):
 | `strcat`, `strncat` | has no size | `strlcat` |
 | `sprintf`, `vsprintf` | has no size | `snprintf`, `vsnprintf` |
 | `wcscpy` | has no size | `wcslcpy` |
+| `gets` | writes a line of any length into the buffer it is given | `fgets(buffer, sizeof buffer, stdin)` |
+| `strcpy`, `stpcpy` | writes a string of any length into the buffer it is given | `snprintf(buffer, sizeof buffer, \"%s\", s)` |
+| `strcat` | writes a string of any length into the buffer it is given | `snprintf` at the end of what the buffer holds |
+| `sprintf` | writes text of any length into the buffer it is given | `snprintf(buffer, sizeof buffer, ...)` |
+| `vsprintf` | writes text of any length into the buffer it is given | `vsnprintf(buffer, sizeof buffer, ...)` |
 | `strtok`, `strtok_r` | writes into the string and remembers it between calls | `str_before` and `str_after` (text.h), or `strcspn` for where each word ends |
 | `strsep` | writes into the string and moves your pointer to it | `str_before` and `str_after` (text.h), or `strcspn` for where each part ends |
 | `realpath` | writes a path of any length into the buffer it is given | `realpath(path, NULL)`, and free the result |

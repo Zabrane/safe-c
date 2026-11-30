@@ -36,6 +36,7 @@ Declare again every function your programs call. Each declaration says:
 | `T *_Static` result | the result points at storage that lives as long as the program, such as a version string |
 | `__counted_by(n)` on a pointer | the function reads or writes `n` elements there; Safe C checks the buffer is that big before the call |
 | `_Nullable` | may be null (otherwise never null) |
+| `__attribute__((unavailable("use f2")))` | calling it is an error that names the replacement (`deprecated` makes it a warning) |
 
 A function the compiler already has a contract for (`malloc`, `fopen`, the rest of the C library it knows) cannot be
 declared again with different annotations.

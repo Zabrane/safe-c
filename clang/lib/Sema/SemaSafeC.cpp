@@ -448,9 +448,22 @@ struct UnsafeFunction {
   StringRef Name, Why, Instead;
 };
 } // namespace
-/// Library functions with no safe use, or none that can be checked. (Apple's
-/// headers already name the replacements of gets, strcpy, strcat, sprintf...)
+/// Library functions with no safe use, or none that can be checked. Apple's
+/// headers also mark gets, strcpy, strcat and sprintf unavailable; glibc's do
+/// not, so they are listed here too.
 static const UnsafeFunction UnsafeFunctions[] = {
+    {"gets", "writes a line of any length into the buffer it is given",
+     "'fgets(buffer, sizeof buffer, stdin)'"},
+    {"strcpy", "writes a string of any length into the buffer it is given",
+     "'snprintf(buffer, sizeof buffer, \"%s\", s)'"},
+    {"stpcpy", "writes a string of any length into the buffer it is given",
+     "'snprintf(buffer, sizeof buffer, \"%s\", s)'"},
+    {"strcat", "writes a string of any length into the buffer it is given",
+     "'snprintf' at the end of what the buffer holds"},
+    {"sprintf", "writes text of any length into the buffer it is given",
+     "'snprintf(buffer, sizeof buffer, ...)'"},
+    {"vsprintf", "writes text of any length into the buffer it is given",
+     "'vsnprintf(buffer, sizeof buffer, ...)'"},
     {"strtok", "writes into the string and remembers it between calls",
      "'str_before' and 'str_after' (text.h), or 'strcspn' for where each "
      "word ends"},
@@ -508,6 +521,12 @@ bool clang::checkSafeCUnsafeFunction(Sema &S, const FunctionDecl *F,
       S.getSourceManager().isInSystemHeader(Loc) ||
       !S.getSourceManager().isInSystemHeader(F->getLocation()))
     return false;
+  // The header already made naming it an error that says what to use instead;
+  // the call's other checks would only repeat that it is unchecked.
+  if (F->hasAttr<UnavailableAttr>()) {
+    S.safeC().UnsafeCalls.push_back(Loc);
+    return true;
+  }
   for (const UnsafeFunction &U : UnsafeFunctions)
     if (F->getName() == U.Name) {
       // With no buffer it allocates one.
