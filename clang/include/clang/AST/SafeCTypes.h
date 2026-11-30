@@ -47,6 +47,10 @@ pointedStructs(const ValueDecl *VD);
 /// E without parentheses, implicit casts and the opaque values bounds safety
 /// wraps call arguments in.
 const Expr *peel(const Expr *E);
+/// What an argument is under every cast and every node bounds safety wraps
+/// around it (promotions, checks, terminator conversions, the opaque values a
+/// counted call evaluates once).
+const Expr *peelBounds(const Expr *E);
 
 /// The local a place is reached from ('l' in 'l->head->next'), or null.
 const VarDecl *rootVar(const Expr *E);

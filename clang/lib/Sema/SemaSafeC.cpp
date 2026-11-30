@@ -2266,9 +2266,9 @@ public:
       if (F && F->getIdentifier() && F->getName() == "bsearch" && I == 0 &&
           Call->getNumArgs() > 1)
         continue;
-      const Expr *A = unwrapArg(Call->getArg(I));
+      const Expr *A = safec::peelBounds(Call->getArg(I));
       if (const auto *UO = dyn_cast<UnaryOperator>(A); UO && UO->getOpcode() == UO_AddrOf)
-        A = unwrapArg(UO->getSubExpr());
+        A = safec::peelBounds(UO->getSubExpr());
       if (const ValueDecl *D = guardedRoot(A))
         S.SafeCDiag(Call->getArg(I)->getExprLoc(), "guarded-result") << D->getName();
       return;
@@ -2280,26 +2280,6 @@ public:
   llvm::SmallPtrSet<const Expr *, 4> FreedArgs;
   /// '&hits' passed to a function that gives back the lock guarding it: the
   /// callee unlocks and keeps using the pointer (round 2: r13, r56, r86, r88).
-  /// What an argument is, under the nodes bounds safety wraps it in when the
-  /// parameter or result has a count (round 6: w09, w20, w55).
-  static const Expr *unwrapArg(const Expr *E) {
-    for (unsigned I = 0; E && I < 16; ++I) {
-      E = E->IgnoreParenCasts();
-      if (const auto *O = dyn_cast<OpaqueValueExpr>(E); O && O->getSourceExpr())
-        E = O->getSourceExpr();
-      else if (const auto *P = dyn_cast<BoundsSafetyPointerPromotionExpr>(E))
-        E = P->getPointer();
-      else if (const auto *B = dyn_cast<BoundsCheckExpr>(E))
-        E = B->getGuardedExpr();
-      else if (const auto *B = dyn_cast<PredefinedBoundsCheckExpr>(E))
-        E = B->getGuardedExpr();
-      else if (const auto *M = dyn_cast<MaterializeSequenceExpr>(E))
-        E = M->getWrappedExpr();
-      else
-        return E;
-    }
-    return E;
-  }
   void checkGuardedRelease(CallExpr *Call) {
     const FunctionDecl *F = Call->getDirectCallee();
     if (!F)
@@ -2320,9 +2300,9 @@ public:
     if (Released.empty())
       return;
     for (const Expr *Arg : Call->arguments()) {
-      const Expr *A = unwrapArg(Arg);
+      const Expr *A = safec::peelBounds(Arg);
       if (const auto *UO = dyn_cast<UnaryOperator>(A); UO && UO->getOpcode() == UO_AddrOf)
-        A = unwrapArg(UO->getSubExpr());
+        A = safec::peelBounds(UO->getSubExpr());
       const ValueDecl *G = guardedRoot(A);
       if (!G)
         continue;

@@ -28,6 +28,27 @@ const Expr *peel(const Expr *E) {
   }
 }
 
+const Expr *peelBounds(const Expr *E) {
+  for (unsigned I = 0; E && I < 16; ++I) {
+    E = E->IgnoreParenCasts();
+    if (const auto *O = dyn_cast<OpaqueValueExpr>(E); O && O->getSourceExpr())
+      E = O->getSourceExpr();
+    else if (const auto *P = dyn_cast<BoundsSafetyPointerPromotionExpr>(E))
+      E = P->getPointer();
+    else if (const auto *B = dyn_cast<BoundsCheckExpr>(E))
+      E = B->getGuardedExpr();
+    else if (const auto *B = dyn_cast<PredefinedBoundsCheckExpr>(E))
+      E = B->getGuardedExpr();
+    else if (const auto *M = dyn_cast<MaterializeSequenceExpr>(E))
+      E = M->getWrappedExpr();
+    else if (const auto *T = dyn_cast<TerminatedByFromIndexableExpr>(E))
+      E = T->getPointer();
+    else
+      return E;
+  }
+  return E;
+}
+
 /// What a pointer type promises a caller, beyond its C type: the ownership
 /// kind, and its bounds (with the parameters a count names, by position).
 std::string promise(QualType T) {

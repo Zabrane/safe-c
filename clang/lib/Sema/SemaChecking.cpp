@@ -17,6 +17,7 @@
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/ASTDiagnostic.h"
 #include "clang/AST/Attr.h"
+#include "clang/AST/SafeCTypes.h"
 #include "clang/AST/AttrIterator.h"
 #include "clang/AST/CharUnits.h"
 #include "clang/AST/Decl.h"
@@ -5410,18 +5411,7 @@ static void constSafeCSearchResult(Sema &S, CallExpr *TheCall,
                           "memrchr", "memmem", "strcasestr", "strnstr", "index",
                           "rindex"},
                          N)) {
-    const Expr *A = TheCall->getArg(0);
-    for (unsigned I = 0; I < 16; ++I) {
-      A = A->IgnoreParenCasts();
-      if (const auto *O = dyn_cast<OpaqueValueExpr>(A); O && O->getSourceExpr())
-        A = O->getSourceExpr();
-      else if (const auto *P = dyn_cast<BoundsSafetyPointerPromotionExpr>(A))
-        A = P->getPointer();
-      else if (const auto *T = dyn_cast<TerminatedByFromIndexableExpr>(A))
-        A = T->getPointer();
-      else
-        break;
-    }
+    const Expr *A = safec::peelBounds(TheCall->getArg(0));
     QualType T = A->getType();
     QualType Elem = T->isPointerType() ? T->getPointeeType()
                     : T->isArrayType() ? S.Context.getBaseElementType(T)

@@ -1052,43 +1052,13 @@ private:
     const Node *N = X->K == Val::Pointer ? node(X->Of) : nullptr;
     return N && N->K == Node::Static;
   }
-  /// D is a global, or a field or element of one, written by its name; or
-  /// errno ('(*__error())'), which is each thread's own.
-  static bool namedGlobal(Value D) {
-    for (unsigned I = 0; D && I < 16; ++I) {
-      mlir::Operation *Op = D.getDefiningOp();
-      if (!Op)
-        return false;
-      if (mlir::isa<cir::GetGlobalOp>(Op))
-        return true;
-      if (auto C = mlir::dyn_cast<cir::CallOp>(Op); C && C.getCallee())
-        return llvm::is_contained({"__error", "__errno_location", "___errno"},
-                                  cName(*C.getCallee()));
-      if (auto C = mlir::dyn_cast<cir::CastOp>(Op))
-        D = C.getSrc();
-      else if (auto M = mlir::dyn_cast<cir::GetMemberOp>(Op))
-        D = M.getAddr();
-      else if (Op->getName().getStringRef() == "cir.ptr_stride" ||
-               Op->getName().getStringRef() == "cir.get_element")
-        D = Op->getOperand(0);
-      else
-        return false;
-    }
-    return false;
-  }
-  /// V is (a part of) a '_Thread_local' variable, or a pointer known to be
-  /// one: '&tl', 'tl', '&tl[i]', '&st.b', or a value carrying the mark.
-  bool threadLocalValue(Value V) {
+  /// What an address is a part of: the operation that made it, under casts,
+  /// field and element addresses (an alloca, a global, a call, ...).
+  static Value addrRoot(Value V) {
     for (unsigned I = 0; V && I < 16; ++I) {
-      if (Val *X = val(V); X && X->ThreadLocal)
-        return true;
       mlir::Operation *D = V.getDefiningOp();
       if (!D)
-        return false;
-      if (auto G = mlir::dyn_cast<cir::GetGlobalOp>(D)) {
-        const VarDecl *VD = globalDecl(G);
-        return VD && VD->getTLSKind();
-      }
+        return V;
       if (auto C = mlir::dyn_cast<cir::CastOp>(D))
         V = C.getSrc();
       else if (auto M = mlir::dyn_cast<cir::GetMemberOp>(D))
@@ -1097,9 +1067,32 @@ private:
                D->getName().getStringRef() == "cir.get_element")
         V = D->getOperand(0);
       else
-        return false;
+        return V;
     }
-    return false;
+    return V;
+  }
+  /// D is a global, or a field or element of one, written by its name; or
+  /// errno ('(*__error())'), which is each thread's own.
+  static bool namedGlobal(Value D) {
+    mlir::Operation *Op = addrRoot(D).getDefiningOp();
+    if (Op && mlir::isa<cir::GetGlobalOp>(Op))
+      return true;
+    auto C = mlir::dyn_cast_or_null<cir::CallOp>(Op);
+    return C && C.getCallee() &&
+           llvm::is_contained({"__error", "__errno_location", "___errno"},
+                              cName(*C.getCallee()));
+  }
+  /// V is (a part of) a '_Thread_local' variable, or a value carrying the
+  /// mark (errno's address).
+  bool threadLocalValue(Value V) {
+    if (Val *X = val(V); X && X->ThreadLocal)
+      return true;
+    Value R = addrRoot(V);
+    if (Val *X = val(R); X && X->ThreadLocal)
+      return true;
+    auto G = R.getDefiningOp<cir::GetGlobalOp>();
+    const VarDecl *VD = G ? globalDecl(G) : nullptr;
+    return VD && VD->getTLSKind();
   }
   /// The type of the function pointer in a variable or a field.
   const FunctionProtoType *protoAt(Value Addr) const {
@@ -3228,23 +3221,7 @@ bool FunctionCheck::syncType(mlir::Type T) const {
 /// V points into a variable of this function (not shared with any thread):
 /// the address of a local, a field or element of one, or a cast of those.
 bool FunctionCheck::intoLocal(Value V) const {
-  for (unsigned I = 0; I < 16 && V; ++I) {
-    mlir::Operation *D = V.getDefiningOp();
-    if (!D)
-      return false;
-    if (mlir::isa<cir::AllocaOp>(D))
-      return true;
-    if (auto C = mlir::dyn_cast<cir::CastOp>(D))
-      V = C.getSrc();
-    else if (auto M = mlir::dyn_cast<cir::GetMemberOp>(D))
-      V = M.getAddr();
-    else if (D->getName().getStringRef() == "cir.ptr_stride" ||
-             D->getName().getStringRef() == "cir.get_element")
-      V = D->getOperand(0);
-    else
-      return false;
-  }
-  return false;
+  return addrRoot(V).getDefiningOp<cir::AllocaOp>() != nullptr;
 }
 
 void FunctionCheck::operation(mlir::Operation *Op) {
