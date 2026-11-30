@@ -15,7 +15,7 @@ static inline int args_flags(const char *__null_terminated a) {
 }
 
 /* Where 'name' is. */
-static inline int args_find(int argc, char *__null_terminated _Static const *__counted_by(argc) argv,
+static inline int args_find(int argc, const char *__null_terminated _Static const *__counted_by(argc) argv,
                             const char *__null_terminated name) {
   for (int i = 1; i < argc; i++) {
     if (strcmp(argv[i], name) == 0)
@@ -25,14 +25,14 @@ static inline int args_find(int argc, char *__null_terminated _Static const *__c
 }
 
 /* Where the value after 'name' is: argv[args_value(argc, argv, "--out")]. */
-static inline int args_value(int argc, char *__null_terminated _Static const *__counted_by(argc) argv,
+static inline int args_value(int argc, const char *__null_terminated _Static const *__counted_by(argc) argv,
                              const char *__null_terminated name) {
   int i = args_find(argc, argv, name);
   return i > 0 && i + 1 < argc ? i + 1 : 0;
 }
 
 /* The number after 'name'; STR_EMPTY if 'name' or its value is missing. */
-SAFEC_MUST_USE static inline enum str_number_error args_int(int argc, char *__null_terminated _Static const *__counted_by(argc) argv,
+SAFEC_MUST_USE static inline enum str_number_error args_int(int argc, const char *__null_terminated _Static const *__counted_by(argc) argv,
                                 const char *__null_terminated name, long *out) {
   int i = args_value(argc, argv, name);
   if (i == 0)

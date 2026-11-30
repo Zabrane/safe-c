@@ -120,7 +120,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 
 **Type attributes** (24): `PtrBidiIndexable`, `PtrIndexable`, `PtrSingle`, `PtrUnsafeIndexable`, `PtrTerminatedBy`, `PtrEndedBy`, `CountedBy`, `CountedByOrNull`, `SizedBy`, `SizedByOrNull`, `TypeNonNull`, `TypeNullable`, `TypeNullableResult`, `TypeNullUnspecified`, `AnnotateType`, `LifetimeBound`, `NoEscape`, `VectorSize`, `ExtVectorType`, `NoReturn`, `MayAlias`, `Mode`, `CDecl`, `NoThrow`
 
-**Errors** (91; the bounds, null and lifetime errors of Clang itself are not listed):
+**Errors** (92; the bounds, null and lifetime errors of Clang itself are not listed):
 
 | Rule | Message |
 |---|---|
@@ -162,6 +162,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `library-unchecked` | nothing says how much memory %0 accesses or keeps, so this call cannot be checked; use a checked function ('snprintf', 'fread', 'strtol'), or write one wrapper for it that checks its sizes, with the call itself in '__unsafe' |
 | `lock-field` | a lock's fields are used only by its lock and unlock functions (marked '__unsafe'); a write here races with every thread that takes the lock |
 | `lock-init` | %0 is a lock, and a lock that is not initialized may lock nothing; initialize it, as in '= MUTEX_INIT' |
+| `main-args-const` | the strings in %0 are read only, since any thread may be handed one; declare them 'const char', as in 'const char *__null_terminated _Static const *__counted_by(argc) argv', or write 'char **argv' |
 | `main-count` | the only count 'main' is given is 'argc' |
 | `nested-count` | %0 holds the count of another field, so replacing it whole would change that count unseen; assign its fields one by one |
 | `no-bounds-checks-needs-unsafe` | %0 is '_No_bounds_checks', which compiles it without run-time bounds checks; that is a promise only an audited function can make, so mark it '__unsafe' too (and say in a comment why every access is in bounds) |

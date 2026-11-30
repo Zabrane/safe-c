@@ -40,7 +40,7 @@ static struct counts count(FILE *f) {
   return n;
 }
 
-int main(int argc, char *__null_terminated *__counted_by(argc) argv) {
+int main(int argc, const char *__null_terminated *__counted_by(argc) argv) {
   struct shown s = {0, 0, 0};
   int i = 1;
   for (; i < argc && args_flags(argv[i]); i++)

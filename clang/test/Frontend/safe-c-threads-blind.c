@@ -20,6 +20,9 @@
 // RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/locale.c
 // RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/round8.c
 // RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/argv.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/mainconst.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/mainhelper.c
+// RUN: %clang -fsafe-c -c -o /dev/null -Xclang -verify %t/unavailable.c
 
 //--- common.h
 #define THREAD_NAME workers
@@ -233,6 +236,28 @@ void viewed(struct job3 *j) { j->p = all(tl, 4).p; } // expected-error {{a '_Sta
 int main(int argc, char **argv) {
   errno = 0;
   if (argc > 1)
-    argv[1][0] = 'x'; // expected-error {{this writes static data through a pointer, which any thread may hold}}
+    argv[1][0] = 'x'; // expected-error {{read-only variable is not assignable}}
   return 0;
 }
+
+//--- mainconst.c
+// main's argument strings are read only in every spelling (round 9: z14 wrote
+// them through a helper, z16 with memcpy).
+int main(int argc, char *__null_terminated _Static const *__counted_by(argc) argv) { // expected-error {{the strings in 'argv' are read only}}
+  return argc;
+}
+
+//--- mainhelper.c
+static void lower(char *s) { s[0] = 'a'; } // expected-note {{passing argument to parameter 's' here}}
+int main(int argc, char **argv) {
+  if (argc > 1)
+    lower(argv[1]); // expected-error {{passing 'const char *}}
+  return 0;
+}
+
+//--- unavailable.c
+// An unavailable library call gets the header's one error and is built as
+// usual: a failed call crashed code generation (round 9, z33).
+#include <string.h>
+void f(char *__counted_by(n) d, size_t n) { strcpy(d, "a"); } // expected-error {{'strcpy' is unavailable}}
+// expected-note@*:* {{has been explicitly marked unavailable here}}

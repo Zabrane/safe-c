@@ -5079,9 +5079,11 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
   }
   // Library functions: only those whose header says how much they access
   // through each pointer. (By name: ones checked elsewhere, or that keep
-  // nothing and access only what their types say.)
-  if (!FD->getBuiltinID() || !FD->getIdentifier() ||
-      !FD->getName().starts_with("__"))
+  // nothing and access only what their types say.) One the header made
+  // unavailable already has its error.
+  if (!FD->hasAttr<UnavailableAttr>() &&
+      (!FD->getBuiltinID() || !FD->getIdentifier() ||
+       !FD->getName().starts_with("__")))
     if (S.getSourceManager().isInSystemHeader(
             FD->getCanonicalDecl()->getLocation()) &&
         FD->isExternC() &&
@@ -5361,7 +5363,9 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
 /// already unchecked, lose nothing.
 static void checkSafeCUncheckedParams(Sema &S, CallExpr *TheCall,
                                       const FunctionDecl *FD) {
-  if (S.SourceMgr.isInSystemHeader(TheCall->getExprLoc()))
+  // (One error per call: the header's own, which names the replacement.)
+  if (S.SourceMgr.isInSystemHeader(TheCall->getExprLoc()) ||
+      FD->hasAttr<UnavailableAttr>())
     return;
   // The allocator never accesses the block through the pointer it is given
   // (realloc copies what the allocator itself recorded).

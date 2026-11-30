@@ -403,6 +403,10 @@ const SafeCDiagInfo SafeCDiagTable[] = {
     {"private-field", false,
      "%0 is a field of %1, which is '_Private': only its own '_Trusted' functions "
      "use its fields; call them instead"},
+    {"main-args-const", false,
+     "the strings in %0 are read only, since any thread may be handed one; "
+     "declare them 'const char', as in 'const char *__null_terminated _Static "
+     "const *__counted_by(argc) argv', or write 'char **argv'"},
     {"library-global", false,
      "%0 is a variable of the C library that any thread may change, so two "
      "threads could race on it; use it only inside '__unsafe' while one thread "
@@ -679,11 +683,11 @@ bool clang::checkSafeCUnsafeFunction(Sema &S, const FunctionDecl *F,
       !S.getSourceManager().isInSystemHeader(F->getLocation()))
     return false;
   // The header already made naming it an error that says what to use instead;
-  // the call's other checks would only repeat that it is unchecked.
-  if (F->hasAttr<UnavailableAttr>()) {
-    S.safeC().UnsafeCalls.push_back(Loc);
-    return true;
-  }
+  // the call's other checks skip it. The call itself is built as usual: a
+  // failed one would reach code generation, which still runs after this
+  // error (round 9: z33 crashed it).
+  if (F->hasAttr<UnavailableAttr>())
+    return false;
   for (const UnsafeFunction &U : UnsafeFunctions)
     if (F->getName() == U.Name) {
       // With no buffer it allocates one.

@@ -19,7 +19,7 @@ void clear(struct list *l) {
     free(n);
   }
 }
-int main(int argc, char *__null_terminated *__counted_by(argc) argv) {
+int main(int argc, const char *__null_terminated *__counted_by(argc) argv) {
   fprintf(stderr, "%d\n", argc);
   return argc > 1 ? puts(argv[1]) : 0;
 }

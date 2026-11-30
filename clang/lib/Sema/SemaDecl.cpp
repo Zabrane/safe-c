@@ -11980,13 +11980,16 @@ Sema::ActOnFunctionDeclarator(Scope *S, Declarator &D, DeclContext *DC,
     ParmVarDecl *Argc = Params[0], *Argv = Params[1];
     Expr *Count =
         BuildDeclRefExpr(Argc, Argc->getType(), VK_LValue, Argv->getLocation());
-    // The strings in argv are terminated: char *__null_terminated *.
+    // The strings in argv are terminated, and read only: const char
+    // *__null_terminated *. Any thread may be handed one (they live as long
+    // as the program), so a write would race (blind thread attack, rounds 8
+    // and 9: through helpers, memcpy, and merged pointers).
     QualType ArgvTy = Argv->getType();
     if (const auto *PT = ArgvTy->getAs<PointerType>();
         PT && PT->getPointeeType()->isPointerType() &&
         PT->getPointeeType()->getPointeeType()->isCharType() &&
         !PT->getPointeeType()->isValueTerminatedType()) {
-      QualType CharTy = PT->getPointeeType()->getPointeeType();
+      QualType CharTy = Context.getConstType(PT->getPointeeType()->getPointeeType());
       ExprResult Term = IntegerLiteral::Create(
           Context, llvm::APInt(Context.getIntWidth(Context.IntTy), 0),
           Context.IntTy, Argv->getLocation());
@@ -12013,6 +12016,43 @@ Sema::ActOnFunctionDeclarator(Scope *S, Declarator &D, DeclContext *DC,
       }
     }
   }
+  // main's argument strings written out in full must say they are read only
+  // (the forms above are made so): 'const char *__null_terminated _Static
+  // const *__counted_by(argc) argv' (round 9: z14-z72 wrote them).
+  if (getLangOpts().SafeC && NewFD->isMain())
+    for (unsigned I : {1u, 2u})
+      if (I < Params.size())
+        if (const auto *PT = Params[I]->getType()->getAs<PointerType>();
+            PT && PT->getPointeeType()->isPointerType()) {
+          QualType C = PT->getPointeeType()->getPointeeType();
+          if (C->isCharType() && !C.isConstQualified() &&
+              Params[I]->getType()->isCountAttributedType())
+            SafeCDiag(Params[I]->getLocation(), "main-args-const") << Params[I];
+        }
+  // main's third parameter, envp: its strings are read only too (round 8,
+  // y92).
+  if (getLangOpts().SafeC && NewFD->isMain() && Params.size() >= 3)
+    if (const auto *EP = Params[2]->getType()->getAs<PointerType>();
+        EP && EP->getPointeeType()->isPointerType() &&
+        EP->getPointeeType()->getPointeeType()->isCharType() &&
+        !EP->getPointeeType()->getPointeeType().isConstQualified()) {
+      QualType Inner = EP->getPointeeType();
+      const auto *IP = Inner->getAs<PointerType>();
+      QualType NewInner = Context.getQualifiedType(
+          Context.getPointerType(Context.getConstType(IP->getPointeeType()),
+                                 IP->getPointerAttributes()),
+          Inner.getQualifiers());
+      QualType NewEnvp = Context.getQualifiedType(
+          Context.getPointerType(NewInner, EP->getPointerAttributes()),
+          Params[2]->getType().getQualifiers());
+      Params[2]->setType(NewEnvp);
+      if (const auto *FPT = NewFD->getType()->getAs<FunctionProtoType>()) {
+        SmallVector<QualType, 4> ParamTys(FPT->param_types());
+        ParamTys[2] = NewEnvp;
+        NewFD->setType(Context.getFunctionType(FPT->getReturnType(), ParamTys,
+                                               FPT->getExtProtoInfo()));
+      }
+    }
 
   if (getLangOpts().BoundsSafety) {
     // This is a good place to make sure that no array parameter has decayed

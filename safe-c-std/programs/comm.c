@@ -32,7 +32,7 @@ static void comm(FILE *a, FILE *b, const int *__counted_by(3) show) {
   text_free(&y);
 }
 
-int main(int argc, char *__null_terminated *__counted_by(argc) argv) {
+int main(int argc, const char *__null_terminated *__counted_by(argc) argv) {
   int show[3] = {1, 1, 1};
   int i = 1;
   for (; i < argc && args_flags(argv[i]); i++)
