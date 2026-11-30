@@ -28,16 +28,16 @@ shows what they access.
 |---|---|
 | A pointer is to one object, or says its count; locals carry their bounds | core |
 | Every access is proven in bounds or checked, rows of 2-D arrays included | core |
-| A count changes only together with its pointer | - |
-| A string is terminated; a buffer passed as one is scanned within its bounds | - |
+| A count changes only together with its pointer | Count |
+| A string is terminated; a buffer passed as one is scanned within its bounds | core |
 
 ## 2. Memory is set before it is read
 
 | Rule | Lean |
 |---|---|
-| A local is set on every path before it is read | - |
+| A local is set on every path before it is read | core |
 | `malloc` memory starts zeroed; memory that does not (`realloc`, a VLA) holds no pointers | core (zeroed heap) |
-| A non-null pointer read from a field, element or global that was never set traps | - |
+| A non-null pointer read from a field, element or global that was never set traps | core |
 
 ## 3. A pointer is what its type says
 
@@ -55,8 +55,8 @@ shows what they access.
 | A field pointer is `_Owned`, `_Static`, `_Unchecked` or a function; a struct of borrows is a `_View` | Core (owners) |
 | A global holds no owner and no borrow | - |
 | An owner is moved by use; `_Take` moves one out of a field or variable, leaving null | Core |
-| An owner is freed, returned or handed on before it ends: at a return, when it is given another value, and when a loop declares it again. A pointer tested null (`if (!p)`, `p == NULL`) holds nothing. `(void)_Take(p)` lets one go on purpose (it leaks, which is not unsafe) | - |
-| A struct is freed after what its owning fields hold (each `_Take`n out, set to null, or never set since `calloc`); an owning field is given a value only when it holds nothing (`if (!n->next)`, or after `_Take`); a struct on the stack ends with its owning fields empty. A parameter marked `_Empties` is left that way, which is checked, and its callers know it. On an owner out parameter of a library function (`T *_Owned _Nullable *_Empties p`), the call frees `*p` and leaves it null, as `free(x); x = NULL;` would. Structs the struct embeds count; arrays of owners do not | - |
+| An owner is freed, returned or handed on before it ends: at a return, when it is given another value, and when a loop declares it again. A pointer tested null (`if (!p)`, `p == NULL`) holds nothing. `(void)_Take(p)` lets one go on purpose (it leaks, which is not unsafe) | Leak |
+| A struct is freed after what its owning fields hold (each `_Take`n out, set to null, or never set since `calloc`); an owning field is given a value only when it holds nothing (`if (!n->next)`, or after `_Take`); a struct on the stack ends with its owning fields empty. A parameter marked `_Empties` is left that way, which is checked, and its callers know it. On an owner out parameter of a library function (`T *_Owned _Nullable *_Empties p`), the call frees `*p` and leaves it null, as `free(x); x = NULL;` would. Structs the struct embeds count; arrays of owners do not | Leak |
 | A function that takes an owner always takes it | Core |
 | An owner out parameter, `T *_Owned _Nullable *p` (or `T *_Owned *p`), means what a pointer to a struct whose one field is that owner means. The callee reads `*p`, frees it with `free(_Take(*p))`, gives it a value when it holds nothing, and passes `p` on only to another owner out parameter; `p` is not copied or reassigned. The argument is `&x` for an `_Owned` local or parameter `x`, or the caller's own owner out parameter: not a global, not a field (pass the struct), not a borrow. No other argument of the call reaches what `x` owns. The call ends every borrow of what `x` owned; after it `x` holds null or an owner, so it is tested before use (unless `p`'s target is non-null) and freed or given away like any owner. A library function redeclared with one is checked the same way. No other pointer to a pointer is a parameter, except main's arguments and `_Unchecked` | Out ([OUTARGS.md](../safe-c-lean/OUTARGS.md) rules 14 `callEndsOwned`, 15 `ooutOwner`, 9 `argsApart`); not modeled: moves into or out of `*p`, and leaks |
 | `free` and the like take an owner; `realloc` takes it even when it fails | Core |
@@ -71,30 +71,30 @@ shows what they access.
 | Nothing can be changed through `const T *` that T owns | Core |
 | Two arguments do not reach the same owner if the call may change one | Core |
 | A returned borrow comes from the first borrowed parameter | Core |
-| A pointer to a local does not outlive its block | - |
+| A pointer to a local does not outlive its block | Own |
 | A `_View` is as if each of its pointers were a variable; behind a pointer it changes as `x = f(x)` | Core, CoreView (shape only) |
 | A call through a function pointer is a call to any function with its annotations | CoreIndirect (lemma) |
-| An `_Unchecked` pointer is followed only in a `_Trusted` function | - |
-| A pointer a library returns until the next call (`getenv`) ends at that call | - |
+| An `_Unchecked` pointer is followed only in a `_Trusted` function | Own |
+| A pointer a library returns until the next call (`getenv`) ends at that call | NextCall |
 
 ## 6. Files agree
 
 | Rule | Lean |
 |---|---|
-| The annotations of a shared function or global are the same in every file, or the program does not link | - |
-| A function pointer's type carries the function's promises | - |
+| The annotations of a shared function or global are the same in every file, or the program does not link | CoreLink |
+| A function pointer's type carries the function's promises | CoreLink |
 
 ## 7. Threads
 
 | Rule | Lean |
 |---|---|
 | Guarded data is reached only with its lock, and no pointer to it is kept | [THREADS.md](../safe-c-lean/THREADS.md) (S3, S4) |
-| Safe C's own lock checker: every path into a point holds the same locks; a function returns holding what its `_Requires`, `_Acquires` and `_Releases` say; a `_Requires` lock is held for the whole call; `main` takes none | - |
-| A call whose first borrowed argument is guarded data does not return a borrow (a pointer or a `_View`) | - |
+| Safe C's own lock checker: every path into a point holds the same locks; a function returns holding what its `_Requires`, `_Acquires` and `_Releases` say; a `_Requires` lock is held for the whole call; `main` takes none | Lock |
+| A call whose first borrowed argument is guarded data does not return a borrow (a pointer or a `_View`) | Lock |
 | A global lock starts as `MUTEX_INIT`, and its address goes only to a function that takes, gives back or requires a lock | - |
 | An `_Atomic` object is reached only by atomic operations: not `atomic_init`, and not as `void *` except to `free` | - |
 | A struct or union holding an `_Atomic` or a lock is not copied, assigned or cleared whole | - |
-| Guarded data is not passed to a function that gives back its lock (`_Releases`) | - |
+| Guarded data is not passed to a function that gives back its lock (`_Releases`) | Lock |
 | A variable of the C library that any thread may change (`optind`, `timezone`, `h_errno`) is used only in `__unsafe` | - |
 | A `_Private` struct's fields are used only by `_Trusted` functions (`thread.h`'s handles) | - |
 | A signal handler calls nothing but `write` and `_exit` | - |

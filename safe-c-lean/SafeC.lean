@@ -28,3 +28,12 @@ import SafeC.Thread
 import SafeC.ThreadSound
 import SafeC.ThreadHoles
 import SafeC.ThreadImplSound
+import SafeC.Leak
+import SafeC.LeakSound
+import SafeC.LeakHoles
+import SafeC.CoreLink
+import SafeC.Count
+import SafeC.NextCall
+import SafeC.Lock
+import SafeC.LockSound
+import SafeC.LockHoles
