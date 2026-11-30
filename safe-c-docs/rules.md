@@ -93,6 +93,8 @@ shows what they access.
 | A call whose first borrowed argument is guarded data does not return a borrow (a pointer or a `_View`) | - |
 | A global lock starts as `MUTEX_INIT`, and its address goes only to a function that takes, gives back or requires a lock | - |
 | An `_Atomic` object is reached only by atomic operations: not `atomic_init`, and not as `void *` except to `free` | - |
+| A struct or union holding an `_Atomic` or a lock is not copied, assigned or cleared whole | - |
+| Guarded data is not passed to a function that gives back its lock (`_Releases`) | - |
 | A variable of the C library that any thread may change (`optind`, `timezone`, `h_errno`) is used only in `__unsafe` | - |
 | A `_Private` struct's fields are used only by `_Trusted` functions (`thread.h`'s handles) | - |
 | A signal handler calls nothing but `write` and `_exit` | - |
@@ -118,7 +120,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 
 **Type attributes** (24): `PtrBidiIndexable`, `PtrIndexable`, `PtrSingle`, `PtrUnsafeIndexable`, `PtrTerminatedBy`, `PtrEndedBy`, `CountedBy`, `CountedByOrNull`, `SizedBy`, `SizedByOrNull`, `TypeNonNull`, `TypeNullable`, `TypeNullableResult`, `TypeNullUnspecified`, `AnnotateType`, `LifetimeBound`, `NoEscape`, `VectorSize`, `ExtVectorType`, `NoReturn`, `MayAlias`, `Mode`, `CDecl`, `NoThrow`
 
-**Errors** (89; the bounds, null and lifetime errors of Clang itself are not listed):
+**Errors** (91; the bounds, null and lifetime errors of Clang itself are not listed):
 
 | Rule | Message |
 |---|---|
@@ -152,6 +154,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `global-shared` | %0 can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one thread), '_Atomic', '_Guarded_by(lock)', 'const' if it never changes, or mark it '__unsafe' if one thread sets it before the others start |
 | `guard-not-shared` | %0 is guarded by a lock each thread has its own copy of, or that is not a global, so holding it keeps no other thread out; guard it with a global lock |
 | `guarded-address` | %0 is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&%0' directly to the function that needs it |
+| `guarded-released` | %0 is guarded by a lock that %1 gives back, so %1 could use this pointer after unlocking; pass a copy of the value, or keep the lock in the caller |
 | `guarded-result` | %0 is guarded by a lock, and this call returns a pointer that may be into it, which could be used after the lock is given back; read what you need under the lock, or pass it to a function that returns a number |
 | `init-override` | this replaces part of a value given whole earlier in the same braces, and the rest may depend on it; assign it after the declaration |
 | `library-field` | the fields of %0 belong to the library; use its functions |
@@ -184,6 +187,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `string-alias` | this buffer is checked for its terminator before the call, and %0 could change it after that; pass a string ('__null_terminated'), or a local array that no other argument can reach |
 | `string-result` | the result is a string inside a buffer that can still be changed; search a string ('__null_terminated'), or use 'str_find' (text.h) |
 | `switch-not-exhaustive` | this switch on '%0' does not handle %1, a tag value of the union it describes; add 'case %1:' (or 'default:') |
+| `sync-copy` | %0 holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its fields one by one with atomic operations |
 | `tag-address` | %0 is a tag: changing it through a pointer would leave the union holding another member's bytes; assign it by name, together with the member |
 | `tag-field-missing` | the union is tagged by '%0', but the struct has no field of that name; name the field that holds the tag, as in '_Tagged_by(kind)' |
 | `tag-field-type` | the tag '%0' must be an integer or enum field, so its value can say which member is live |

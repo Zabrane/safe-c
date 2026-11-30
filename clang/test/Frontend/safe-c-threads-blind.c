@@ -8,6 +8,8 @@
 // RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/kept.c
 // RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/lockaddr.c
 // RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/lockstore.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/round2.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/lockptr.c
 
 //--- common.h
 #define THREAD_NAME workers
@@ -65,10 +67,42 @@ void bump(long *p) _Requires(&lock) {
 #include <string.h>
 struct mutex lock = MUTEX_INIT;
 // Rewriting a lock while another thread holds it (g51).
-void wipe(void) { memset(&lock, 0, sizeof lock); } // expected-error {{'lock' is a lock: its address goes only to a function that takes or gives back a lock}}
+void wipe(void) { memset(&lock, 0, sizeof lock); } // expected-error {{'struct mutex' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole}}
 
 //--- lockstore.c
 #include "common.h"
 struct mutex lock = MUTEX_INIT;
 struct mutex fresh = MUTEX_INIT;
-void reset(void) { lock = fresh; } // expected-error {{is a lock: its address goes only to a function that takes or gives back a lock}}
+void reset(void) { lock = fresh; } // expected-error 2 {{'struct mutex' holds an '_Atomic' or a lock}}
+
+//--- lockptr.c
+#include "common.h"
+struct mutex lock = MUTEX_INIT;
+// A lock's address kept, where nothing says what is done with it.
+void f(void) {
+  struct mutex *q = &lock; // expected-error {{'lock' is a lock: its address goes only to a function that takes or gives back a lock}}
+  mutex_lock(q);
+  mutex_unlock(q);
+}
+
+//--- round2.c
+// Round 2 of the blind attack.
+#include "common.h"
+#include <stdatomic.h>
+#include <string.h>
+struct mutex lock = MUTEX_INIT;
+long hits _Guarded_by(lock);
+struct counters { _Atomic long a; _Atomic long b; };
+struct counters g;
+// A struct of atomics copied, assigned or cleared whole (r29, r30, r33).
+long copy(void) { struct counters c = g; return atomic_load(&c.a); } // expected-error {{holds an '_Atomic' or a lock, and copying, assigning or clearing it whole}}
+void assign(void) { struct counters z = {0}; g = z; } // expected-error 2 {{holds an '_Atomic' or a lock}}
+void clear(void) { memset(&g, 0, sizeof g); } // expected-error {{holds an '_Atomic' or a lock}}
+// A held lock overwritten through a '_Requires' parameter (r62).
+void reset(struct mutex *m) _Requires(m) { struct mutex z = MUTEX_INIT; *m = z; } // expected-error 2 {{holds an '_Atomic' or a lock}}
+// A '_Releases' callee given a borrow of what it unlocks (r13).
+static void bump(long *p) _Releases(&lock) { mutex_unlock(&lock); (*p)++; }
+void caller(void) {
+  mutex_lock(&lock);
+  bump(&hits); // expected-error {{hits is guarded by a lock that 'bump' gives back}}
+}

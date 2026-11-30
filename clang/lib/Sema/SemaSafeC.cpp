@@ -410,6 +410,13 @@ const SafeCDiagInfo SafeCDiagTable[] = {
     {"atomic-init", false,
      "'atomic_init' is not an atomic operation, so another thread's atomic "
      "access races with it; assign it ('x = 0;' is atomic) or use 'atomic_store'"},
+    {"sync-copy", false,
+     "%0 holds an '_Atomic' or a lock, and copying, assigning or clearing it "
+     "whole touches them without the atomic operations or the lock; use its "
+     "fields one by one with atomic operations"},
+    {"guarded-released", false,
+     "%0 is guarded by a lock that %1 gives back, so %1 could use this pointer "
+     "after unlocking; pass a copy of the value, or keep the lock in the caller"},
     {"lock-init", false,
      "%0 is a lock, and a lock that is not initialized may lock nothing; "
      "initialize it, as in '= MUTEX_INIT'"},
@@ -1126,7 +1133,29 @@ public:
         ME->getMemberDecl()->hasAttr<DependerDeclsAttr>())
       S.SafeCDiag(E->getExprLoc(), "nested-count") << ME->getMemberDecl();
   }
+  /// A struct or union holding an '_Atomic' or a lock: copying, assigning or
+  /// clearing it whole reads and writes those bytes without the atomics or
+  /// the lock (blind attack round 2, 2026-11-29: r29-r34, r89, r93, r94 copied
+  /// an all-atomic global; r62, r96 wrote over a held lock through a
+  /// '_Requires' parameter).
+  static bool syncRecord(const ASTContext &Ctx, QualType T, unsigned Depth = 0) {
+    T = Ctx.getBaseElementType(T);
+    const RecordDecl *RD = T->getAsRecordDecl();
+    if (!RD || Depth > 8)
+      return false;
+    if (RD->hasAttr<CapabilityAttr>())
+      return true;
+    RD = RD->getDefinition();
+    if (!RD)
+      return false;
+    return llvm::any_of(RD->fields(), [&](const FieldDecl *F) {
+      QualType FT = Ctx.getBaseElementType(F->getType());
+      return FT->isAtomicType() || syncRecord(Ctx, FT, Depth + 1);
+    });
+  }
   bool VisitBinaryOperator(BinaryOperator *BO) {
+    if (BO->getOpcode() == BO_Assign && syncRecord(S.Context, BO->getLHS()->getType()))
+      S.SafeCDiag(BO->getExprLoc(), "sync-copy") << BO->getLHS()->getType();
     // (Not the sums bounds safety makes of values it already has.)
     if (BO->isAdditiveOp() && BO->getType()->isAnyPointerType() &&
         !isa<OpaqueValueExpr>(BO->getLHS()->IgnoreParenCasts()) &&
@@ -1658,6 +1687,14 @@ public:
             !FromT->getPointeeType()->castAs<FunctionType>()->getNoReturnAttr())
           S.SafeCDiag(C->getExprLoc(), "fn-promise") << "'noreturn'" << ToT;
     }
+    // memset(&g, ...) of a struct holding atomics or a lock (r33, r34, r96).
+    if (QualType From = C->getSubExpr()->getType();
+        From->isPointerType() && C->getType()->isPointerType() &&
+        syncRecord(S.Context, From->getPointeeType()) &&
+        !S.Context.hasSameUnqualifiedType(From->getPointeeType(),
+                                          C->getType()->getPointeeType()) &&
+        !FreedArgs.contains(C))
+      S.SafeCDiag(C->getExprLoc(), "sync-copy") << From->getPointeeType();
     if (QualType From = C->getSubExpr()->getType();
         From->isPointerType() &&
         From->getPointeeType()->isAtomicType() &&
@@ -2205,7 +2242,44 @@ public:
   /// become 'void *' (memcpy and memset would touch it without atomics:
   /// blind attack 2026-11-29, g32, g33).
   llvm::SmallPtrSet<const Expr *, 4> FreedArgs;
+  /// '&hits' passed to a function that gives back the lock guarding it: the
+  /// callee unlocks and keeps using the pointer (round 2: r13, r56, r86, r88).
+  void checkGuardedRelease(CallExpr *Call) {
+    const FunctionDecl *F = Call->getDirectCallee();
+    if (!F)
+      return;
+    auto LockOf = [](const Expr *E) -> const Decl * {
+      E = E->IgnoreParenImpCasts();
+      if (const auto *U = dyn_cast<UnaryOperator>(E); U && U->getOpcode() == UO_AddrOf)
+        E = U->getSubExpr()->IgnoreParenImpCasts();
+      const auto *D = dyn_cast<DeclRefExpr>(E);
+      return D ? D->getDecl()->getCanonicalDecl() : nullptr;
+    };
+    llvm::SmallPtrSet<const Decl *, 2> Released;
+    for (const FunctionDecl *D : F->redecls())
+      for (const auto *A : D->specific_attrs<ReleaseCapabilityAttr>())
+        for (const Expr *L : A->args())
+          if (const Decl *LD = LockOf(L))
+            Released.insert(LD);
+    if (Released.empty())
+      return;
+    for (const Expr *Arg : Call->arguments()) {
+      const Expr *A = Arg->IgnoreParenImpCasts();
+      if (const auto *UO = dyn_cast<UnaryOperator>(A); UO && UO->getOpcode() == UO_AddrOf)
+        A = UO->getSubExpr();
+      const ValueDecl *G = guardedRoot(A);
+      if (!G)
+        continue;
+      for (const auto *GA : G->specific_attrs<GuardedByAttr>())
+        for (const Expr *L : GA->args())
+          if (const Decl *LD = LockOf(L); LD && Released.contains(LD)) {
+            S.SafeCDiag(Arg->getExprLoc(), "guarded-released") << G->getName() << F;
+            return;
+          }
+    }
+  }
   bool VisitCallExpr(CallExpr *Call) {
+    checkGuardedRelease(Call);
     if (const FunctionDecl *F = Call->getDirectCallee();
         F && F->getIdentifier() && F->getName() == "free" && Call->getNumArgs() == 1)
       for (const Expr *E = Call->getArg(0); E;) {
@@ -2299,6 +2373,9 @@ public:
   }
 
   bool VisitImplicitCastExpr(ImplicitCastExpr *ICE) {
+    if (ICE->getCastKind() == CK_LValueToRValue &&
+        syncRecord(S.Context, ICE->getType()))
+      S.SafeCDiag(ICE->getExprLoc(), "sync-copy") << ICE->getType();
     if (ICE->getCastKind() == CK_ArrayToPointerDecay) {
       // 'struct node *p = table;' keeps a pointer into a guarded array, as
       // '&table[0]' would (review 2026-11-29: '&table[1]' got past).
