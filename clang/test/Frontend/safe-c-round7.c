@@ -5,6 +5,7 @@
 // RUN: %clang -fsafe-c -fsyntax-only -Xclang -verify %t/sema.c
 // RUN: %clang -fsafe-c -O1 -S -emit-llvm -o - %t/arrow.c | FileCheck %s
 // RUN: %clang -fsafe-c -fsyntax-only -Xclang -verify %t/before.c
+// RUN: %clang -fsafe-c -fsyntax-only -Xclang -verify %t/knr.c
 
 //--- sema.c
 #include <stdlib.h>
@@ -30,3 +31,9 @@ void f(struct T *__counted_by(n) p, int n, int k) { (p + k)->y = 3; }
 [[gnu::alloc_size(1)]] void *_Owned _Nullable my(size_t a, size_t b) { return malloc(a); } // expected-error {{an earlier declaration of 'my' gives 'alloc_size' different sizes}}
 [[gnu::alloc_size(1)]] void *_Owned _Nullable same(size_t a);
 [[gnu::alloc_size(1)]] void *_Owned _Nullable same(size_t a) { return malloc(a); }
+
+//--- knr.c
+// Round 9: a K&R alloc_size definition crashed the call's bounds handling.
+#include <stdlib.h>
+[[gnu::alloc_size(1)]] char *_Owned _Nullable f(n) unsigned char n; { return malloc(n); } // expected-error {{a function definition without a prototype is deprecated}}
+int main(void) { char *_Owned _Nullable p = f(3); free(p); return 0; }

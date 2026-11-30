@@ -27274,6 +27274,11 @@ ExprResult Sema::ActOnBoundsSafetyCall(ExprResult Call) {
     auto *FDecl = CallE->getDirectCallee();
     if (!FDecl || !FDecl->getAttr<AllocSizeAttr>())
       return CallE;
+    // A call without a prototype (a K&R definition) has no parameter list to
+    // take the size from; it gets no bounds (Safe C blind round 9: an
+    // alloc_size index into the missing arguments asserted).
+    if (!FT->getAs<FunctionProtoType>())
+      return CallE;
   }
 
   Expr *ResultExpr = CallE;
