@@ -5140,6 +5140,13 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
             continue;
           QualType Pointee = T->getPointeeType();
           const RecordDecl *RD = Pointee->getAsRecordDecl();
+          // A struct a types file restated: each of its buffers has its
+          // length (mergeSafeCTypesRecord).
+          if (RD && llvm::any_of(RD->specific_attrs<AnnotateAttr>(),
+                                 [](const AnnotateAttr *A) {
+                                   return A->getAnnotation() == "safec_types";
+                                 }))
+            continue;
           // A handle: opaque, or made only by the library (FILE, DIR).
           if (RD && (!RD->getDefinition() ||
                      llvm::is_contained({"__sFILE", "_IO_FILE"}, RD->getName())))

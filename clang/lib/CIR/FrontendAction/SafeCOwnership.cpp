@@ -319,6 +319,20 @@ private:
     }
     return false;
   }
+  /// A library struct a types file restated with its fields annotated
+  /// (mergeSafeCTypesRecord).
+  bool typesRecord(mlir::Type T) const {
+    auto RT = mlir::dyn_cast<cir::RecordType>(T);
+    if (!RT || !RT.getName())
+      return false;
+    auto It = Records.find(RT.getName().getValue());
+    if (It == Records.end())
+      return false;
+    for (const auto *A : It->second->specific_attrs<AnnotateAttr>())
+      if (A->getAnnotation() == "safec_types")
+        return true;
+    return false;
+  }
   bool libraryRecord(mlir::Type T) const {
     auto RT = mlir::dyn_cast<cir::RecordType>(T);
     if (!RT || !RT.getName())
@@ -1926,8 +1940,10 @@ void FunctionCheck::load(cir::LoadOp Op) {
     return fail("a pointer loaded from static data has no rule");
   }
   if (auto M = Addr.getDefiningOp<cir::GetMemberOp>())
-    if (libraryRecord(pointee(M.getAddr().getType())))
-      return fail("a pointer in a library's struct has no rule");
+    if (libraryRecord(pointee(M.getAddr().getType())) &&
+        !typesRecord(pointee(M.getAddr().getType())))
+      return fail("a pointer in a library's struct has no rule; a types file can "
+                  "describe its fields (safe-c-docs/types.md)");
   if (ownerOutValue(Addr)) {
     Value P = Addr.getDefiningOp<cir::LoadOp>().getAddr();
     untested(P, Res, "'*" + Vars.lookup(P).Name + "'");
@@ -2148,11 +2164,13 @@ void FunctionCheck::store(cir::StoreOp Op) {
       return;
     if (!holdsFunction(T))
       return toUnchecked(V);
+    // Null is any function pointer's ('z_stream s = {0};' clears zalloc).
+    if (val(V) && val(V)->K == Val::Null)
+      return;
     const FunctionProtoType *Formal = protoAt(D);
     if (!Formal)
       return fail("a function pointer is stored where its type is not known");
-    if (!val(V) || val(V)->K != Val::Null)
-      functionArgument(V, Formal);
+    functionArgument(V, Formal);
     return;
   }
   if (inStaticField(D)) {

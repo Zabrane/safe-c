@@ -32,6 +32,22 @@ A program then writes `AVFrame *__single _Owned _Nullable f = av_frame_alloc();`
 the free, using `f` after it, or freeing it with `free()` does not compile. (`__single` because the library stores a
 plain pointer in `f`: a local pointer otherwise carries bounds.)
 
+A struct the library defines is described by restating it, field for field, with its pointers annotated. zlib's
+stream, in [zlib.h](../safe-c-types/zlib.h):
+
+```c
+struct _View z_stream_s {
+    z_const Bytef *_Nullable __counted_by(avail_in) next_in;
+    uInt     avail_in;
+    ...
+};
+```
+
+The compiler checks that every field has the library's name, type and size, and differs only in its annotations; then
+the library's own struct takes them. This is accepted in any C version, C89 to C23, and only for a struct from a system
+header, so the program itself stays plain C. Then `inflate` can be called from checked code: setting `avail_in`
+without `next_in` does not compile, and reading past `avail_out` stops at run time.
+
 ## Where safecc looks
 
 1. `~/.safe-c/types/`: your own, searched first, so it can add a library or replace a bundled file.
@@ -74,7 +90,7 @@ length larger than the buffer). `bash safe-c-types/check.sh` runs them; it is th
 
 ## Limits
 
-- **Struct fields** cannot be annotated from a types file, so a function that reads buffers through a struct the
-  library defines (zlib's `inflate` and its `z_stream`) is still rejected. Call it from a `_Trusted` wrapper.
+- **A struct whose buffer lengths are not a field** (FFmpeg's `AVFrame.data[i]`, `linesize[i]` bytes per row for a
+  number of rows) cannot be described; read it in a `_Trusted` function.
 - **`_Empties` owner out parameters** are for declarations only: a function body with one is not yet checked, so it must
   be `_Trusted`.

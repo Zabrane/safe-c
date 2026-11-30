@@ -14,6 +14,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "SafeCState.h"
+#include "TreeTransform.h"
 #include "clang/AST/Attr.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/Expr.h"
@@ -518,6 +519,102 @@ static const UnsafeFunction UnsafeFunctions[] = {
     {"atol", "is undefined for a number too big", "'strtol'"},
     {"atoll", "is undefined for a number too big", "'strtoll'"},
 };
+
+namespace {
+/// Moves a field's type from the types file's struct to the library's: the
+/// count in '__counted_by(size)' names the library's 'size'.
+struct FieldRebinder : TreeTransform<FieldRebinder> {
+  llvm::DenseMap<Decl *, Decl *> Map;
+  FieldRebinder(Sema &S) : TreeTransform(S) {}
+  bool AlwaysRebuild() { return true; }
+  Decl *TransformDecl(SourceLocation, Decl *D) {
+    auto It = Map.find(D);
+    return It != Map.end() ? It->second : D;
+  }
+  // The count names a field, which C only does inside an attribute: refer to
+  // the library's field directly rather than look the name up again.
+  ExprResult TransformDeclRefExpr(DeclRefExpr *E) {
+    auto It = Map.find(E->getDecl());
+    if (It == Map.end())
+      return E;
+    auto *F = cast<ValueDecl>(It->second);
+    return DeclRefExpr::Create(SemaRef.Context, E->getQualifierLoc(),
+                               E->getTemplateKeywordLoc(), F,
+                               E->refersToEnclosingVariableOrCapture(),
+                               E->getLocation(), F->getType(), E->getValueKind());
+  }
+};
+} // namespace
+
+bool clang::mergeSafeCTypesRecord(Sema &S, RecordDecl *Prev, RecordDecl *New) {
+  SourceManager &SM = S.getSourceManager();
+  if (!S.getLangOpts().SafeC || !Prev || !New || Prev->isUnion() != New->isUnion() ||
+      !SM.isInSystemHeader(Prev->getLocation()) ||
+      SM.isInSystemHeader(New->getLocation()))
+    return false;
+  ASTContext &Ctx = S.Context;
+  // Field for field: the same name, the same type but for what the pointers
+  // are annotated with, and the same size, so the library's layout stands.
+  auto Bare = [&](QualType T) {
+    return T.getDesugaredType(Ctx).getCanonicalType().getUnqualifiedType();
+  };
+  // A count or a pointer kind of the same size changes nothing in memory; what
+  // a pointer points to must be laid out the same all the way down.
+  auto SameLayout = [&](QualType A, QualType B) {
+    A = Ctx.getBaseElementType(A);
+    B = Ctx.getBaseElementType(B);
+    if (A->isPointerType() && B->isPointerType())
+      return Ctx.getTypeSize(A) == Ctx.getTypeSize(B) &&
+             Ctx.hasSameBoundsSafetyPointerLayout(A->getPointeeType(),
+                                                  B->getPointeeType());
+    return Ctx.hasSameBoundsSafetyPointerLayout(A, B);
+  };
+  SmallVector<std::pair<FieldDecl *, FieldDecl *>, 8> Pairs;
+  auto PI = Prev->field_begin(), PE = Prev->field_end();
+  auto NI = New->field_begin(), NE = New->field_end();
+  for (; PI != PE && NI != NE; ++PI, ++NI) {
+    QualType PT = PI->getType(), NT = NI->getType();
+    if (PI->getDeclName() != NI->getDeclName() ||
+        PI->isBitField() != NI->isBitField() ||
+        Ctx.getTypeSize(PT) != Ctx.getTypeSize(NT) ||
+        !SameLayout(PT, NT) ||
+        !Ctx.hasSimilarType(Bare(PT), Bare(NT)) ||
+        PT.getLocalQualifiers() != NT.getLocalQualifiers())
+      return false;
+    if (PI->isBitField() &&
+        PI->getBitWidthValue() != NI->getBitWidthValue())
+      return false;
+    Pairs.push_back({*PI, *NI});
+  }
+  if (PI != PE || NI != NE)
+    return false;
+  FieldRebinder R(S);
+  for (auto [P, N] : Pairs)
+    R.Map[N] = P;
+  for (auto [P, N] : Pairs) {
+    if (P->getType() == N->getType())
+      continue;
+    // From the type, not its source info: the bounds attributes change a
+    // field's type after its source info is made.
+    TypeSourceInfo *TSI =
+        R.TransformType(Ctx.getTrivialTypeSourceInfo(N->getType(), N->getLocation()));
+    if (!TSI)
+      return false;
+    P->setType(TSI->getType());
+    P->setTypeSourceInfo(TSI);
+    if (const auto *CAT = TSI->getType()->getAs<CountAttributedType>())
+      S.AttachDependerDeclsAttr(P, CAT, /*Level=*/0);
+  }
+  // Every field is described now, so the ownership checker reads its
+  // pointers as it does the program's own structs'.
+  Prev->addAttr(AnnotateAttr::CreateImplicit(Ctx, "safec_types", nullptr, 0));
+  // And what the types file says of the struct itself ('struct _View').
+  for (const auto *A : New->specific_attrs<AnnotateAttr>())
+    if (A->getAnnotation().starts_with("safec_"))
+      Prev->addAttr(AnnotateAttr::CreateImplicit(Ctx, A->getAnnotation(),
+                                                 nullptr, 0));
+  return true;
+}
 
 bool clang::checkSafeCUnsafeFunction(Sema &S, const FunctionDecl *F,
                                      SourceLocation Loc, ArrayRef<Expr *> Args) {

@@ -20729,9 +20729,15 @@ Sema::ActOnTag(Scope *S, unsigned TagSpec, TagUseKind TUK, SourceLocation KWLoc,
                 // check in C11 6.2.7/1 (or 6.1.2.6/1 in C89).
                 NamedDecl *Hidden = nullptr;
                 bool HiddenDefVisible = false;
+                // (Safe C: a types file restates a system header's struct
+                // to annotate its fields, in any C version; see
+                // ActOnDuplicateDefinition.)
                 if (SkipBody && (isRedefinitionAllowedFor(Def, NameLoc, &Hidden,
                                                           HiddenDefVisible) ||
-                                 getLangOpts().C23)) {
+                                 getLangOpts().C23 ||
+                                 (getLangOpts().SafeC &&
+                                  SourceMgr.isInSystemHeader(Def->getLocation()) &&
+                                  !SourceMgr.isInSystemHeader(NameLoc)))) {
                   // There is a definition of this tag, but it is not visible.
                   // We explicitly make use of C++'s one definition rule here,
                   // and assume that this definition is identical to the hidden
@@ -21168,6 +21174,14 @@ void Sema::ActOnTagStartDefinition(Scope *S, Decl *TagD) {
 
 bool Sema::ActOnDuplicateDefinition(Scope *S, Decl *Prev,
                                     SkipBodyInfo &SkipBody) {
+  // Safe C: a types file restates a library struct with its pointers
+  // annotated; the library's fields take the annotations.
+  if (getLangOpts().SafeC &&
+      mergeSafeCTypesRecord(*this, dyn_cast<RecordDecl>(Prev),
+                            dyn_cast_or_null<RecordDecl>(SkipBody.New))) {
+    makeMergedDefinitionVisible(SkipBody.Previous);
+    return true;
+  }
   if (!hasStructuralCompatLayout(Prev, SkipBody.New))
     return false;
 

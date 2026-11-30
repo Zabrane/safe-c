@@ -197,11 +197,19 @@ public:
   const RecordDecl *view(QualType T) const {
     const RecordDecl *RD = T->getAsRecordDecl();
     RD = RD ? RD->getDefinition() : nullptr;
-    if (RD && mine(RD))
+    if (RD && (mine(RD) || restated(RD)))
       for (const auto *A : RD->specific_attrs<AnnotateAttr>())
         if (A->getAnnotation() == "safec_view")
           return RD;
     return nullptr;
+  }
+  /// A library struct a types file restated with its fields annotated
+  /// (mergeSafeCTypesRecord): described as fully as the program's own.
+  static bool restated(const RecordDecl *RD) {
+    return RD && llvm::any_of(RD->specific_attrs<AnnotateAttr>(),
+                              [](const AnnotateAttr *A) {
+                                return A->getAnnotation() == "safec_types";
+                              });
   }
   static unsigned pointersIn(const RecordDecl *RD) {
     return llvm::count_if(RD->fields(), [](const FieldDecl *F) {
