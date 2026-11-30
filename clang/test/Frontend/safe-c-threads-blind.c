@@ -18,6 +18,8 @@
 // RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/round7.c
 // RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/crash.c
 // RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/locale.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/round8.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/argv.c
 
 //--- common.h
 #define THREAD_NAME workers
@@ -214,3 +216,23 @@ const char *_Nullable __null_terminated get(void) { return setlocale(LC_NUMERIC,
 #include <stdlib.h>
 struct job2 { size_t n; char *_Owned _Nullable __counted_by(n) buf; };
 void f(struct job2 *j) { char *__counted_by(64) b = j->buf ? j->buf : 0; b[0] = 1; } // expected-error {{dereference of nullable pointer}} expected-note {{}}
+
+//--- round8.c
+// Round 8 of the blind attack.
+#include "common.h"
+struct job3 { long *_Static _Nullable p; };
+struct _View span { long *__counted_by(n) p; int n; };
+static struct span all(long *__counted_by(k) b, int k) { struct span s = { b, k }; return s; }
+static _Thread_local long tl[4];
+// A thread's own storage through a returned '_View' is not '_Static' (y20).
+void viewed(struct job3 *j) { j->p = all(tl, 4).p; } // expected-error {{a '_Static' field holds only literals}}
+
+//--- argv.c
+// main's argument strings are read only: a thread may be handed them (y88).
+#include <errno.h>
+int main(int argc, char **argv) {
+  errno = 0;
+  if (argc > 1)
+    argv[1][0] = 'x'; // expected-error {{this writes static data through a pointer, which any thread may hold}}
+  return 0;
+}

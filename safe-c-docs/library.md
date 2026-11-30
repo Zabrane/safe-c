@@ -16,7 +16,7 @@ What `conn_open` returns is an owner, and only `conn_close` may free it. Freeing
 `pclose` on what `fopen` returned.
 
 <!-- generated:libc -->
-Each is a compile error that says what to use (75 functions):
+Each is a compile error that says what to use (76 functions):
 
 | Function | Why | Use instead |
 |---|---|---|
@@ -47,7 +47,7 @@ Each is a compile error that says what to use (75 functions):
 | `rand` | uses one generator the whole program shares | `rand_r`, or `arc4random` |
 | `srand` | seeds one generator the whole program shares | `rand_r`, or `arc4random` |
 | `random` | uses one generator the whole program shares | `arc4random` |
-| `srandom` | seeds one generator the whole program shares | `arc4random` |
+| `srandom`, `sranddev` | seeds one generator the whole program shares | `arc4random` |
 | `drand48` | uses one generator the whole program shares | `erand48` with a state of your own |
 | `lrand48` | uses one generator the whole program shares | `nrand48` with a state of your own |
 | `mrand48` | uses one generator the whole program shares | `jrand48` with a state of your own |

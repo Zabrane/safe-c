@@ -528,6 +528,7 @@ static const UnsafeFunction UnsafeFunctions[] = {
     {"srand", "seeds one generator the whole program shares", "'rand_r', or 'arc4random'"},
     {"random", "uses one generator the whole program shares", "'arc4random'"},
     {"srandom", "seeds one generator the whole program shares", "'arc4random'"},
+    {"sranddev", "seeds one generator the whole program shares", "'arc4random'"},
     {"drand48", "uses one generator the whole program shares", "'erand48' with a state of your own"},
     {"lrand48", "uses one generator the whole program shares", "'nrand48' with a state of your own"},
     {"mrand48", "uses one generator the whole program shares", "'jrand48' with a state of your own"},
