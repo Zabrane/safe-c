@@ -9040,10 +9040,19 @@ ExprResult InitializationSequence::Perform(Sema &S,
                   IncompatibleNonValueTerminatedToValueTerminatedPointer) {
         // Still insert the checked conversion (so the plain bounds-safety
         // error does not follow), but say why a retaining callee is wrong.
-        if (!SafeCCallScoped && SafeCParm)
+        if (!SafeCCallScoped && SafeCParm) {
+          // A local pointer variable passed here usually holds a literal:
+          // declaring it a string is the fix that always works.
+          const auto *Var = dyn_cast<DeclRefExpr>(
+              InitialCurInit.get()->IgnoreParenImpCasts());
+          const auto *VD = Var ? dyn_cast<VarDecl>(Var->getDecl()) : nullptr;
+          bool Local = VD && VD->hasLocalStorage() &&
+                       VD->getType()->isPointerType();
           S.Diag(InitialCurInit.get()->getExprLoc(),
                  diag::warn_safe_c_string_retained)
-              << SafeCParm << InitialCurInit.get()->getSourceRange();
+              << SafeCParm << Local << (Local ? VD->getName() : StringRef())
+              << InitialCurInit.get()->getSourceRange();
+        }
         const auto *VTT = Step->Type->getAs<ValueTerminatedType>();
         // An array argument (char buf[N]) has not decayed yet; decaying it
         // gives the bounds-carrying pointer the conversion needs.

@@ -13,6 +13,14 @@ int length(const char *__null_terminated s __attribute__((noescape)));
 
 void f(void) {
   char buf[8] = "abc";
-  retain(buf); // expected-error {{'s' may keep the pointer, and a later write to the buffer could erase the terminator; mark 's' 'noescape'}}
+  retain(buf); // expected-error {{'s' may keep the pointer, and a later write to the buffer could erase the terminator; mark 's' '_Noescape'}}
   (void)length(buf);
+}
+
+// A local pointer passed on: the message offers declaring it a string.
+void g(char *_Nullable __single p) {
+  char buf[4] = "ab";
+  char *q = buf;
+  retain(q); // expected-error {{declare 'q' as a string ('const char *__null_terminated q') if it only ever holds strings, mark 's' '_Noescape'}}
+  (void)p;
 }

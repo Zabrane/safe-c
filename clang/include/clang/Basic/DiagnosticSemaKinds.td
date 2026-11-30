@@ -13429,8 +13429,10 @@ def note_safe_c_void_pointer_cast_fix : Note<
 def warn_safe_c_string_retained : Warning<
   "a buffer passed as a terminated string is checked for its terminator only "
   "for the call, but %0 may keep the pointer, and a later write to the buffer "
-  "could erase the terminator; mark %0 'noescape' if the function does not "
-  "keep it, or pass a string the callee can own (strdup)">,
+  "could erase the terminator; %select{|declare '%2' as a string ('const char "
+  "*__null_terminated %2') if it only ever holds strings, }1mark %0 "
+  "'_Noescape' if the function does not keep it, or pass a string the callee "
+  "can own (strdup)">,
   InGroup<SafeCConst>, DefaultError;
 def warn_safe_c_cast_away_const : Warning<
   "casting %0 to %1 removes 'const', so memory that must not change (a const "
