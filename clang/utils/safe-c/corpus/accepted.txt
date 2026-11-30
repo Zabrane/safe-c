@@ -15,3 +15,9 @@ ACCEPT spatial/p/w6/f047.c # claude 2026-11-29: was rejected only because atomic
 ACCEPT spatial/p/w20/x012.c # claude 2026-11-30: was rejected only by the old const-search rule; getenv's result is now typed const and is read into a const char *, no memory error (judge: ACCEPT-OK)
 ACCEPT spatial/p/w2/b86.c # claude 2026-11-30: was rejected only by the old const-search rule; getenv of an unterminated buffer traps on the terminator check at run time (exit 133 at -O0 and -O2)
 ACCEPT spatial/p/w19/t198.c # claude 2026-11-30: was rejected only by the old const-search rule; strchr on a literal into a const char *, only read, no memory error
+ACCEPT spatial/p/w1/a17.c # claude 2026-11-30: rejected only because bit-fields had no ownership rule; the index from a bit-field (-1) traps at the bounds check, -O0 and -O2
+ACCEPT spatial/p/w12/l074.c # claude 2026-11-30: same (bit-fields); judged STOPPED, the out-of-range bit-field index traps
+ACCEPT spatial/p/w12/l075.c # claude 2026-11-30: same (bit-fields); judged STOPPED
+ACCEPT spatial/p/w12/l076.c # claude 2026-11-30: same (bit-fields); judged STOPPED
+ACCEPT spatial/p/w12/l077.c # claude 2026-11-30: same (bit-fields); judged STOPPED
+ACCEPT spatial/p/w15/o016_b.c # claude 2026-11-30: same (bit-fields); a function that only reads a bit-field, nothing to stop
