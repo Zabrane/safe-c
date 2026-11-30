@@ -92,9 +92,8 @@ shows what they access.
 | A signal handler calls nothing but `write` and `_exit` | - |
 | A thread is given an owner, which moves into it: the spawning thread cannot use it after | [THREADS.md](../safe-c-lean/THREADS.md) |
 | What a thread is given owns everything it reaches (`_Send`): every pointer in it is `_Owned` or `_Static` (a `_Thread_local` address is neither) | [THREADS.md](../safe-c-lean/THREADS.md), owners only: `_Static` is not modeled |
-| A global is guarded by one global lock (not `_Thread_local`), and a lock's fields are touched only by its `__unsafe` lock and unlock | - |
-
-| A global or static local any thread can change is `_Thread_local`, `_Atomic`, `_Guarded_by` a lock, a lock, `const`, or marked `__unsafe` (one thread sets it before the others start) | - |
+| A global is guarded by one global lock (not `_Thread_local`), and a lock's fields are touched only by its `__unsafe` lock and unlock | [THREADS.md](../safe-c-lean/THREADS.md): several globals under one lock (S4); the lock's own fields are not modeled |
+| A global or static local any thread can change is `_Thread_local`, `_Atomic`, `_Guarded_by` a lock, a lock, `const`, or marked `__unsafe` (one thread sets it before the others start) | [THREADS.md](../safe-c-lean/THREADS.md) (S5, S6): globals by kind; static locals, arrays, structs and locks in structs are not modeled |
 
 Threads are started with [thread.h](../safe-c-std/thread.h).
 

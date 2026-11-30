@@ -79,6 +79,7 @@ clang/utils/safe-c/check-all.sh lit corpus   # just these
 | `ports` | Ported libraries build and pass their own tests |
 | `headers` | The two copies of `safec.h` match |
 | `lean` | The Lean model builds, every file is imported, and no proof is skipped (`sorry`, `axiom`, ...) |
+| `races` | Thread programs Safe C accepts show no data race under ThreadSanitizer, and racy ones are rejected (and do race when built as plain C) |
 
 Run the narrowest gate while you work (one lit test: `build.noindex/bin/llvm-lit -v clang/test/Sema/safe-c-union.c`), and every
 gate before you open a pull request.

@@ -3130,6 +3130,25 @@ void FunctionCheck::operation(mlir::Operation *Op) {
   }
   if (N == "var_annotation" || N.starts_with("lifetime.start"))
     return;
+  // atomic_fetch_add(&n, 1), atomic_exchange, compare-exchange, test-and-set:
+  // a read and a write of a number through a pointer that must be live, as
+  // '*p += 1' is. (An atomic pointer value would copy or replace a pointer
+  // unseen, so it has no rule.)
+  if (N == "atomic.fetch" || N == "atomic.xchg" || N == "atomic.cmpxchg" ||
+      N == "atomic.test_and_set" || N == "atomic.clear") {
+    for (mlir::Value O : Op->getOperands().drop_front())
+      if (isPtr(O.getType()))
+        return fail("an atomic pointer has no ownership rule; keep an index, or an "
+                    "'_Atomic' number");
+    for (mlir::Type T : Op->getResultTypes())
+      if (isPtr(T))
+        return fail("an atomic pointer has no ownership rule; keep an index, or an "
+                    "'_Atomic' number");
+    base(Op->getOperand(0), "written");
+    return;
+  }
+  if (N == "atomic.fence")
+    return;
   // No pointer goes in or out, so it can neither free nor keep one.
   auto Holds = [&](mlir::Type T) { return isPtr(T) || mlir::isa<cir::RecordType>(T); };
   if (Op->getNumSuccessors() || Op->getNumRegions() ||

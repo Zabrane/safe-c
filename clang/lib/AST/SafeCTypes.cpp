@@ -219,6 +219,20 @@ std::string signature(const ValueDecl *VD) {
   return Out;
 }
 
+/// Every byte of T is changed only atomically: an '_Atomic' type, or a struct
+/// (atomic_flag) whose fields all are.
+static bool allAtomic(const ASTContext &Ctx, QualType T) {
+  T = Ctx.getBaseElementType(T);
+  if (T->isAtomicType())
+    return true;
+  const RecordDecl *RD = T->getAsRecordDecl();
+  if (!RD || !RD->getDefinition() || RD->field_empty())
+    return false;
+  return llvm::all_of(RD->getDefinition()->fields(), [&](const FieldDecl *F) {
+    return !F->isBitField() && allAtomic(Ctx, F->getType());
+  });
+}
+
 bool sharedGlobal(const VarDecl *VD) {
   if (!VD->hasGlobalStorage() || VD->getTLSKind() ||
       VD->isThisDeclarationADefinition() == VarDecl::DeclarationOnly ||
@@ -233,7 +247,7 @@ bool sharedGlobal(const VarDecl *VD) {
         return false;
   QualType T = VD->getASTContext().getBaseElementType(VD->getType());
   const RecordDecl *RD = T->getAsRecordDecl();
-  return !T.isConstQualified() && !T->isAtomicType() &&
+  return !T.isConstQualified() && !allAtomic(VD->getASTContext(), T) &&
          !(RD && RD->hasAttr<CapabilityAttr>());
 }
 

@@ -199,7 +199,7 @@ Every annotation: [annotations](annotations.md). Every rule: [rules](rules.md) (
 |---|---|
 | **Rules proved, compiler tested** | the rules are proved sound in Lean 4 ([safe-c-lean](../safe-c-lean)): pointer kinds and bounds, ownership (owned, borrowed, `free`, `realloc`, stack scopes, views) and out arguments; that clang follows them is tested, not proved |
 | **Attacked four times** | blind attacks found 34, 32, 33, then 19 root causes; the second attack's 105 programs are in the `holes` gate, and none gets past (the last, an `atomic_store` through an unchecked `_Nullable` pointer, was closed 2026-11-29); the fixes and the later rules have not been attacked |
-| **Threads** | a thread gets a job it owns, with no borrows in it ([`thread.h`](../safe-c-std/thread.h)); shared data is reached only under its `_Guarded_by` lock; a global any thread could change is `_Thread_local`, `_Atomic`, guarded, `const` or `__unsafe` |
+| **Threads** | a thread gets a job it owns, with no borrows in it ([`thread.h`](../safe-c-std/thread.h)); shared data is reached only under its `_Guarded_by` lock; a global any thread could change is `_Thread_local`, `_Atomic`, guarded, `const` or `__unsafe`; the `races` gate runs accepted thread programs under ThreadSanitizer and checks racy ones are rejected |
 | **Containers** | `vec.h` holds owners (`VEC_OWNED`); `map.h` holds plain data |
 | **Heap contents** | `malloc` and `realloc` return zeroed bytes; a block another library allocated (`strdup` in libc) can still bring a few stale bytes of slack through a `realloc` |
 | **Platform** | macOS (arm64) with Apple's SDK; Linux builds, but glibc's headers have no annotations |
