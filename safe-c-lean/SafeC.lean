@@ -37,3 +37,8 @@ import SafeC.NextCall
 import SafeC.Lock
 import SafeC.LockSound
 import SafeC.LockHoles
+import SafeC.GlobalOwn
+import SafeC.Atomic
+import SafeC.LibVar
+import SafeC.Private
+import SafeC.Signal

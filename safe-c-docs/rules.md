@@ -54,7 +54,7 @@ shows what they access.
 | Rule | Lean |
 |---|---|
 | A field pointer is `_Owned`, `_Static`, `_Unchecked` or a function; a struct of borrows is a `_View` | Core (owners) |
-| A global holds no owner and no borrow | - |
+| A global holds no owner and no borrow | GlobalOwn |
 | An owner is moved by use; `_Take` moves one out of a field or variable, leaving null | Core |
 | An owner is freed, returned or handed on before it ends: at a return, when it is given another value, and when a loop declares it again. A pointer tested null (`if (!p)`, `p == NULL`) holds nothing. `(void)_Take(p)` lets one go on purpose (it leaks, which is not unsafe) | Leak |
 | A struct is freed after what its owning fields hold (each `_Take`n out, set to null, or never set since `calloc`); an owning field is given a value only when it holds nothing (`if (!n->next)`, or after `_Take`); a struct on the stack ends with its owning fields empty. A parameter marked `_Empties` is left that way, which is checked, and its callers know it. On an owner out parameter of a library function (`T *_Owned _Nullable *_Empties p`), the call frees `*p` and leaves it null, as `free(x); x = NULL;` would. Structs the struct embeds count; arrays of owners do not | Leak |
@@ -92,13 +92,13 @@ shows what they access.
 | Guarded data is reached only with its lock, and no pointer to it is kept | [THREADS.md](../safe-c-lean/THREADS.md) (S3, S4) |
 | Safe C's own lock checker: every path into a point holds the same locks; a function returns holding what its `_Requires`, `_Acquires` and `_Releases` say; a `_Requires` lock is held for the whole call; `main` takes none | Lock |
 | A call whose first borrowed argument is guarded data does not return a borrow (a pointer or a `_View`) | Lock |
-| A global lock starts as `MUTEX_INIT`, and its address goes only to a function that takes, gives back or requires a lock | - |
-| An `_Atomic` object is reached only by atomic operations: not `atomic_init`, and not as `void *` except to `free` | - |
-| A struct or union holding an `_Atomic` or a lock is not copied, assigned or cleared whole | - |
+| A global lock starts as `MUTEX_INIT`, and its address goes only to a function that takes, gives back or requires a lock | Atomic |
+| An `_Atomic` object is reached only by atomic operations: not `atomic_init`, and not as `void *` except to `free` | Atomic |
+| A struct or union holding an `_Atomic` or a lock is not copied, assigned or cleared whole | Atomic |
 | Guarded data is not passed to a function that gives back its lock (`_Releases`) | Lock |
-| A variable of the C library that any thread may change (`optind`, `timezone`, `h_errno`) is used only in `__unsafe` | - |
-| A `_Private` struct's fields are used only by `_Trusted` functions (`thread.h`'s handles) | - |
-| A signal handler calls nothing but `write` and `_exit` | - |
+| A variable of the C library that any thread may change (`optind`, `timezone`, `h_errno`) is used only in `__unsafe` | LibVar |
+| A `_Private` struct's fields are used only by `_Trusted` functions (`thread.h`'s handles) | Private |
+| A signal handler calls nothing but `write` and `_exit` | Signal |
 | A thread is given an owner, which moves into it: the spawning thread cannot use it after | [THREADS.md](../safe-c-lean/THREADS.md) |
 | What a thread is given owns everything it reaches (`_Send`): every pointer in it is `_Owned` or `_Static` (a `_Thread_local` address is neither) | [THREADS.md](../safe-c-lean/THREADS.md), owners only: `_Static` is not modeled |
 | A global is guarded by one global lock (not `_Thread_local`), and a lock's fields are touched only by its `__unsafe` lock and unlock | [THREADS.md](../safe-c-lean/THREADS.md): several globals under one lock (S4); the lock's own fields are not modeled |
