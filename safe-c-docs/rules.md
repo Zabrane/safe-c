@@ -56,7 +56,7 @@ shows what they access.
 | A global holds no owner and no borrow | - |
 | An owner is moved by use; `_Take` moves one out of a field or variable, leaving null | Core |
 | An owner is freed, returned or handed on before it ends: at a return, when it is given another value, and when a loop declares it again. A pointer tested null (`if (!p)`, `p == NULL`) holds nothing. `(void)_Take(p)` lets one go on purpose (it leaks, which is not unsafe) | - |
-| A struct is freed after what its owning fields hold (each `_Take`n out, set to null, or never set since `calloc`); an owning field is given a value only when it holds nothing (`if (!n->next)`, or after `_Take`); a struct on the stack ends with its owning fields empty. A parameter marked `_Empties` is left that way, which is checked, and its callers know it. Structs the struct embeds count; arrays of owners do not | - |
+| A struct is freed after what its owning fields hold (each `_Take`n out, set to null, or never set since `calloc`); an owning field is given a value only when it holds nothing (`if (!n->next)`, or after `_Take`); a struct on the stack ends with its owning fields empty. A parameter marked `_Empties` is left that way, which is checked, and its callers know it. On an owner out parameter of a library function (`T *_Owned _Nullable *_Empties p`), the call frees `*p` and leaves it null, as `free(x); x = NULL;` would. Structs the struct embeds count; arrays of owners do not | - |
 | A function that takes an owner always takes it | Core |
 | An owner out parameter, `T *_Owned _Nullable *p` (or `T *_Owned *p`), means what a pointer to a struct whose one field is that owner means. The callee reads `*p`, frees it with `free(_Take(*p))`, gives it a value when it holds nothing, and passes `p` on only to another owner out parameter; `p` is not copied or reassigned. The argument is `&x` for an `_Owned` local or parameter `x`, or the caller's own owner out parameter: not a global, not a field (pass the struct), not a borrow. No other argument of the call reaches what `x` owns. The call ends every borrow of what `x` owned; after it `x` holds null or an owner, so it is tested before use (unless `p`'s target is non-null) and freed or given away like any owner. A library function redeclared with one is checked the same way. No other pointer to a pointer is a parameter, except main's arguments and `_Unchecked` | Out ([OUTARGS.md](../safe-c-lean/OUTARGS.md) rules 14 `callEndsOwned`, 15 `ooutOwner`, 9 `argsApart`); not modeled: moves into or out of `*p`, and leaks |
 | `free` and the like take an owner; `realloc` takes it even when it fails | Core |
@@ -113,10 +113,11 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 
 **Type attributes** (24): `PtrBidiIndexable`, `PtrIndexable`, `PtrSingle`, `PtrUnsafeIndexable`, `PtrTerminatedBy`, `PtrEndedBy`, `CountedBy`, `CountedByOrNull`, `SizedBy`, `SizedByOrNull`, `TypeNonNull`, `TypeNullable`, `TypeNullableResult`, `TypeNullUnspecified`, `AnnotateType`, `LifetimeBound`, `NoEscape`, `VectorSize`, `ExtVectorType`, `NoReturn`, `MayAlias`, `Mode`, `CDecl`, `NoThrow`
 
-**Errors** (83; the bounds, null and lifetime errors of Clang itself are not listed):
+**Errors** (84; the bounds, null and lifetime errors of Clang itself are not listed):
 
 | Rule | Message |
 |---|---|
+| `address-of-wide-local` | the address of %0 is passed where a pointer to one element is stored, so %0 must be one too; declare it '__single' (as in 'T *__single _Owned _Nullable x') |
 | `alloc-pointers` | the memory %0 returns is not zeroed, and %1 holds pointers, which would be garbage; use 'calloc' (or 'malloc', which Safe C zeroes) |
 | `alloca` | 'alloca' is checked only with a constant size and in a function with no variable-length array; use a fixed-size array, or 'malloc' and 'free' |
 | `atomic-cast` | a pointer to an '_Atomic' object used as a plain pointer makes unsynchronized accesses; keep the '_Atomic' type |

@@ -526,6 +526,14 @@ public:
                   "' is a borrow, which this thread could free while the other "
                   "uses it; make it '_Owned' (or '_Static' for constant data)");
       }
+      // The checker does not yet prove a body leaves '*p' null, so only a
+      // declaration (a library's contract) or a '_Trusted' function says it.
+      if (ownerOut(T) && pointerKind(T) == "empties" && FD->hasBody() &&
+          !trusted(FD))
+        Bad(P->getLocation(),
+            "an '_Empties' owner out parameter is not yet checked in a "
+            "function body; mark the function '_Trusted', or free '*" +
+                P->getName() + "' and set it to NULL in the caller");
       if (T->isFunctionPointerType()) {
         if (!marks(pointedProto(T)))
           Bad(P->getLocation(), "this function pointer's type has no rule: its "

@@ -1,0 +1,8 @@
+/* FFmpeg's frames: made by av_frame_alloc, freed by av_frame_free(&f), which
+   leaves f null. The data planes (data[i], linesize[i] bytes per row) are not
+   annotated, so code that reads them goes in a '_Trusted' function. */
+#include_next <libavutil/frame.h>
+
+void av_frame_free(AVFrame *_Owned _Nullable *_Empties frame);
+AVFrame *_Owned _Nullable av_frame_alloc(void)
+    __attribute__((malloc(av_frame_free, 1)));

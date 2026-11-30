@@ -22751,6 +22751,20 @@ bool Sema::DiagnoseAssignmentResult(AssignConvertType ConvTy,
   if (MayHaveFunctionDiff)
     HandleFunctionTypeMismatch(FDiag, SecondType, FirstType);
 
+  // Safe C: '&x' for a local wide pointer passed where a plain one is stored
+  // ('av_frame_free(&f)'). The cast the error above suggests would let x
+  // hold the wrong bounds; the fix is to declare x '__single'.
+  if (getLangOpts().SafeC &&
+      DiagKind == diag::err_nested_bounds_safety_pointer_attribute_mismatch &&
+      BoundsSafetyIncompatNestedPtrLocalVarToFix &&
+      !BoundsSafetyIncompatNestedPtrFixIt.isNull()) {
+    SafeCDiag(Loc, "address-of-wide-local")
+        << BoundsSafetyIncompatNestedPtrLocalVarToFix->getDeclName()
+        << BoundsSafetyIncompatNestedPtrFixIt;
+    if (Complained)
+      *Complained = true;
+    return isInvalid;
+  }
   Diag(Loc, FDiag);
   if ((DiagKind == diag::warn_incompatible_qualified_id ||
        DiagKind == diag::err_incompatible_qualified_id) &&

@@ -1741,9 +1741,16 @@ void FunctionCheck::cast(cir::CastOp Op) {
       return N == "free" || (N == "realloc" && !ownersIn(F));
     });
   };
-  if (ToVoid && OnlyFreed() && libraryRecord(F))
+  if (ToVoid && OnlyFreed() && libraryRecord(F)) {
+    const Node *N = node(Src);
+    if (Val *X = val(Src); (!N || !N->Made) && X && X->Of)
+      N = node(X->Of);
+    if (N && N->K == Node::Own && N->Made)
+      return fail("this was made by '" + N->Made->Name + "', so '" +
+                  N->Made->Closers[0] + "' must free it, not 'free'");
     return fail("the library made this and only its own function closes it, as "
                 "'fclose' does");
+  }
   if (ToVoid && OnlyFreed()) {
     if (V.K == Val::Owner)
       return Rename(mk(Val::Owner));
@@ -2244,6 +2251,13 @@ void FunctionCheck::call(cir::CallOp Op) {
   SmallVector<std::string, 2> Closers;
   if (!Ours && Callee && K0 == Lib::None)
     K0 = R.attrContract(Callee, FreeArg, Closers, FreeFamily);
+  // The program's own declaration may name the free function too
+  // ('malloc(av_frame_free, 1)' in a types file).
+  if (Ours && Callee) {
+    unsigned Unused = 0;
+    std::string UnusedFamily;
+    R.attrContract(Callee, Unused, Closers, UnusedFamily);
+  }
   if (Closers.empty() && !tableCloser(Name).empty())
     Closers.push_back(tableCloser(Name).str());
   const int OutArg = K0 == Lib::EndOut ? 1 : K0 == Lib::OwnerOut ? 0 : -1;
@@ -2657,16 +2671,30 @@ void FunctionCheck::call(cir::CallOp Op) {
     }
   // After the call 'x' of 'f(&x)' holds null or an owner, which one the
   // caller does not know (what it borrowed ended in mutate above: rule 14).
+  // An '_Empties' owner out parameter ('void av_frame_free(AVFrame *_Owned
+  // _Nullable *_Empties f)') frees what x holds and leaves null: to the caller
+  // it is 'free(x); x = NULL;'.
   for (const Use &U : Uses) {
     if (!U.OwnerOut)
       continue;
     bool MayBeNull = mayBeNull(ParamType(U.Index)->getPointeeType());
+    bool Empties = pointerKind(ParamType(U.Index)) == "empties";
     Value Slot = U.Base;
     if (ownerOutValue(Args[U.Index]))
       Slot = Args[U.Index].getDefiningOp<cir::LoadOp>().getAddr();
     Node *N = node(Slot);
     if (!N)
       continue;
+    if (N->K == Node::Own && Empties) {
+      if (N->Made && !N->Null && !llvm::is_contained(N->Made->Closers, Name))
+        return fail("this was made by '" + N->Made->Name + "', so '" +
+                    N->Made->Closers[0] + "' must free it, not '" + Name + "'");
+      N->Null = true;
+      N->Made = nullptr;
+      N->Untested = true;
+      N->UntestedBy = "'" + Name.str() + "'" + here();
+      continue;
+    }
     if (N->K == Node::Own) {
       N->Null = false;
       N->Made = nullptr;

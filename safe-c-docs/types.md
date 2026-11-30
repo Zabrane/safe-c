@@ -17,6 +17,21 @@ Your program still writes `#include <zlib.h>`. `safecc` searches the types direc
 finds the types file, which includes the real header and then declares each function again with the annotations it
 lacks. That second declaration is what calls are checked against.
 
+A library like FFmpeg, whose objects are made and freed by its own functions:
+
+```c
+// safe-c-types/libavutil/frame.h
+#include_next <libavutil/frame.h>
+
+void av_frame_free(AVFrame *_Owned _Nullable *_Empties frame);
+AVFrame *_Owned _Nullable av_frame_alloc(void)
+    __attribute__((malloc(av_frame_free, 1)));
+```
+
+A program then writes `AVFrame *__single _Owned _Nullable f = av_frame_alloc();` and `av_frame_free(&f);`. Leaving out
+the free, using `f` after it, or freeing it with `free()` does not compile. (`__single` because the library stores a
+plain pointer in `f`: a local pointer otherwise carries bounds.)
+
 ## Where safecc looks
 
 1. `~/.safe-c/types/`: your own, searched first, so it can add a library or replace a bundled file.
@@ -32,6 +47,8 @@ Declare again every function your programs call. Each declaration says:
 |---|---|
 | the declaration as it is | frees nothing, keeps no pointer past the call, returns a borrow of its first pointer argument (or a number) |
 | `T *_Owned` result | the caller owns the result and frees it with `free()` |
+| `T *_Owned` result with `__attribute__((malloc(lib_free, 1)))` | the caller owns the result and frees it with `lib_free`, not `free()` |
+| `T *_Owned _Nullable *_Empties p` parameter | the function frees `*p` and sets it to null, as FFmpeg's `av_frame_free(&f)` does |
 | `T *_Owned` parameter | the function takes ownership (frees it, or keeps it until another call frees it) |
 | `T *_Static` result | the result points at storage that lives as long as the program, such as a version string |
 | `__counted_by(n)` on a pointer | the function reads or writes `n` elements there; Safe C checks the buffer is that big before the call |
@@ -40,6 +57,11 @@ Declare again every function your programs call. Each declaration says:
 
 A function the compiler already has a contract for (`malloc`, `fopen`, the rest of the C library it knows) cannot be
 declared again with different annotations.
+
+When a library header includes another of the library's headers that has a types file, include that types file first,
+before `#include_next` (see [libavcodec/avcodec.h](../safe-c-types/libavcodec/avcodec.h)). A header the library's
+header reaches itself is either found in its own directory, skipping the types file, or counts as a system header,
+whose declarations give no contract. Either way its calls are rejected, not let through.
 
 A types file is trusted, like a `_Trusted` function: if it says a function frees nothing and the function does free, a
 use after free compiles. Write each declaration from the library's documentation, and add a test program.
@@ -54,5 +76,5 @@ length larger than the buffer). `bash safe-c-types/check.sh` runs them; it is th
 
 - **Struct fields** cannot be annotated from a types file, so a function that reads buffers through a struct the
   library defines (zlib's `inflate` and its `z_stream`) is still rejected. Call it from a `_Trusted` wrapper.
-- **An owned result is freed with `free()`.** A library whose objects are freed by its own function cannot say so yet.
-- **Pointer-to-pointer parameters** (`void lib_free(T **p)`) are not yet accepted.
+- **`_Empties` owner out parameters** are for declarations only: a function body with one is not yet checked, so it must
+  be `_Trusted`.

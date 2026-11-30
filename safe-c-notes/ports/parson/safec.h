@@ -200,7 +200,9 @@ char *getenv(const char *__null_terminated);
 #define _Static
 #endif
 /* On a parameter: the function leaves what the struct's fields own freed,
-   and its callers know it: void text_free(struct text *_Empties t). */
+   and its callers know it: void text_free(struct text *_Empties t). On an
+   owner out parameter of a library function, it frees *p and leaves it null:
+   void av_frame_free(AVFrame *_Owned _Nullable *_Empties p). */
 #if (defined(__SAFE_C__) && !defined(__SAFEC_EDITOR))
 #define _Empties [[clang::annotate_type("safec_empties")]]
 #else

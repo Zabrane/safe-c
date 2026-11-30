@@ -246,6 +246,10 @@ const SafeCDiagInfo SafeCDiagTable[] = {
     {"tag-address", false,
      "%0 is a tag: changing it through a pointer would leave the union holding "
      "another member's bytes; assign it by name, together with the member"},
+    {"address-of-wide-local", false,
+     "the address of %0 is passed where a pointer to one element is stored, "
+     "so %0 must be one too; declare it '__single' (as in 'T *__single "
+     "_Owned _Nullable x')"},
     {"library-unchecked", false,
      "nothing says how much memory %0 accesses or keeps, so this call cannot "
      "be checked; use a checked function ('snprintf', 'fread', 'strtol'), or "
@@ -1393,6 +1397,16 @@ public:
     CollectedVoid = true;
     struct Finder : RecursiveASTVisitor<Finder> {
       PointerKindChecker *C;
+      // A call whose arguments were rejected is kept as a recovery
+      // expression: its callee is still called by name, not taken.
+      bool VisitRecoveryExpr(RecoveryExpr *E) {
+        if (!E->subExpressions().empty())
+          if (const Expr *Callee = E->subExpressions()[0]->IgnoreParenImpCasts();
+              isa<DeclRefExpr>(Callee) &&
+              isa<FunctionDecl>(cast<DeclRefExpr>(Callee)->getDecl()))
+            C->DirectCallees.insert(Callee);
+        return true;
+      }
       bool VisitCallExpr(CallExpr *Call) {
         const FunctionDecl *F = Call->getDirectCallee();
         if (F)
