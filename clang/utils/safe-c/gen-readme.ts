@@ -83,7 +83,7 @@ function summary(): string {
   const missText = missed ? `, ${n(missed)} missed` : "";
   const runnable = rt.n - rt.inputMiss - rt.excused;
   return [
-    `**${missed ? n(missed) : "None"} missed.** On ${PORTED ? "a ported copy of " : ""}NIST's Juliet suite, ${n(ct.n + rt.n)} of ${n(ct.all + rt.all)} cases in 10 bug classes${porting}:`,
+    `**${missed ? n(missed) : "None"} missed** among the cases that build after porting. On ${PORTED ? "a ported copy of " : ""}NIST's Juliet suite, ${n(ct.n + rt.n)} of ${n(ct.all + rt.all)} cases in 10 bug classes${porting}:`,
     ``,
     `| Bugs | Caught | When |`,
     `|---|---|---|`,

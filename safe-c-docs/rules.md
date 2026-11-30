@@ -1,6 +1,6 @@
 # The rules
 
-**Frozen on 2026-11-25.** The language below changes only to close a hole. Everything else waits in
+**No new features since 2026-11-25.** The language below changes only to close a hole, and many have been closed since (const `argv`, types files, banned library calls, `alloc_size`). Everything else waits in
 [later.md](later.md) until a real program needs it.
 
 This is the one place that says what Safe C accepts. It has two kinds of content: the

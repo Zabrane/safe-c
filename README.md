@@ -8,7 +8,7 @@ still C for any other compiler.
 
 **Try it:** [in the browser](https://safe-c-project.github.io/play/), or `brew install safe-c-project/tap/safe-c` and then `safecc file.c`.
 
-Or use it only as a checker: run `safecc -fsyntax-only file.c` in CI and keep building with gcc, MSVC or clang. That catches
+Or use it only as a checker: run `safecc -fsyntax-only file.c` in CI and keep building with gcc or clang (MSVC too, if the code does not use `_Take`, a GNU statement expression there). That catches
 the ownership and borrow errors; the run-time bounds checks need a `safecc` build.
 
 ## Why
@@ -47,7 +47,7 @@ file stays C.
   parameter; any other function has to be written another way. Rust needs `'a` for what Safe C rejects.
 - **Aliasing is allowed, within a thread.** Several mutable pointers to one object are fine. What ends them is a change
   to what the object owns: freeing, taking, replacing, or a call that may. No pointer is shared between threads: a
-  thread is given only what it owns, so this aliasing cannot become a data race.
+  thread is given only what it owns, so this aliasing is not meant to become a data race (eleven test rounds on threads each found some, all closed).
 - **Threads** get a job they own (`_Owned`, and `_Send`: no borrows inside it) and reach shared data only under its lock
   (`_Guarded_by`), like Rust's `Send` and `Mutex`. A global any thread could change is an error unless it is `_Thread_local`,
   `_Atomic`, guarded by a lock, `const`, or marked `__unsafe` (Rust's `static mut`).

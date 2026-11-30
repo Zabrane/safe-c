@@ -143,7 +143,7 @@ and 20 are errors that name a replacement (`clang/utils/safe-c/libc/check.sh`).
 
 [The 47 functions that are errors, and what to use instead.](library.md)
 
-Where C has no safe way to do something, small headers in [safe-c-std](../safe-c-std) do it, with no unsafe code inside:
+Where C has no safe way to do something, small headers in [safe-c-std](../safe-c-std) do it, with no unsafe code inside except `thread.h`, whose five trusted functions wrap pthreads (proved against a Lean model, THREADIMPL.md):
 
 | Header | For | Instead of |
 |---|---|---|
@@ -198,7 +198,7 @@ Every annotation: [annotations](annotations.md). Every rule: [rules](rules.md) (
 | | |
 |---|---|
 | **Rules proved, compiler tested** | all 46 rules are proved sound in Lean 4, in small models that each leave things out (listed in COVERAGE-2026-11-30*.md) ([safe-c-lean](../safe-c-lean)); that clang follows them is tested, not proved, as with Rust (RustBelt proves a model of Rust, not rustc) |
-| **Tested from outside** | eighteen rounds of test programs written only from these docs, by agents that never saw the compiler's source. Memory: 34, 32, 33 and 19 root causes in the first four rounds, then 1, 1 and 3 in rounds five to seven (2026-11-30; the last were `(p + k)->f` without a range check and `alloc_size` functions promising more than they allocate). Threads: eleven rounds, 26 down to 17 holes each. All are fixed, and the programs (1,323 of them) are gates that run on every change. No round has come back clean |
+| **Tested from outside** | eighteen rounds of test programs written only from these docs, by AI agents that never saw the compiler's source (no outside person has reviewed it yet). Memory: 34, 32, 33 and 19 root causes in the first four rounds, then 1, 1 and 3 in rounds five to seven (2026-11-30; the last were `(p + k)->f` without a range check and `alloc_size` functions promising more than they allocate). Threads: eleven rounds, between 7 and 26 races each, 17 in the last: not falling yet. All are fixed, and the programs (1,323 of them) are gates that run on every change. No round has come back clean |
 | **Fuzzed** | 20,000 random programs (2026-11-30): of the 3,169 Safe C accepted, none had a memory error at run time; 13,215 it rejected had one, which ASan confirmed; 3,616 it rejected had none (the cost: correct code it cannot yet show is safe). The generator is ours, so it varies only shapes we thought of |
 | **Library contracts are trusted** | a types file says what a C library function frees and how far it reads; nothing can check that against the library's compiled code, the same as Rust's `extern` blocks or TypeScript's `.d.ts` files. Every such file carries `#pragma clang safe_c types`, so they are easy to find and review |
 | **Threads** | a thread gets a job it owns, with no borrows in it ([`thread.h`](../safe-c-std/thread.h)); shared data is reached only under its `_Guarded_by` lock; a global any thread could change is `_Thread_local`, `_Atomic`, guarded, `const` or `__unsafe`; the `races` gate runs accepted thread programs under ThreadSanitizer and checks racy ones are rejected; `thread.h`'s spawn, join and mutex are proved in Lean to be memory safe and to do what the threads model assumes, given POSIX threads ([THREADIMPL.md](../safe-c-lean/THREADIMPL.md)) |
@@ -207,13 +207,13 @@ Every annotation: [annotations](annotations.md). Every rule: [rules](rules.md) (
 | **Platform** | macOS (arm64) with Apple's SDK; Linux builds, but glibc's headers have no annotations |
 | **Cost** | 0% to 7% run time on the programs above, against the same code in plain Clang; ported libraries from 0.58x to 1.28x |
 
-Ported libraries: jsmn, inih, parson, puff (zlib's reference inflate) and cJSON with ownership on (cJSON's references are not sound), lz4 and zlib (inflate and deflate, [PORT.md](../safe-c-notes/ports/zlib/PORT.md)) without. Calling an unported library: [the FFmpeg demo](../safe-c-notes/demos/ffmpeg), which decodes video through stock FFmpeg with 22 lines of types, and stops six common FFmpeg mistakes. Every open item:
+Ported libraries: jsmn, inih, parson, puff (zlib's reference inflate) and cJSON with ownership on (cJSON's references are not sound), lz4 and zlib (inflate and deflate, [PORT.md](../safe-c-notes/ports/zlib/PORT.md)) without. Calling an unported library: [the FFmpeg demo](../safe-c-notes/demos/ffmpeg), which decodes video through stock FFmpeg with about 80 lines of types in four files and two trusted functions, and stops six common FFmpeg mistakes. Every open item:
 [open issues](../safe-c-notes/review-2026-11-23.md), and `clang/utils/safe-c/holes`.
 
 ## Juliet
 
 <!-- generated:summary -->
-**None missed.** On a ported copy of NIST's Juliet suite, 6,045 of 11,522 cases in 10 bug classes (those whose fixed version builds after porting):
+**None missed** among the cases that build after porting. On a ported copy of NIST's Juliet suite, 6,045 of 11,522 cases in 10 bug classes (those whose fixed version builds after porting):
 
 | Bugs | Caught | When |
 |---|---|---|
