@@ -339,6 +339,10 @@ const SafeCDiagInfo SafeCDiagTable[] = {
     {"atomic-pointer", false,
      "this pointer's bounds are not checked by an atomic operation; pass "
      "'&variable' or '&s.field', or store it in a '__single' pointer first"},
+    {"returns-one-char", false,
+     "this returns a pointer into a buffer as a pointer to one %0, so the "
+     "caller can neither read it as a string nor index past it; return the "
+     "index instead, or give the result a size ('__counted_by')"},
     {"types-file", false,
      "%0 here is believed as the library's contract, and nothing checks it; "
      "put it in a types file, a header that starts with '#pragma clang "
@@ -943,6 +947,7 @@ class PointerKindChecker : public RecursiveASTVisitor<PointerKindChecker> {
 public:
   // The function body being checked, if any (null for global initializers).
   const Stmt *Body = nullptr;
+  const FunctionDecl *Fn = nullptr; // the function whose body this is
   explicit PointerKindChecker(Sema &S, const Stmt *Body = nullptr)
       : S(S), Body(Body) {}
 
@@ -1293,6 +1298,28 @@ public:
           return !V || !VT || V->isNegative() || V->uge(VT->getNumElements());
         }())
       S.SafeCDiag(Idx->getExprLoc(), "vector-index");
+    return true;
+  }
+  /// 'return s + i;' from a function whose result is a plain 'char *': the
+  /// result points at one char, so the caller cannot read it as a string, and
+  /// a program that does stops at run time with no compile error (usability
+  /// round 2026-11-30, the one correct program accepted and then stopped).
+  bool VisitReturnStmt(ReturnStmt *R) {
+    const Expr *RV = R->getRetValue();
+    if (!RV)
+      return true;
+    QualType T = RV->getType();
+    const Expr *In = RV->IgnoreParenImpCasts();
+    // A counted result ('__counted_by_or_null(n)') keeps the size, and so
+    // does an 'alloc_size' allocator's.
+    if (Fn && (Fn->hasAttr<AllocSizeAttr>() ||
+               Fn->getReturnType()->isBoundsAttributedType()))
+      return true;
+    if (T->isSinglePointerType() && !T->isBoundsAttributedType() &&
+        T->getPointeeType()->isAnyCharacterType() &&
+        In->getType()->isPointerTypeWithBounds())
+      S.SafeCDiag(RV->getExprLoc(), "returns-one-char")
+          << T->getPointeeType().getUnqualifiedType();
     return true;
   }
   /// The language Safe C has rules for. Anything else is an error: a kind of
@@ -2438,6 +2465,7 @@ public:
 void clang::checkSafeCPointerKindsIn(Sema &S, Stmt *Body) {
   if (Body) {
     PointerKindChecker C(S, Body);
+    C.Fn = S.getCurFunctionDecl();
     if (const FunctionDecl *F = S.getCurFunctionDecl())
       for (const ParmVarDecl *P : F->parameters()) {
         C.checkParam(P);
