@@ -9,7 +9,7 @@ Ideas that wait while the language is frozen ([rules.md](rules.md)). Each comes 
 | Owners inside unions, and in `map.h` | `vec.h` holds owners now (`VEC_OWNED`); nothing has needed the rest |
 | Lifetimes, as in Rust | none of the programs needed them, and they would stop it reading as C |
 | Threads | sending an owner back from a thread (join returns an `int`); condition variables |
-| Plain C libraries | out of scope: call them from `__unsafe` |
+| Plain C libraries | not ported: call them through a [types file](types.md) or a small `_Trusted` function |
 | A result checked where it is set, `if ((n = f()).ok)` | write `n = f(); if (n.ok)` |
 | A result kept in a variable that is never read | not a memory error: the value still cannot be read unchecked |
 | Implicit narrowing is an error (`long` to `int`, `size_t` to `uint16_t`); a cast says it is meant | minmea's bug #106 was one (`strtol` into an `int`, then `abs(INT_MIN)`): 5 such lines in minmea, 0 in our own code, 21 bounded ones in heatshrink that would need casts |
