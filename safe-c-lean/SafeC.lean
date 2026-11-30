@@ -27,3 +27,4 @@ import SafeC.CoreView
 import SafeC.Thread
 import SafeC.ThreadSound
 import SafeC.ThreadHoles
+import SafeC.ThreadImplSound
