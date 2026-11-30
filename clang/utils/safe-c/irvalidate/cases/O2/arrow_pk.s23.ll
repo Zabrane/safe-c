@@ -28,7 +28,7 @@ attributes #1 = { nofree nounwind "frame-pointer"="non-leaf-no-reserve" "no-trap
 
 !0 = !DIGlobalVariableExpression(var: !1, expr: !DIExpression())
 !1 = distinct !DIGlobalVariable(scope: null, file: !2, line: 4, type: !3, isLocal: true, isDefinition: true)
-!2 = !DIFile(filename: "arrow_pk.c", directory: "/private/tmp/claude-501/-Users-csmith-git/aa11a307-c107-40be-b345-6f6a255c77fe/scratchpad/validator/cases", checksumkind: CSK_MD5, checksum: "197b9e42f0dcdffb1115a4d9360a7820")
+!2 = !DIFile(filename: "arrow_pk.c", directory: "", checksumkind: CSK_MD5, checksum: "197b9e42f0dcdffb1115a4d9360a7820")
 !3 = !DICompositeType(tag: DW_TAG_array_type, baseType: !4, size: 32, elements: !6)
 !4 = !DIDerivedType(tag: DW_TAG_const_type, baseType: !5)
 !5 = !DIBasicType(name: "char", size: 8, encoding: DW_ATE_signed_char)
