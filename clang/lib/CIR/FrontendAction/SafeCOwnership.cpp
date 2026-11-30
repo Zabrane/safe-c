@@ -73,8 +73,15 @@ StringRef tableCloser(StringRef N) {
 ///  - UntilNextCall: library storage; getenv, setlocale and strerror are typed
 ///    const; localtime, gmtime, ctime and asctime are banned outright.
 /// A new entry that returns a pointer says which of these it is.
+/// errno is '(*f())' for one of these: the address of each thread's own.
+static bool errnoFunction(StringRef N) {
+  return llvm::is_contained({"__error", "__errno_location", "___errno"}, N);
+}
+
 Lib libraryContract(StringRef N) {
   N = libName(N);
+  if (errnoFunction(N))
+    return Lib::Static;
   return llvm::StringSwitch<Lib>(N)
       .Cases({"free", "fclose", "pclose", "closedir"}, Lib::Frees)
       .Case("realloc", Lib::Reallocs)
@@ -93,7 +100,6 @@ Lib libraryContract(StringRef N) {
               "fgets", "getcwd", "wmemcpy", "wmemmove", "wmemset"},
              Lib::InsideFirst)
       .Cases({"abort", "exit", "_exit", "__assert_rtn", "__assert_fail"}, Lib::Stops)
-      .Cases({"__error", "__errno_location"}, Lib::Static)
       .Cases({"strerror", "getenv", "localtime", "gmtime", "ctime", "asctime",
               "readdir", "setlocale"},
              Lib::UntilNextCall)
@@ -1078,9 +1084,7 @@ private:
     if (Op && mlir::isa<cir::GetGlobalOp>(Op))
       return true;
     auto C = mlir::dyn_cast_or_null<cir::CallOp>(Op);
-    return C && C.getCallee() &&
-           llvm::is_contained({"__error", "__errno_location", "___errno"},
-                              cName(*C.getCallee()));
+    return C && C.getCallee() && errnoFunction(cName(*C.getCallee()));
   }
   /// V is (a part of) a '_Thread_local' variable, or a value carrying the
   /// mark (errno's address).
@@ -2758,7 +2762,7 @@ void FunctionCheck::call(cir::CallOp Op) {
       Vals[Res] = mk(Val::Static);
       // errno is each thread's own: its address is not '_Static' (round 11:
       // r19, 'j->ip = &errno').
-      if (llvm::is_contained({"__error", "__errno_location", "___errno"}, libName(Name)))
+      if (errnoFunction(libName(Name)))
         Vals[Res].ThreadLocal = true;
       return;
     }
