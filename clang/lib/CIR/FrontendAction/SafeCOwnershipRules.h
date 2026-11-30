@@ -205,7 +205,7 @@ public:
   }
   /// A library struct a types file restated with its fields annotated
   /// (mergeSafeCTypesRecord): described as fully as the program's own.
-  static bool restated(const RecordDecl *RD) {
+  static bool restated(const Decl *RD) {
     return RD && llvm::any_of(RD->specific_attrs<AnnotateAttr>(),
                               [](const AnnotateAttr *A) {
                                 return A->getAnnotation() == "safec_types";
@@ -608,7 +608,8 @@ public:
   /// Whether the compiler's own table gives library function N a contract.
   bool (*BuiltInContract)(StringRef N) = nullptr;
   bool addsContract(const FunctionDecl *FD, const FunctionDecl *Prev) const {
-    if (!mine(FD) || !Ctx.getSourceManager().isInSystemHeader(Prev->getLocation()))
+    if (!mine(FD) || !Ctx.getSourceManager().isInSystemHeader(Prev->getLocation()) ||
+        !restated(FD))
       return false;
     if (BuiltInContract && BuiltInContract(FD->getName()))
       return false;

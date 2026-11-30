@@ -5392,6 +5392,7 @@ bool Sema::MergeCompatibleFunctionDecls(FunctionDecl *New, FunctionDecl *Old,
   // annotations (_Owned, _Nullable on the result) its system header lacks;
   // the merged type would keep the header's. The ownership checker decides
   // whether such a redeclaration is allowed.
+  // Only a types file's is believed (checkDeclAllowed in SemaSafeC.cpp).
   if (getLangOpts().SafeC &&
       getSourceManager().isInSystemHeader(Old->getLocation()) &&
       !getSourceManager().isInSystemHeader(New->getLocation()) &&

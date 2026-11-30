@@ -1,6 +1,7 @@
 // Safe C types for zlib: for each function, what it frees, keeps, and reads
 // or writes. The header itself is zlib's own, unchanged.
 #include_next <zlib.h>
+#pragma clang safe_c types
 
 /* zlib's stream, field for field, with what each buffer holds: inflate and
    deflate read avail_in bytes at next_in and write avail_out at next_out, and

@@ -28,4 +28,4 @@ int use(int *p) { return third(p) + third_checked(p); }
 
 //--- self.c
 #pragma clang safe_c legacy // self-error {{the file being compiled is always checked}}
-#pragma clang safe_c other  // self-error {{expected 'legacy' after '#pragma clang safe_c'}}
+#pragma clang safe_c other  // self-error {{expected 'legacy' or 'types' after '#pragma clang safe_c'}}

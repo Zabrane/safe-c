@@ -411,7 +411,10 @@ def pp_nonportable_path_separator : Warning<
 def pp_pragma_once_in_main_file : Warning<"#pragma once in main file">,
   InGroup<DiagGroup<"pragma-once-outside-header">>;
 def err_pp_safe_c_pragma_syntax : Error<
-  "expected 'legacy' after '#pragma clang safe_c'">;
+  "expected 'legacy' or 'types' after '#pragma clang safe_c'">;
+def err_pp_safe_c_types_in_main_file : Error<
+  "'#pragma clang safe_c types' marks a header of library declarations Safe C "
+  "believes; put them in a header the program includes">;
 def err_pp_safe_c_legacy_in_main_file : Error<
   "'#pragma clang safe_c legacy' marks a header whose code Safe C does not "
   "check; the file being compiled is always checked: annotate it, and wrap "

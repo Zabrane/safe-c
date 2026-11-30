@@ -7,6 +7,7 @@ file** supplies them without changing the library or your code, like a TypeScrip
 ```c
 // safe-c-types/zlib.h
 #include_next <zlib.h>            // the library's own header, unchanged
+#pragma clang safe_c types        // what follows is believed: one line to audit
 
 const char *_Static zlibVersion(void);
 int compress(Bytef *__counted_by(*destLen) dest, uLongf *destLen,
@@ -22,6 +23,7 @@ A library like FFmpeg, whose objects are made and freed by its own functions:
 ```c
 // safe-c-types/libavutil/frame.h
 #include_next <libavutil/frame.h>
+#pragma clang safe_c types
 
 void av_frame_free(AVFrame *_Owned _Nullable *_Empties frame);
 AVFrame *_Owned _Nullable av_frame_alloc(void)
@@ -78,6 +80,11 @@ When a library header includes another of the library's headers that has a types
 before `#include_next` (see [libavcodec/avcodec.h](../safe-c-types/libavcodec/avcodec.h)). A header the library's
 header reaches itself is either found in its own directory, skipping the types file, or counts as a system header,
 whose declarations give no contract. Either way its calls are rejected, not let through.
+
+Only a header that says `#pragma clang safe_c types` is believed. The same declaration or restated struct anywhere
+else is an error, and a plain redeclaration there gives no contract, so `grep "safe_c types"` lists every one, as
+`grep _Trusted` lists every trusted function. (Until 2026-11-30 a program's own file could restate `struct tm` with an
+`_Owned` field and free what `gmtime_r` set; the fifth round of outside test programs found it.)
 
 A types file is trusted, like a `_Trusted` function: if it says a function frees nothing and the function does free, a
 use after free compiles. Write each declaration from the library's documentation, and add a test program.

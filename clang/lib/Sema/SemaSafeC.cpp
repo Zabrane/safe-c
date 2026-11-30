@@ -339,6 +339,10 @@ const SafeCDiagInfo SafeCDiagTable[] = {
     {"atomic-pointer", false,
      "this pointer's bounds are not checked by an atomic operation; pass "
      "'&variable' or '&s.field', or store it in a '__single' pointer first"},
+    {"types-file", false,
+     "%0 here is believed as the library's contract, and nothing checks it; "
+     "put it in a types file, a header that starts with '#pragma clang "
+     "safe_c types' (types.md)"},
     {"redeclared", false,
      "%0 is a library function; include its header, whose declaration says "
      "what it accesses"},
@@ -609,6 +613,15 @@ bool clang::mergeSafeCTypesRecord(Sema &S, RecordDecl *Prev, RecordDecl *New) {
       !SM.isInSystemHeader(Prev->getLocation()) ||
       SM.isInSystemHeader(New->getLocation()))
     return false;
+  // Believed only from a types file, which one line marks: elsewhere it
+  // would let a program annotate a library's struct however it likes (blind
+  // round 5: 'char *_Owned tm_zone', then free what gmtime_r set). Taken as
+  // the library's own definition, so no second error follows.
+  if (!S.getPreprocessor().isSafeCTypesFile(New->getLocation())) {
+    S.SafeCDiag(New->getLocation(), "types-file")
+        << ("this restatement of '" + New->getName() + "'").str();
+    return true;
+  }
   ASTContext &Ctx = S.Context;
   // Field for field: the same name, the same type but for what the pointers
   // are annotated with, and the same size, so the library's layout stands.
@@ -2530,6 +2543,22 @@ static llvm::cl::opt<bool> SafeCRedeclared(
     llvm::cl::init(true));
 
 static void checkDeclAllowed(Sema &S, const Decl *D) {
+  // A program's declaration of a library function is believed as its
+  // contract only in a types file ('#pragma clang safe_c types'); the
+  // ownership checker reads the mark. Elsewhere an annotated one is an error
+  // and a plain one gives no contract.
+  if (const auto *FD = dyn_cast<FunctionDecl>(D);
+      FD && !FD->isThisDeclarationADefinition() && FD->getPreviousDecl() &&
+      S.getSourceManager().isInSystemHeader(FD->getPreviousDecl()->getLocation()) &&
+      !S.getSourceManager().isInSystemHeader(FD->getLocation())) {
+    if (S.getPreprocessor().isSafeCTypesFile(FD->getLocation()))
+      const_cast<FunctionDecl *>(FD)->addAttr(AnnotateAttr::CreateImplicit(
+          S.Context, "safec_types", nullptr, 0));
+    else if (SafeCRedeclared &&
+             FD->getType() != FD->getPreviousDecl()->getType())
+      S.SafeCDiag(FD->getLocation(), "types-file")
+          << ("this declaration of '" + FD->getName() + "'").str();
+  }
   if (const auto *FD = dyn_cast<FunctionDecl>(D);
       FD && SafeCRedeclared && FD->getIdentifier() && FD->isExternC() &&
       !S.getSourceManager().isInSystemHeader(FD->getLocation())) {

@@ -16,6 +16,7 @@ int pump(struct stream *s);
 
 //--- types/stream.h
 #include_next <stream.h>
+#pragma clang safe_c types
 struct _View stream {
   const unsigned char *_Nullable __counted_by(avail_in) next_in;
   unsigned avail_in;
@@ -59,6 +60,7 @@ void only_count(struct stream *s) {
 
 //--- wrong/stream.h
 #include_next <stream.h>
+#pragma clang safe_c types
 // 'avail_in' is not an int in the library.
 struct stream { const unsigned char *__counted_by(avail_in) next_in; long avail_in; unsigned char *next_out; unsigned avail_out; }; // expected-error {{type 'struct stream' has incompatible definitions}}
 // expected-note@*:* {{field 'avail_in' has type 'unsigned int' here}}

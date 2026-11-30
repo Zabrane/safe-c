@@ -12,8 +12,9 @@ compiler's source, which cannot drift from it.
 separate, and leave a lot out; nothing proves that Clang implements them.
 
 Code outside these rules is in `__unsafe`, in a header marked legacy, in a system header,
-or in a directory passed with `-isystem`. All of that is trusted, and so is a program's own redeclaration of
-a library function with annotations (a [types file](types.md)): it is believed as the function's contract.
+or in a directory passed with `-isystem`. All of that is trusted, and so is a [types file](types.md), a header marked `#pragma clang safe_c types`: its
+redeclarations of library functions and restatements of library structs are believed as their contracts. Nowhere else
+are they.
 
 ## 0. What is in the language
 
@@ -120,7 +121,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 
 **Type attributes** (24): `PtrBidiIndexable`, `PtrIndexable`, `PtrSingle`, `PtrUnsafeIndexable`, `PtrTerminatedBy`, `PtrEndedBy`, `CountedBy`, `CountedByOrNull`, `SizedBy`, `SizedByOrNull`, `TypeNonNull`, `TypeNullable`, `TypeNullableResult`, `TypeNullUnspecified`, `AnnotateType`, `LifetimeBound`, `NoEscape`, `VectorSize`, `ExtVectorType`, `NoReturn`, `MayAlias`, `Mode`, `CDecl`, `NoThrow`
 
-**Errors** (91; the bounds, null and lifetime errors of Clang itself are not listed):
+**Errors** (92; the bounds, null and lifetime errors of Clang itself are not listed):
 
 | Rule | Message |
 |---|---|
@@ -200,6 +201,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `take-shared-count` | the count of %0 is also the count of another pointer, which '_Take' would change; give each its own count |
 | `terminator-step` | this may overwrite the terminator of a string; assign a character instead |
 | `type-not-in-safe-c` | Safe C has no rules for this kind of type ('%0') |
+| `types-file` | %0 here is believed as the library's contract, and nothing checks it; put it in a types file, a header that starts with '#pragma clang safe_c types' (types.md) |
 | `union-init-mismatch` | this initializer sets the tag to %0 but fills %1, which is not live for that tag; initialize the member the tag names |
 | `union-member-unchecked` | %select{reading\|writing}0 %1 needs the tag '%2' known to be %3 here, or the union's bytes could be another member's; check it first (as in %select{'if (x.%2 == %3)' or 'case %3:'\|'if (x.%2)'\|'if (!x.%2)'}4)%select{\|, or set it ('x.%2 = %3;') before writing}0 |
 | `union-member-untracked` | %0 is reached through something whose tag cannot be followed here (an array element or a call result); take a pointer to the struct first ('struct T *e = &a[i];') and check 'e''s tag before using 'e->...' |

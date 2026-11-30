@@ -40,8 +40,9 @@ count as caught: only a compiler error or a compiler-inserted trap does. Harness
 Cases are `strict`: only those whose fixed `good()` version compiles and runs under Safe C after porting (below), 6773 of 11522. Of the rest, 1804 use a variable that is set only under a condition known at run time (on the other path it is uninitialized or still null), which Rust rejects too; the others still need porting work. Generated from `safe-c-notes/juliet-port6-2026-11-24.json` by `clang/utils/safe-c/gen-readme.ts`.
 <!-- end generated:juliet -->
 
-**How the suite was ported.** Juliet is written for plain C, so most fixed `good()`
-versions are rejected as written. [`juliet-port.ts`](../clang/utils/safe-c/juliet-port.ts)
+**How the suite was ported.** Juliet is written for plain C, so its fixed `good()`
+versions are rejected as written: in a sample of 90 cases (2026-11-22), not one compiled
+unchanged. That is the cost of adopting Safe C, measured. [`juliet-port.ts`](../clang/utils/safe-c/juliet-port.ts)
 writes a ported copy (the original stays untouched), making the changes a person
 porting the code would make. None removes a bug, and each was checked on cases where
 the fixed version must run clean and the buggy one must still be caught:

@@ -13,13 +13,17 @@ void pkt_unref(struct pkt *p);
 int pkt_len(const struct pkt *p);
 char *strdup(const char *s);
 
-//--- a.c
+//--- pkt_types.h
 #include <pkt.h>
-#include <stdlib.h>
+#pragma clang safe_c types
 struct pkt *_Owned _Nullable pkt_alloc(void);
 void pkt_unref(struct pkt *_Owned p);
 // Redeclared as it is: it frees nothing and keeps nothing.
 int pkt_len(const struct pkt *p);
+
+//--- a.c
+#include "pkt_types.h"
+#include <stdlib.h>
 int ok(void) {
   struct pkt *_Owned _Nullable __single p = pkt_alloc();
   if (!p) return 0;
@@ -38,6 +42,10 @@ int leaks(void) {
   return p ? 1 : 0; // expected-error {{still owns memory}}
 }
 
-//--- table.c
+//--- strdup_types.h
 #include <pkt.h>
+#pragma clang safe_c types
 char *_Static strdup(const char *s); // expected-error {{an earlier declaration marks the result differently}}
+
+//--- table.c
+#include "strdup_types.h"

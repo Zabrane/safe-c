@@ -130,6 +130,10 @@
 #if defined(__SAFEC_HAVE_PTRCHECK) && __has_ptrcheck &&                        \
     !defined(__LIBC_STAGED_BOUNDS_SAFETY_ATTRIBUTES)
 typedef __SIZE_TYPE__ __safec_size_t;
+/* Safe C believes these as the functions' contracts (types.md). */
+#ifdef __SAFE_C__
+#pragma clang safe_c types
+#endif
 /* The read-only scans are also marked pure, so Safe C code marked
    __attribute__((pure)) may call them. */
 __attribute__((__pure__)) __safec_size_t strlen(const char *__null_terminated);

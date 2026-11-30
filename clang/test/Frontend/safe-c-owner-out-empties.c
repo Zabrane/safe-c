@@ -17,6 +17,7 @@ void frame_free(struct frame **f);
 
 //--- contract.h
 #include <frame.h>
+#pragma clang safe_c types
 void frame_free(struct frame *_Owned _Nullable *_Empties f);
 struct frame *_Owned _Nullable frame_alloc(void) __attribute__((malloc(frame_free, 1)));
 
@@ -68,7 +69,7 @@ void mine(struct frame *_Owned _Nullable *_Empties p) {} // expected-error {{an 
 // hold the wrong ones.
 void f(void) {
   struct frame *_Owned _Nullable f = frame_alloc();
-  // expected-note@contract.h:2 {{passing argument to parameter 'f' here}}
+  // expected-note@contract.h:3 {{passing argument to parameter 'f' here}}
   frame_free(&f); // expected-error {{the address of 'f' is passed where a pointer to one element is stored, so 'f' must be one too; declare it '__single'}}
 }
 

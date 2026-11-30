@@ -8,6 +8,7 @@
 #include <libavcodec/packet.h>
 #include <libavutil/frame.h>
 #include_next <libavcodec/avcodec.h>
+#pragma clang safe_c types
 
 const AVCodec *_Static _Nullable avcodec_find_decoder(enum AVCodecID id);
 const AVCodec *_Static _Nullable avcodec_find_encoder(enum AVCodecID id);

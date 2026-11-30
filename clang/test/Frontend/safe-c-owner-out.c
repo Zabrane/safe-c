@@ -265,13 +265,17 @@ struct pkt *pkt_alloc(void);
 void pkt_free(struct pkt **p);
 int pkt_len(const struct pkt *p);
 
-//--- lib.c
-// A library's free that takes the address of its handle, given its contract
-// by a redeclaration: calls are checked as for the program's own.
+//--- pkt_types.h
 #include <pkt.h>
+#pragma clang safe_c types
 struct pkt *_Owned _Nullable pkt_alloc(void);
 void pkt_free(struct pkt *_Owned _Nullable *p);
 int pkt_len(const struct pkt *p);
+
+//--- lib.c
+// A library's free that takes the address of its handle, given its contract
+// by a redeclaration: calls are checked as for the program's own.
+#include "pkt_types.h"
 int lib_ok(void) {
   struct pkt *_Owned _Nullable __single x = pkt_alloc();
   pkt_free(&x);

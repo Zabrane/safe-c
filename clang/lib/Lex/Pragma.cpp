@@ -2045,7 +2045,7 @@ struct PragmaAssumeNonNullHandler : public PragmaHandler {
 /// not check, and its declarations are trusted the way system headers are.
 /// One searchable line per header marks the trust boundary. Only a header can
 /// be legacy: the file being compiled is checked, with __unsafe for the parts
-/// that cannot be.
+/// that cannot be. "\#pragma clang safe_c types" marks a types file instead.
 struct PragmaSafeCHandler : public PragmaHandler {
   PragmaSafeCHandler() : PragmaHandler("safe_c") {}
 
@@ -2054,7 +2054,7 @@ struct PragmaSafeCHandler : public PragmaHandler {
     Token Tok;
     PP.LexUnexpandedToken(Tok);
     const IdentifierInfo *Mode = Tok.getIdentifierInfo();
-    if (!Mode || !Mode->isStr("legacy")) {
+    if (!Mode || !(Mode->isStr("legacy") || Mode->isStr("types"))) {
       PP.Diag(Tok.getLocation(), diag::err_pp_safe_c_pragma_syntax);
       return;
     }
@@ -2065,6 +2065,15 @@ struct PragmaSafeCHandler : public PragmaHandler {
     // Outside Safe C the header is plain C anyway.
     if (!PP.getLangOpts().SafeC)
       return;
+    // "types": the header's declarations of library functions and structs are
+    // contracts Safe C believes (types.md); its own code is still checked.
+    if (Mode->isStr("types")) {
+      if (PP.isInPrimaryFile())
+        PP.Diag(Tok.getLocation(), diag::err_pp_safe_c_types_in_main_file);
+      else
+        PP.markSafeCTypesFile(PP.getSourceManager().getFileID(Tok.getLocation()));
+      return;
+    }
     if (PP.isInPrimaryFile()) {
       PP.Diag(Tok.getLocation(), diag::err_pp_safe_c_legacy_in_main_file);
       return;

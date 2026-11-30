@@ -11,6 +11,18 @@ still C for any other compiler.
 Or use it only as a checker: run `safecc -fsyntax-only file.c` in CI and keep building with gcc, MSVC or clang. That catches
 the ownership and borrow errors; the run-time bounds checks need a `safecc` build.
 
+## Why
+
+For C code that is not going to be rewritten soon, or cannot be: an embedded target with no Rust toolchain, a
+codebase too large to port at once, a team that knows C. Safe C checks that code in place, a file at a time, and the
+file stays C.
+
+- **Migrating to Rust**: the annotations are the facts a port needs (who frees this, how long is this buffer), checked
+  now and written where the Rust port will read them.
+- **Documenting a binary interface**: `_Owned`, `__counted_by` and `_Nullable` on a header say what a C ABI actually
+  promises, and the compiler holds both sides to it. A Rust or Zig binding of a Safe C header has its ownership and
+  sizes already written down.
+
 ## Compared to Rust
 
 | Rust | Safe C |
@@ -43,10 +55,9 @@ the ownership and borrow errors; the run-time bounds checks need a `safecc` buil
 - **No `Drop`**: free it by name. Forgetting to is a compile error; `(void)_Take(p)` lets it go on purpose.
 - **No generics, traits or shared ownership** (`Rc`). A graph uses handles ([pool.h](safe-c-std/pool.h)), which
   know when they are stale, or `_Unchecked` pointers and `_Trusted` functions.
-- **Proved in Lean.** 39 of the 46 rules in [rules.md](safe-c-docs/rules.md) are proved sound in Lean 4 models
-  ([safe-c-lean](safe-c-lean), no `sorry`; the Lean column says which): a program that follows them has no use after free, double free, dangling stack access, out-of-bounds access or data
-  race; it runs or it traps. That clang enforces exactly those rules is tested (lit tests, four blind attacks on memory and eleven on threads, 10,394 corpus programs), not
-  proved. Rust is in the same place: RustBelt proves a model of Rust, not rustc.
+- **Proved in Lean.** 39 of the 46 rules are proved sound in Lean 4: a program that follows them has no use after free, double
+  free, out-of-bounds access or data race; it runs or it traps. That clang enforces them is tested, not proved (as
+  with Rust and RustBelt). Coverage, rule by rule: the Lean column of [rules.md](safe-c-docs/rules.md).
 
 ## More
 
