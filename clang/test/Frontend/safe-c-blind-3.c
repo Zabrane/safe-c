@@ -49,7 +49,7 @@ void bytes(struct s *x, const char *m) {
   __builtin___snprintf_chk(a, 40, 0, 40, "abcdefgh"); // expected-error {{is a compiler builtin}} expected-warning 0+ {{}} expected-error 0+ {{}}
   int i = 0;
   __atomic_store_n(&i, 1, 0); // expected-error {{is a compiler builtin}}
-  char *t = strrchr("abc", 'b'); // expected-error {{drops the 'const'}}
+  char *t = strrchr("abc", 'b'); // expected-error {{with an expression of incompatible type 'const char}} expected-note 3 {{}}
   const char *__null_terminated _Nullable ok = strchr(m, 'b');
   (void)t; (void)ok;
 }

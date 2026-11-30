@@ -392,9 +392,6 @@ const SafeCDiagInfo SafeCDiagTable[] = {
     {"const-end", false,
      "%0 would set a pointer that can write to text that must not change; pass "
      "NULL for the end, and use 'str_int' (text.h) to know where a number ends"},
-    {"const-search", false,
-     "%0 drops the 'const' of what it searches, so this could write memory "
-     "that must not change; keep the result in a 'const' pointer"},
     {"library-field", false,
      "the fields of %0 belong to the library; use its functions"},
     {"atomic-cast", false,
@@ -928,51 +925,7 @@ static const FieldDecl *pointerUnionMember(const ASTContext &Ctx,
 namespace {
 class PointerKindChecker : public RecursiveASTVisitor<PointerKindChecker> {
   Sema &S;
-  /// `char *t = strchr(constant, 'x')`.
-  void checkConstSearch(const Expr *Src) {
-    const auto *Call =
-        dyn_cast<CallExpr>(safec::peel(Src)->IgnoreParenCasts());
-    const FunctionDecl *F = Call ? Call->getDirectCallee() : nullptr;
-    // Text the library keeps.
-    if (F && F->isExternC() && F->getIdentifier() &&
-        llvm::is_contained({"strerror", "getenv", "setlocale", "strsignal", "tmpnam"},
-                           F->getName())) {
-      S.SafeCDiag(Call->getExprLoc(), "const-search") << F;
-      return;
-    }
-    if (!F || !F->isExternC() || !F->getIdentifier() ||
-        !llvm::is_contained({"strchr", "strrchr", "strstr", "strpbrk", "memchr",
-                             "strcasestr", "strnstr", "index", "rindex"},
-                            F->getName()))
-      return;
-    const Expr *A = Call->getArg(0);
-    for (;;) {
-      A = safec::peel(A)->IgnoreParens();
-      if (const auto *PPE = dyn_cast<BoundsSafetyPointerPromotionExpr>(A))
-        A = PPE->getPointer();
-      else if (const auto *T = dyn_cast<TerminatedByFromIndexableExpr>(A))
-        A = T->getPointer();
-      else
-        break;
-    }
-    QualType T = A->getType();
-    QualType Elem = T->isPointerType() ? T->getPointeeType()
-                    : T->isArrayType()
-                        ? QualType(T->getPointeeOrArrayElementType(), 0)
-                        : QualType();
-    bool Const = !Elem.isNull() && (Elem.isConstQualified() ||
-                                    T.isConstQualified() ||
-                                    isa<StringLiteral>(A));
-    if (const auto *AT = T->getAsArrayTypeUnsafe())
-      Const |= AT->getElementType().isConstQualified();
-    if (Const)
-      S.SafeCDiag(Call->getExprLoc(), "const-search") << F;
-  }
 
-  void checkStore(QualType Dst, const Expr *Src) {
-    if (Dst->isPointerType() && !Dst->getPointeeType().isConstQualified())
-      checkConstSearch(Src);
-  }
 
 public:
   // The function body being checked, if any (null for global initializers).
@@ -1242,8 +1195,6 @@ public:
         if (const auto *F = dyn_cast<FieldDecl>(ME->getMemberDecl());
             F && isTagField(F))
           S.SafeCDiag(BO->getOperatorLoc(), "tag-address") << F;
-    if (BO->getOpcode() == BO_Assign)
-      checkStore(BO->getLHS()->getType(), BO->getRHS());
     return true;
   }
 
@@ -1814,8 +1765,6 @@ public:
         VLA && VD->isLocalVarDecl() &&
         !S.isSafeCPlainData(S.Context, VLA->getElementType(), true))
       S.SafeCDiag(VD->getLocation(), "vla-pointers") << VLA->getElementType();
-    if (const Expr *Init = VD->getInit(); Init && !isa<InitListExpr>(Init))
-      checkStore(VD->getType(), Init);
     return true;
   }
 

@@ -12020,20 +12020,22 @@ Sema::ActOnFunctionDeclarator(Scope *S, Declarator &D, DeclContext *DC,
   // (the forms above are made so): 'const char *__null_terminated _Static
   // const *__counted_by(argc) argv' (round 9: z14-z72 wrote them).
   if (getLangOpts().SafeC && NewFD->isMain())
-    for (unsigned I : {1u, 2u})
-      if (I < Params.size())
+    for (unsigned I = 1; I < Params.size(); ++I)
         if (const auto *PT = Params[I]->getType()->getAs<PointerType>();
             PT && PT->getPointeeType()->isPointerType()) {
           QualType C = PT->getPointeeType()->getPointeeType();
+          // (A plain 'char **' is made const below; any annotated spelling
+          // says so itself.)
           if (C->isCharType() && !C.isConstQualified() &&
-              Params[I]->getType()->isCountAttributedType())
+              (Params[I]->getType()->isCountAttributedType() ||
+               !isa<PointerType>(PT->getPointeeType().getTypePtr())))
             SafeCDiag(Params[I]->getLocation(), "main-args-const") << Params[I];
         }
-  // main's third parameter, envp: its strings are read only too (round 8,
-  // y92).
-  if (getLangOpts().SafeC && NewFD->isMain() && Params.size() >= 3)
-    if (const auto *EP = Params[2]->getType()->getAs<PointerType>();
-        EP && EP->getPointeeType()->isPointerType() &&
+  // main's later parameters, envp and Apple's fourth: their strings are read
+  // only too (round 8, y92; round 10, q52).
+  for (unsigned I = 2; getLangOpts().SafeC && NewFD->isMain() && I < Params.size(); ++I)
+    if (const auto *EP = Params[I]->getType()->getAs<PointerType>();
+        EP && isa<PointerType>(EP->getPointeeType().getTypePtr()) &&
         EP->getPointeeType()->getPointeeType()->isCharType() &&
         !EP->getPointeeType()->getPointeeType().isConstQualified()) {
       QualType Inner = EP->getPointeeType();
@@ -12044,11 +12046,11 @@ Sema::ActOnFunctionDeclarator(Scope *S, Declarator &D, DeclContext *DC,
           Inner.getQualifiers());
       QualType NewEnvp = Context.getQualifiedType(
           Context.getPointerType(NewInner, EP->getPointerAttributes()),
-          Params[2]->getType().getQualifiers());
-      Params[2]->setType(NewEnvp);
+          Params[I]->getType().getQualifiers());
+      Params[I]->setType(NewEnvp);
       if (const auto *FPT = NewFD->getType()->getAs<FunctionProtoType>()) {
         SmallVector<QualType, 4> ParamTys(FPT->param_types());
-        ParamTys[2] = NewEnvp;
+        ParamTys[I] = NewEnvp;
         NewFD->setType(Context.getFunctionType(FPT->getReturnType(), ParamTys,
                                                FPT->getExtProtoInfo()));
       }

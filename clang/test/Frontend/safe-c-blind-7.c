@@ -98,4 +98,4 @@ struct term { char g[__null_terminated 4]; };
 void bytes(struct term *t) { memset(t, 'x', sizeof *t); } // expected-error {{can forge a pointer}}
 enum e : _Bool { E0 };
 void narrow(enum e *x) { memset(x, 200, 1); } // expected-error {{can forge a pointer}}
-void error(void) { char *__null_terminated _Nullable e = strerror(2); } // expected-error {{drops the 'const'}}
+void error(void) { char *__null_terminated _Nullable e = strerror(2); } // expected-error {{with an expression of type 'const char}}

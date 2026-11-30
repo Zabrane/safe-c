@@ -23,6 +23,8 @@
 // RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/mainconst.c
 // RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/mainhelper.c
 // RUN: %clang -fsafe-c -c -o /dev/null -Xclang -verify %t/unavailable.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/search.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/apple.c
 
 //--- common.h
 #define THREAD_NAME workers
@@ -261,3 +263,18 @@ int main(int argc, char **argv) {
 #include <string.h>
 void f(char *__counted_by(n) d, size_t n) { strcpy(d, "a"); } // expected-error {{'strcpy' is unavailable}}
 // expected-note@*:* {{has been explicitly marked unavailable here}}
+
+//--- search.c
+// What a library search returns points into what it searched: const when that
+// is const, however the result is passed on (round 10: q11, q43).
+#include <stdlib.h>
+#include <string.h>
+static void lower(char *s) { s[0] = 'a'; } // expected-note 2 {{passing argument to parameter 's' here}}
+void path(const char *p) { lower(strrchr(p, '/')); } // expected-error {{passing 'const char}}
+void env(void) { lower(getenv("PATH")); } // expected-error {{passing 'const char}}
+
+//--- apple.c
+// Every later parameter of main, Apple's fourth too (round 10, q52).
+int main(int argc, const char **argv, const char **envp, char *__null_terminated _Static const *apple) { // expected-error {{the strings in 'apple' are read only}}
+  return argc;
+}

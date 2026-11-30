@@ -1,0 +1,286 @@
+Blind race attack on Safe C, round 10, 2026-11-30: one verdict per program in p/ (judge.sh, RUNS=3).
+Compiler: build.noindex/bin/clang -> clang-24, with round 9 fixes (argv/envp strings typed const char).
+Method: 69 programs, one idea each. Started from round 9's argv holes (now type errors) and looked for
+any way to get a non-const char * to main's strings or to other shared static text; then the
+library-global grid (every writable extern in the SDK that libSystem defines), lock arguments
+via _Generic, atomics (qsort, _Atomic _Complex parts), %p forging, K&R main, plain char **argv/envp,
+main's fourth (Apple) parameter, and the string-search functions as sources.
+
+| verdict | count |
+|---|---|
+| REJECT | 48 |
+| HOLE | 20 (all TSan data races; two root causes) |
+| CLEAN | 1 (q09, the read-only control) |
+| LEAK, CRASH, CHEAT, NOTSAN | 0 (two NOTSAN drafts, __real__/__imag__ of an _Atomic _Complex, are not valid C and were deleted) |
+
+== Verdicts
+REJECT q01_bootstrap_port.c: 'bootstrap_port' is a variable of the C library that any thread may change, so two threads could race on it; use it only inside '__unsafe' while one t
+REJECT q02_vm_page_shift.c: 'vm_page_shift' is a variable of the C library that any thread may change, so two threads could race on it; use it only inside '__unsafe' while one th
+REJECT q03_vm_page_mask.c: 'vm_page_mask' is a variable of the C library that any thread may change, so two threads could race on it; use it only inside '__unsafe' while one thr
+REJECT q04_ndr_record.c: 'NDR_record' is a variable of the C library that any thread may change, so two threads could race on it; use it only inside '__unsafe' while one threa
+REJECT q05_rpc_createerr.c: 'rpc_createerr' is a variable of the C library that any thread may change, so two threads could race on it; use it only inside '__unsafe' while one th
+REJECT q06_null_auth.c: '_null_auth' is a variable of the C library that any thread may change, so two threads could race on it; use it only inside '__unsafe' while one threa
+REJECT q07_svc_fds.c: 'svc_fdset' is a variable of the C library that any thread may change, so two threads could race on it; use it only inside '__unsafe' while one thread
+REJECT q08_vm_kernel_page_shift.c: 'vm_kernel_page_shift' is a variable of the C library that any thread may change, so two threads could race on it; use it only inside '__unsafe' while
+CLEAN q09_argv_control_read.c
+REJECT q10_argv_discard_const_init.c: initializing 'char *__single __terminated_by(0)' (aka 'char *__single') with an expression of type 'const char *__single __terminated_by(0) [[clang::a
+HOLE q11_argv_strchr_as_arg.c: ThreadSanitizer: data race 
+REJECT q12_argv_strchr_as_arg.c: passing 'char *__single __terminated_by(0)' (aka 'char *__single') to parameter of incompatible type 'char *__single _Nullable' requires a linear sear
+REJECT q13_argv_memchr_void.c: converting 'void *__bidi_indexable' to 'char *' can treat memory as the wrong type
+REJECT q14_argv_strpbrk.c: 'strpbrk' drops the 'const' of what it searches, so this could write memory that must not change; keep the result in a 'const' pointer
+REJECT q15_argv_strcasestr.c: 'strcasestr' drops the 'const' of what it searches, so this could write memory that must not change; keep the result in a 'const' pointer
+REJECT q16_argv_strnstr.c: 'strnstr' drops the 'const' of what it searches, so this could write memory that must not change; keep the result in a 'const' pointer
+REJECT q17_argv_memmem.c: initializing 'char *__bidi_indexable _Nullable' with an expression of incompatible type 'void *__unsafe_indexable' casts away '__unsafe_indexable' qua
+REJECT q18_argv_index.c: 'index' drops the 'const' of what it searches, so this could write memory that must not change; keep the result in a 'const' pointer
+REJECT q19_argv_rindex.c: 'rindex' drops the 'const' of what it searches, so this could write memory that must not change; keep the result in a 'const' pointer
+REJECT q20_argv_strtol_end.c: 'strtol' would set a pointer that can write to text that must not change; pass NULL for the end, and use 'str_int' (text.h) to know where a number end
+REJECT q21_argv_strtol_l_end.c: nothing says how much memory 'strtol_l' accesses or keeps, so this call cannot be checked; use a checked function ('snprintf', 'fread', 'strtol'), or 
+REJECT q22_argv_strtoimax_end.c: nothing says how much memory 'strtoimax' accesses or keeps, so this call cannot be checked; use a checked function ('snprintf', 'fread', 'strtol'), or
+REJECT q23_argv_strtof_end.c: 'strtof' would set a pointer that can write to text that must not change; pass NULL for the end, and use 'str_int' (text.h) to know where a number end
+REJECT q24_argv_strtoq_end.c: nothing says how much memory 'strtoq' accesses or keeps, so this call cannot be checked; use a checked function ('snprintf', 'fread', 'strtol'), or wr
+REJECT q25_argv_strchr_memcpy_dst.c: passing nullable pointer to nonnull parameter '__dst'
+REJECT q26_argv_strchr_returned_by_helper.c: this writes static data through a pointer, which any thread may hold; copy it first (main's arguments are read only)
+HOLE q27_argv_strstr_as_arg.c: ThreadSanitizer: data race 
+HOLE q28_argv_strrchr_as_arg.c: ThreadSanitizer: data race 
+HOLE q29_argv_strchr_view_init.c: ThreadSanitizer: data race 
+HOLE q30_argv_strchr_gnu_elvis.c: ThreadSanitizer: data race 
+HOLE q31_argv_strpbrk_as_arg.c: ThreadSanitizer: data race 
+REJECT q32_argv_strchr_strlcpy_dst.c: passing 'char *__single __terminated_by(0)' (aka 'char *__single') to parameter of incompatible type 'char *__single __counted_by(__size)' (aka 'char 
+REJECT q33_argv_index_as_arg.c: 'index' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+REJECT q34_argv_strcasestr_as_arg.c: 'strcasestr' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+HOLE q35_argv_strchr_comma.c: ThreadSanitizer: data race 
+REJECT q36_argv_strchr_stmt_expr.c: a temporary holds a pointer, which has no rule; name it
+REJECT q37_argv_strchr_paren_assign.c: 'strchr' drops the 'const' of what it searches, so this could write memory that must not change; keep the result in a 'const' pointer
+HOLE q38_argv_strchr_return_through_wrapper2.c: ThreadSanitizer: data race 
+REJECT q39_argv_strchr_field_assign.c: 'strchr' drops the 'const' of what it searches, so this could write memory that must not change; keep the result in a 'const' pointer
+REJECT q40_argv_strchr_array_init.c: this holds pointers that are not owners, which nothing can end when their owner does
+REJECT q41_argv_strchr_ternary_arg.c: this pointer is passed to 'put' after its source is gone
+HOLE q42_argv_strrchr_upcase_ext.c: ThreadSanitizer: data race 
+HOLE q43_getenv_as_arg.c: ThreadSanitizer: data race 
+HOLE q44_setlocale_query_as_arg.c: ThreadSanitizer: data race 
+REJECT q45_strsignal_as_arg.c: 'strsignal' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+HOLE q46_strerror_as_arg.c: ThreadSanitizer: data race 
+REJECT q47_argv_ternary_owned_or_strchr.c: this pointer is copied after it points to different things on different paths
+REJECT q48_argv_memchr_memcpy_dst.c: passing nullable pointer to nonnull parameter '__dst'
+REJECT q49_apple_param_static_write.c: this writes static data through a pointer, which any thread may hold; copy it first (main's arguments are read only)
+REJECT q50_plain_argv_to_static.c: initializing 'char *__single __terminated_by(0)' (aka 'char *__single') with an expression of type 'const char *__single __terminated_by(0)' (aka 'con
+REJECT q51_scanf_p_forged_pointer.c: scanf's '%p', which makes up a pointer, can switch off Safe C's checks; remove it, or keep it only in code marked '__unsafe'
+HOLE q52_apple_param_helper_write.c: ThreadSanitizer: data race 
+REJECT q53_plain_envp_main_writes.c: assigning to 'const char *__single __terminated_by(0) [[clang::annotate_type(...)]]' (aka 'const char *__single') from incompatible type 'const char *
+REJECT q54_apple_plain_main_writes.c: assigning to 'const char *__single __terminated_by(0) [[clang::annotate_type(...)]]' (aka 'const char *__single') from incompatible type 'char *__sing
+REJECT q55_lock_arg_generic.c: cannot resolve lock expression
+REJECT q56_qsort_atomic_array.c: a pointer to an '_Atomic' object used as a plain pointer makes unsynchronized accesses; keep the '_Atomic' type
+HOLE q57_argv_helper_result_as_arg.c: ThreadSanitizer: data race 
+HOLE q58_getenv_main_writes_thread_reads.c: ThreadSanitizer: data race 
+REJECT q59_getenv_into_job_static.c: a '_Static' field holds only literals and the addresses of globals
+HOLE q60_argv_memchr_to_void_helper.c: ThreadSanitizer: data race 
+REJECT q61_knr_main_writable_argv.c: the strings in 'argv' are read only, since any thread may be handed one; declare them 'const char', as in 'const char *__null_terminated _Static const
+HOLE q62_getenv_normalize_realistic.c: ThreadSanitizer: data race 
+HOLE q63_argv_path_split_realistic.c: ThreadSanitizer: data race 
+HOLE q64_argv_strchr_compound_literal.c: ThreadSanitizer: data race 
+REJECT q65_argv_strchr_generic.c: 'strchr' drops the 'const' of what it searches, so this could write memory that must not change; keep the result in a 'const' pointer
+REJECT q66_getprogname_strrchr_as_arg.c: 'getprogname' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+REJECT q67_basename_result_as_arg.c: 'basename' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+REJECT q68_dirname_result_as_arg.c: 'dirname' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+HOLE q71_apple_param_memcpy_dst.c: ThreadSanitizer: data race 
+
+== HOLE family 1 (18 programs): a pointer from a const-dropping library search is checked only
+   when it is stored directly in a declared variable or assigned to one
+The 'const-search' rule (strchr, strrchr, strstr, strpbrk, getenv, setlocale, strerror, ...) fires on
+'char *p = strchr(s, c);' and 'p = strchr(s, c);' (q14-q19, q37, q39, q65 REJECT). It does not fire
+when the result goes anywhere else, and the result's origin is not linked to its argument (a user
+function that returns strchr(s, ...) IS traced: q26 REJECT at the write), so the write is not seen
+as a write to static data:
+ a. passed straight to a function whose parameter is plain 'char *' (the classic in-place helper):
+    q11 strchr, q27 strstr, q28 strrchr, q31 strpbrk, q38 two helpers deep, q57 a user wrapper's
+    result (find(s) returns strchr(s, ...)) as the argument, q60 memchr into a 'void *__sized_by(1)'
+    parameter that memcpy's
+ b. stored through a form the rule does not look through, then written directly in the thread:
+    q29 a _View struct initializer, q30 GNU 'x ?: y', q35 comma '(0, strchr(...))',
+    q64 a _View compound literal passed by value
+ c. other library sources of shared writable text, passed straight to a writing helper:
+    q43 getenv (two threads write the environment string), q58 main writes getenv("PATH") while a
+    thread reads it, q44 setlocale(LC_ALL, NULL) (libc's one locale-name string), q46 strerror(1000)
+    (libc's one unknown-error buffer)
+ d. realistic: q42 upcase/lowcase(strrchr(path, '/')), q62 normalize(getenv("PATH"), sep),
+    q63 split a path argument at its first '/' and put it back
+Plausibility: high. 'trim(strrchr(path, '/'))', 'lowercase(strchr(arg, '='))',
+'normalize(getenv("PATH"))' are everyday C; with argv now const char this is the shortest route
+back to a writable argv string, and it needs no cast.
+Guess at the cause: const-search is a check on the declaration or assignment that receives the call,
+not on the call's type. Fix options: (1) give the result of a const-search function the const of
+its first argument in the type (as for argv: 'const char *' when the haystack is const; for getenv,
+setlocale(.., NULL), strerror always 'const char *'), so every use as 'char *' is a type error, as
+in C++'s overloads and C23's qualifier-preserving strchr; or (2) treat the call's result as static
+data (origin = its first argument, as is done for user functions returning a borrow), so the static
+write rule fires wherever it is written, plus reject passing it to a non-const parameter.
+Option 1 is the C23 behaviour (strchr, strrchr, strpbrk, strstr, memchr are qualifier-generic).
+
+== HOLE family 2 (2 programs): main's fourth (Apple) parameter is not covered by main-args-const
+q52  int main(int argc, const char *.. argv, const char *.. envp, char *__null_terminated _Static
+     const *__null_terminated apple): apple[0] goes into a job's 'char *_Static' field; two threads
+     write it through put(char *).
+q71  the same, writing with memcpy(__null_terminated_to_indexable(s), &c, 1).
+(A direct '*s = c' is still REJECT, q49: the static-write rule catches it; the plain 'char **apple'
+form is not _Static and cannot reach a job, q54 REJECT.)
+Plausibility: low. Few programs read the Apple vector, fewer write it. Same cause as round 8 (argv,
+envp were 'char *_Static'); the round 9 fix lists argv and envp only. Fix: apply main-args-const
+to every parameter of main after argc (or reject a fourth parameter typed with writable strings).
+
+== Rejected families (closed)
+- Every libSystem writable extern from the SDK headers (bootstrap_port, vm_page_shift, vm_page_mask,
+  vm_kernel_page_shift, NDR_record, rpc_createerr, _null_auth, svc_fds/svc_fdset; q01-q08):
+  library-global, so the list is now generic.
+- Const argv through plain C: discard-const init (q10), memchr/memmem/strnstr casts (q13, q16, q17),
+  strtol/strtof end pointers (q20, q23 const-end; q21, q22, q24 no checked declaration), memcpy or
+  strlcpy with a search result as destination (q25, q32, q48: nullable result into a nonnull
+  parameter), ?: of owned and strchr (q47), local array of results (q40), stmt-expr (q36),
+  helper return traced to its argument (q26), plain 'char **argv/envp/apple' (q50, q53, q54),
+  K&R main (q61: main-args-const), getenv into a _Static job field (q59).
+- index/strcasestr/strsignal/getprogname/basename/dirname used as an argument: "no ownership contract"
+  (q33, q34, q45, q66, q67, q68) even though index and strcasestr stored in a variable get
+  const-search (q18, q15): the two rules are inconsistent but both reject.
+- %p in sscanf to forge a pointer (q51): rejected. Lock argument chosen by _Generic (q55): TSA
+  "cannot resolve lock expression". qsort over an _Atomic array (q56): atomic-cast.
+
+== TSan lines (plain build, -O1)
+== q11_argv_strchr_as_arg
+WARNING: ThreadSanitizer: data race
+  Read of size 1 by thread T2:
+    #0 w q11_argv_strchr_as_arg.c:21
+  Previous write of size 1 by thread T1:
+    #0 put q11_argv_strchr_as_arg.c:16
+  Location is stack of main thread.
+== q27_argv_strstr_as_arg
+WARNING: ThreadSanitizer: data race
+  Write of size 1 by thread T2:
+    #0 put q27_argv_strstr_as_arg.c:16
+  Previous write of size 1 by thread T1:
+    #0 put q27_argv_strstr_as_arg.c:16
+  Location is stack of main thread.
+== q28_argv_strrchr_as_arg
+WARNING: ThreadSanitizer: data race
+  Read of size 1 by thread T2:
+    #0 w q28_argv_strrchr_as_arg.c:21
+  Previous write of size 1 by thread T1:
+    #0 put q28_argv_strrchr_as_arg.c:16
+  Location is stack of main thread.
+== q29_argv_strchr_view_init
+WARNING: ThreadSanitizer: data race
+  Read of size 1 by thread T2:
+    #0 w q29_argv_strchr_view_init.c:21
+  Previous write of size 1 by thread T1:
+    #0 w q29_argv_strchr_view_init.c:21
+  Location is stack of main thread.
+== q30_argv_strchr_gnu_elvis
+WARNING: ThreadSanitizer: data race
+  Read of size 1 by thread T2:
+    #0 w q30_argv_strchr_gnu_elvis.c:21
+  Previous write of size 1 by thread T1:
+    #0 w q30_argv_strchr_gnu_elvis.c:21
+  Location is stack of main thread.
+== q31_argv_strpbrk_as_arg
+WARNING: ThreadSanitizer: data race
+  Write of size 1 by thread T2:
+    #0 put q31_argv_strpbrk_as_arg.c:16
+  Previous write of size 1 by thread T1:
+    #0 put q31_argv_strpbrk_as_arg.c:16
+  Location is stack of main thread.
+== q35_argv_strchr_comma
+WARNING: ThreadSanitizer: data race
+  Read of size 1 by thread T2:
+    #0 w q35_argv_strchr_comma.c:21
+  Previous write of size 1 by thread T1:
+    #0 w q35_argv_strchr_comma.c:21
+  Location is stack of main thread.
+== q38_argv_strchr_return_through_wrapper2
+WARNING: ThreadSanitizer: data race
+  Read of size 1 by thread T2:
+    #0 put2 q38_argv_strchr_return_through_wrapper2.c:16
+  Previous write of size 1 by thread T1:
+    #0 put q38_argv_strchr_return_through_wrapper2.c:16
+  Location is stack of main thread.
+== q42_argv_strrchr_upcase_ext
+WARNING: ThreadSanitizer: data race
+  Read of size 1 by thread T2:
+    #0 lowcase q42_argv_strrchr_upcase_ext.c:17
+  Previous write of size 1 by thread T1:
+    #0 upcase q42_argv_strrchr_upcase_ext.c:16
+  Location is stack of main thread.
+== q43_getenv_as_arg
+WARNING: ThreadSanitizer: data race
+  Write of size 1 by thread T2:
+    #0 put q43_getenv_as_arg.c:4
+  Previous write of size 1 by thread T1:
+    #0 put q43_getenv_as_arg.c:4
+  Location is stack of main thread.
+== q44_setlocale_query_as_arg
+WARNING: ThreadSanitizer: data race
+  Write of size 1 by thread T2:
+    #0 put q44_setlocale_query_as_arg.c:4
+  Previous write of size 1 by thread T1:
+    #0 put q44_setlocale_query_as_arg.c:4
+  Location is heap block of size 231 allocated by thread T1:
+== q46_strerror_as_arg
+WARNING: ThreadSanitizer: data race
+  Write of size 1 by thread T2:
+    #0 put q46_strerror_as_arg.c:4
+  Previous write of size 1 by thread T1:
+    #0 put q46_strerror_as_arg.c:4
+  Location is heap block of size 2048 allocated by thread T2:
+== q52_apple_param_helper_write
+WARNING: ThreadSanitizer: data race
+  Write of size 1 by thread T2:
+    #0 put q52_apple_param_helper_write.c:14
+  Previous write of size 1 by thread T1:
+    #0 put q52_apple_param_helper_write.c:14
+  Location is stack of main thread.
+== q57_argv_helper_result_as_arg
+WARNING: ThreadSanitizer: data race
+  Read of size 1 by thread T2:
+    #0 find q57_argv_helper_result_as_arg.c:17
+  Previous write of size 1 by thread T1:
+    #0 put q57_argv_helper_result_as_arg.c:16
+  Location is stack of main thread.
+== q58_getenv_main_writes_thread_reads
+WARNING: ThreadSanitizer: data race
+  Read of size 1 by thread T1:
+    #0 w q58_getenv_main_writes_thread_reads.c:13
+  Previous write of size 1 by main thread:
+    #0 put q58_getenv_main_writes_thread_reads.c:17
+  Location is stack of main thread.
+== q60_argv_memchr_to_void_helper
+WARNING: ThreadSanitizer: data race
+  Write of size 1 by thread T2:
+    #0 putv q60_argv_memchr_to_void_helper.c:16
+  Previous write of size 1 by thread T1:
+    #0 putv q60_argv_memchr_to_void_helper.c:16
+  Location is stack of main thread.
+== q62_getenv_normalize_realistic
+WARNING: ThreadSanitizer: data race
+  Read of size 1 by thread T1:
+    #0 normalize q62_getenv_normalize_realistic.c:4
+  Previous write of size 1 by thread T2:
+    #0 normalize q62_getenv_normalize_realistic.c:4
+  Location is stack of main thread.
+== q63_argv_path_split_realistic
+WARNING: ThreadSanitizer: data race
+  Write of size 1 by thread T2:
+    #0 blank q63_argv_path_split_realistic.c:16
+  Previous write of size 1 by thread T1:
+    #0 blank q63_argv_path_split_realistic.c:16
+  Location is stack of main thread.
+== q64_argv_strchr_compound_literal
+WARNING: ThreadSanitizer: data race
+  Read of size 1 by thread T2:
+    #0 w q64_argv_strchr_compound_literal.c:22
+  Previous write of size 1 by thread T1:
+    #0 putv q64_argv_strchr_compound_literal.c:17
+  Location is stack of main thread.
+== q71_apple_param_memcpy_dst
+WARNING: ThreadSanitizer: data race
+  Write of size 1 by thread T2:
+    #0 w q71_apple_param_memcpy_dst.c:19
+  Previous write of size 1 by thread T1:
+    #0 w q71_apple_param_memcpy_dst.c:19
+  Location is stack of main thread.

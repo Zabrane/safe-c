@@ -5361,6 +5361,70 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
 /// loses them, and the callee's accesses go unchecked (the SDK declares
 /// strncpy's destination this way, for example). Null, and a pointer that was
 /// already unchecked, lose nothing.
+/// T with its pointee made const, keeping the sugar bounds safety and
+/// nullability put around the pointer (__terminated_by, _Nullable).
+static QualType withConstPointee(ASTContext &Ctx, QualType T) {
+  if (const auto *VT = dyn_cast<ValueTerminatedType>(T.getTypePtr()))
+    return Ctx.getQualifiedType(
+        Ctx.getValueTerminatedType(withConstPointee(Ctx, VT->desugar()),
+                                   VT->getTerminatorExpr()),
+        T.getLocalQualifiers());
+  if (const auto *AT = dyn_cast<AttributedType>(T.getTypePtr()))
+    return Ctx.getQualifiedType(
+        Ctx.getAttributedType(AT->getAttrKind(),
+                              withConstPointee(Ctx, AT->getModifiedType()),
+                              withConstPointee(Ctx, AT->getEquivalentType())),
+        T.getLocalQualifiers());
+  if (const auto *PT = dyn_cast<PointerType>(T.getTypePtr()))
+    return Ctx.getQualifiedType(
+        Ctx.getPointerType(Ctx.getConstType(PT->getPointeeType()),
+                           PT->getPointerAttributes()),
+        T.getLocalQualifiers());
+  if (T->isPointerType() && T.getTypePtr() != T->getUnqualifiedDesugaredType())
+    return withConstPointee(Ctx, T.getSingleStepDesugaredType(Ctx));
+  return T;
+}
+
+/// What a C library search returns points into what it searched, and text the
+/// library keeps is the library's: const, as C23 has it, so a write through
+/// the result does not compile however the result is passed on (round 10 of
+/// the blind thread attack: 'lower(strrchr(path, '/'))', 'put(getenv(...))').
+static void constSafeCSearchResult(Sema &S, CallExpr *TheCall,
+                                   const FunctionDecl *FD) {
+  if (!FD->isExternC() || !FD->getIdentifier() ||
+      !TheCall->getType()->isPointerType() ||
+      TheCall->getType()->getPointeeType().isConstQualified())
+    return;
+  StringRef N = FD->getName();
+  bool Const = llvm::is_contained(
+      {"strerror", "getenv", "setlocale", "strsignal", "tmpnam"}, N);
+  if (!Const && TheCall->getNumArgs() > 0 &&
+      llvm::is_contained({"strchr", "strrchr", "strstr", "strpbrk", "memchr",
+                          "memrchr", "memmem", "strcasestr", "strnstr", "index",
+                          "rindex"},
+                         N)) {
+    const Expr *A = TheCall->getArg(0);
+    for (unsigned I = 0; I < 16; ++I) {
+      A = A->IgnoreParenCasts();
+      if (const auto *O = dyn_cast<OpaqueValueExpr>(A); O && O->getSourceExpr())
+        A = O->getSourceExpr();
+      else if (const auto *P = dyn_cast<BoundsSafetyPointerPromotionExpr>(A))
+        A = P->getPointer();
+      else if (const auto *T = dyn_cast<TerminatedByFromIndexableExpr>(A))
+        A = T->getPointer();
+      else
+        break;
+    }
+    QualType T = A->getType();
+    QualType Elem = T->isPointerType() ? T->getPointeeType()
+                    : T->isArrayType() ? S.Context.getBaseElementType(T)
+                                       : QualType();
+    Const = isa<StringLiteral>(A) || (!Elem.isNull() && Elem.isConstQualified());
+  }
+  if (Const)
+    TheCall->setType(withConstPointee(S.Context, TheCall->getType()));
+}
+
 static void checkSafeCUncheckedParams(Sema &S, CallExpr *TheCall,
                                       const FunctionDecl *FD) {
   // (One error per call: the header's own, which names the replacement.)
@@ -5476,6 +5540,7 @@ bool Sema::CheckFunctionCall(FunctionDecl *FDecl, CallExpr *TheCall,
           << ("'" + FnInfo->getName() + "'").str();
     checkSafeCByteWrite(*this, TheCall, FDecl, CMId);
     checkSafeCUncheckedParams(*this, TheCall, FDecl);
+    constSafeCSearchResult(*this, TheCall, FDecl);
     // A function that takes ownership will free the argument: a stack or
     // global object there corrupts the allocator, as with free itself.
     for (const auto *OA : FDecl->specific_attrs<OwnershipAttr>())
