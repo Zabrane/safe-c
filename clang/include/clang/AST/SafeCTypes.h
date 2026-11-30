@@ -28,6 +28,11 @@ llvm::StringRef pointerKind(QualType T);
 /// '_Atomic', guarded by a lock, a lock itself, one per thread, or const.
 bool sharedGlobal(const VarDecl *VD);
 
+/// T (or its element type) is a struct or union holding an '_Atomic' or a
+/// lock, at any depth: copying, assigning or clearing it whole touches those
+/// without the atomic operations or the lock.
+bool holdsSync(const ASTContext &Ctx, QualType T);
+
 /// What a pointer type promises beyond its C type: its mark and its bounds.
 std::string promise(QualType T);
 

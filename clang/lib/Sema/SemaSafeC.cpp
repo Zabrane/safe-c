@@ -1138,20 +1138,8 @@ public:
   /// the lock (blind attack round 2, 2026-11-29: r29-r34, r89, r93, r94 copied
   /// an all-atomic global; r62, r96 wrote over a held lock through a
   /// '_Requires' parameter).
-  static bool syncRecord(const ASTContext &Ctx, QualType T, unsigned Depth = 0) {
-    T = Ctx.getBaseElementType(T);
-    const RecordDecl *RD = T->getAsRecordDecl();
-    if (!RD || Depth > 8)
-      return false;
-    if (RD->hasAttr<CapabilityAttr>())
-      return true;
-    RD = RD->getDefinition();
-    if (!RD)
-      return false;
-    return llvm::any_of(RD->fields(), [&](const FieldDecl *F) {
-      QualType FT = Ctx.getBaseElementType(F->getType());
-      return FT->isAtomicType() || syncRecord(Ctx, FT, Depth + 1);
-    });
+  static bool syncRecord(const ASTContext &Ctx, QualType T) {
+    return safec::holdsSync(Ctx, T);
   }
   /// '{ 1, g }': an element of a braced list is copied with no read of it
   /// as a whole in the tree (round 3: t25, t61, t63, t66, t67, t70, t127).

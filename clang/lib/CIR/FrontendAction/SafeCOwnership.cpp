@@ -1577,6 +1577,8 @@ private:
     }
   }
 
+  bool syncType(mlir::Type T) const;
+  bool intoLocal(Value V) const;
   void operation(mlir::Operation *Op);
   void call(cir::CallOp Op);
   void ret(cir::ReturnOp Op);
@@ -3124,7 +3126,73 @@ void FunctionCheck::ret(cir::ReturnOp Op) {
   leaks();
 }
 
+/// The struct type behind T (through arrays) holds an '_Atomic' or a lock.
+bool FunctionCheck::syncType(mlir::Type T) const {
+  while (auto AT = mlir::dyn_cast<cir::ArrayType>(T))
+    T = AT.getElementType();
+  auto RT = mlir::dyn_cast<cir::RecordType>(T);
+  if (!RT || !RT.getName())
+    return false;
+  auto It = Records.find(RT.getName().getValue());
+  return It != Records.end() &&
+         safec::holdsSync(R.Ctx, R.Ctx.getCanonicalTagType(It->second));
+}
+/// V points into a variable of this function (not shared with any thread):
+/// the address of a local, a field or element of one, or a cast of those.
+bool FunctionCheck::intoLocal(Value V) const {
+  for (unsigned I = 0; I < 16 && V; ++I) {
+    mlir::Operation *D = V.getDefiningOp();
+    if (!D)
+      return false;
+    if (mlir::isa<cir::AllocaOp>(D))
+      return true;
+    if (auto C = mlir::dyn_cast<cir::CastOp>(D))
+      V = C.getSrc();
+    else if (auto M = mlir::dyn_cast<cir::GetMemberOp>(D))
+      V = M.getAddr();
+    else if (D->getName().getStringRef() == "cir.ptr_stride" ||
+             D->getName().getStringRef() == "cir.get_element")
+      V = D->getOperand(0);
+    else
+      return false;
+  }
+  return false;
+}
+
 void FunctionCheck::operation(mlir::Operation *Op) {
+  // A struct holding an '_Atomic' or a lock is not copied, assigned or
+  // cleared whole outside this function's own variables, however the source
+  // spells it (the blind attack's rounds found one syntactic form after
+  // another; this is where they all become a load, a store, a copy or a
+  // call). Sema says it earlier for the forms it sees.
+  {
+    auto Bad = [&](Value P) {
+      if (!isPtr(P.getType()) || intoLocal(P))
+        return false;
+      Value Q = P;
+      for (unsigned I = 0; I < 8; ++I)
+        if (auto C = Q.getDefiningOp<cir::CastOp>())
+          Q = C.getSrc();
+      return syncType(pointee(Q.getType())) || syncType(pointee(P.getType()));
+    };
+    StringRef ON = Op->getName().getStringRef();
+    bool Whole = false;
+    if (auto L = mlir::dyn_cast<cir::LoadOp>(Op))
+      Whole = syncType(L.getType()) && Bad(L.getAddr());
+    else if (auto St = mlir::dyn_cast<cir::StoreOp>(Op))
+      Whole = syncType(St.getValue().getType()) && Bad(St.getAddr());
+    else if (ON == "cir.copy" || ON.starts_with("cir.libc.mem"))
+      Whole = llvm::any_of(Op->getOperands(), Bad);
+    else if (auto C = mlir::dyn_cast<cir::CallOp>(Op); C && C.getCallee()) {
+      const auto *F = dyn_cast_or_null<FunctionDecl>(Gen.getDeclForMangledName(*C.getCallee()));
+      if (F && !ours(F) && cName(*C.getCallee()) != "free")
+        Whole = llvm::any_of(C.getArgOperands(), Bad);
+    }
+    if (Whole)
+      return fail("this copies, assigns or clears whole a struct that holds an "
+                  "'_Atomic' or a lock, which touches them without the atomic "
+                  "operations or the lock; use its fields one by one");
+  }
   // A guarded static local is used where its address is used.
   for (auto [I, O] : llvm::enumerate(Op->getOperands()))
     if (auto G = O.getDefiningOp<cir::GetGlobalOp>()) {

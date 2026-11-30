@@ -233,6 +233,23 @@ static bool allAtomic(const ASTContext &Ctx, QualType T) {
   });
 }
 
+static bool holdsSyncAt(const ASTContext &Ctx, QualType T, unsigned Depth) {
+  T = Ctx.getBaseElementType(T);
+  const RecordDecl *RD = T->getAsRecordDecl();
+  if (!RD || Depth > 8)
+    return false;
+  if (RD->hasAttr<CapabilityAttr>())
+    return true;
+  RD = RD->getDefinition();
+  if (!RD)
+    return false;
+  return llvm::any_of(RD->fields(), [&](const FieldDecl *F) {
+    QualType FT = Ctx.getBaseElementType(F->getType());
+    return FT->isAtomicType() || holdsSyncAt(Ctx, FT, Depth + 1);
+  });
+}
+bool holdsSync(const ASTContext &Ctx, QualType T) { return holdsSyncAt(Ctx, T, 0); }
+
 bool sharedGlobal(const VarDecl *VD) {
   if (!VD->hasGlobalStorage() || VD->getTLSKind() ||
       VD->isThisDeclarationADefinition() == VarDecl::DeclarationOnly ||
