@@ -3651,6 +3651,13 @@ void FunctionCheck::operation(mlir::Operation *Op) {
   }
   if (N == "atomic.fence")
     return;
+  // A bit-field holds a number, never a pointer: reading or writing one is a
+  // read or write through a pointer that must be live, as for any number
+  // (usability round 2, 2026-11-30: register maps could not be written).
+  if (N == "get_bitfield" || N == "set_bitfield") {
+    base(Op->getOperand(0), N == "get_bitfield" ? "read" : "written");
+    return;
+  }
   // No pointer goes in or out, so it can neither free nor keep one.
   auto Holds = [&](mlir::Type T) { return isPtr(T) || mlir::isa<cir::RecordType>(T); };
   if (Op->getNumSuccessors() || Op->getNumRegions() ||
