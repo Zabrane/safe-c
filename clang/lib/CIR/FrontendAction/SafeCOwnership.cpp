@@ -2576,10 +2576,34 @@ void FunctionCheck::store(cir::StoreOp Op) {
 
 void FunctionCheck::call(cir::CallOp Op) {
   Value Res = Op->getNumResults() ? Op->getResult(0) : Value();
+  // A library function that only reads its arguments ('pure' or 'const', or
+  // a string builtin such as strcmp) cannot reuse getenv's buffer, so a
+  // pointer into it lives on (usability round 2026-11-30: 'v && (strcmp(v,
+  // "1") == 0 || strcmp(v, "true") == 0)' was rejected).
+  const bool ReadsOnly = [&] {
+    if (Op.isIndirect() || !Op.getCallee())
+      return false;
+    const auto *FD =
+        dyn_cast_or_null<FunctionDecl>(Gen.getDeclForMangledName(*Op.getCallee()));
+    if (!FD || R.mine(FD))
+      return false;
+    if (FD->hasAttr<PureAttr>() || FD->hasAttr<ConstAttr>())
+      return true;
+    switch (FD->getBuiltinID()) {
+    case Builtin::BIstrlen: case Builtin::BIstrcmp:
+    case Builtin::BIstrncmp: case Builtin::BImemcmp: case Builtin::BIstrchr:
+    case Builtin::BIstrrchr: case Builtin::BIstrstr: case Builtin::BImemchr:
+    case Builtin::BIstrspn: case Builtin::BIstrcspn: case Builtin::BIstrpbrk:
+      return true;
+    default:
+      return false;
+    }
+  }();
   SmallVector<Value, 4> Expiring;
-  for (Value T : Temporaries)
-    if (T != Res && node(T))
-      Expiring.push_back(T);
+  if (!ReadsOnly)
+    for (Value T : Temporaries)
+      if (T != Res && node(T))
+        Expiring.push_back(T);
   for (Value T : Expiring) {
     bool Here = llvm::any_of(Op.getArgOperands(), [&](Value A) {
       Val *V = val(A);
