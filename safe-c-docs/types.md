@@ -69,6 +69,7 @@ Declare again every function your programs call. Each declaration says:
 | `T *_Owned _Nullable *_Empties p` parameter | the function frees `*p` and sets it to null, as FFmpeg's `av_frame_free(&f)` does |
 | `T *_Owned` parameter | the function takes ownership (frees it, or keeps it until another call frees it) |
 | `T *_Static` result | the result points at storage that lives as long as the program, such as a version string |
+| `_Until_next_call` after the declaration | the result points into the library's own buffer, which its next call may change (`dlerror`, `inet_ntoa`; the compiler already knows `getenv` and `strerror`). A read-only call (`strcmp`, `strlen`) does not end it |
 | `__counted_by(n)` on a pointer | the function reads or writes `n` elements there; Safe C checks the buffer is that big before the call |
 | `_Nullable` | may be null (otherwise never null) |
 | `__attribute__((unavailable("use f2")))` | calling it is an error that names the replacement (`deprecated` makes it a warning) |

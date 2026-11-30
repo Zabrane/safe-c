@@ -43,6 +43,7 @@
    @annotation `_Tagged_by(f)`, `_When(V)` | Safe C | a union whose live member is named by the sibling field `f`: a member is read or written only where `f` is known to be one of its `_When` values; a `switch` on `f` must handle every value | an `enum` with data, and `match` | `struct shape { int kind; union _Tagged_by(kind) { double radius _When(0); double side _When(1); }; };`
    @annotation `_Guarded_by(m)` | Safe C (Clang's `guarded_by`) | data read or written only while holding lock `m`; Clang's thread-safety analysis checks it | `Mutex<T>` | `struct _Capability("mutex") mtx { int state; }; struct mtx stats_lock; int hits _Guarded_by(stats_lock);`
    @annotation `_Requires(m)`, `_Acquires(m)`, `_Releases(m)` | Safe C (Clang's thread-safety attributes) | a function's callers must hold `m`; or it takes or releases `m` | a `MutexGuard` held across a call | `void bump(void) _Requires(&stats_lock);`
+   @annotation `_Until_next_call` | Safe C | on a function: its result is valid until the next call into the library, as `getenv`'s is; copy what you keep | a borrow of the library's buffer | `const char *dl_last_error(void) _Until_next_call;`
    @annotation `_Trusted` | Safe C | a function whose ownership is not checked inside; its callers are held to its signature | a safe function around an `unsafe` body | `_Trusted void swap(struct node *a, struct node *b);`
    @annotation `_Send` | Safe C | on an `_Owned` parameter: what it points to owns everything it reaches, so it can move to another thread (safe-c-std/thread.h) | `Send` | `struct job { int *_Owned _Nullable data; }; void spawn(struct job *_Owned _Send j);`
    @annotation `__unsafe` | Safe C | a block or function where Safe C's rules are lifted, except ownership (that is `_Trusted`) | `unsafe { }` | `int first(va_list ap) { int v; __unsafe { v = va_arg(ap, int); } return v; }`
@@ -216,6 +217,9 @@ char *getenv(const char *__null_terminated);
 /* On a function: its ownership is not checked inside; its callers are held to
    its signature all the same. */
 #define _Trusted __attribute__((annotate("safec_trusted")))
+/* On a function: its result points into storage the library may change at its
+   next call, as getenv's does; the caller copies what it keeps. */
+#define _Until_next_call __attribute__((annotate("safec_until_next_call")))
 /* On an '_Owned' parameter: what it points to owns everything it reaches
    (every pointer in it is '_Owned' or '_Static'), so it can move to another
    thread, which then holds no borrow of this one's memory. Like Rust's Send. */
@@ -259,6 +263,7 @@ char *getenv(const char *__null_terminated);
 #define _View
 #define _Private
 #define _Trusted
+#define _Until_next_call
 #define _Send
 /* Evaluates lv twice; fine for the plain lvalues take is used on. */
 #define _Take(lv) ({ __typeof__(lv) __safec_t = (lv); (lv) = 0; __safec_t; })

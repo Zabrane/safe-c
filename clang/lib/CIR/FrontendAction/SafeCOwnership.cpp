@@ -2659,7 +2659,9 @@ void FunctionCheck::call(cir::CallOp Op) {
       return;
   }
   // A builtin (wcslen) given a contract by a types file is read the same way.
-  const bool Ours = Through || ours(Callee) || Contracted;
+  // '_Until_next_call' is read as the C library's getenv is, wherever it is.
+  const bool Ours =
+      (Through || ours(Callee) || Contracted) && !FileRules::untilNextCall(Callee);
   Lib K0 = Ours ? Lib::None : libraryContract(Name);
   unsigned FreeArg = 0;
   std::string FreeFamily = libName(Name).str();

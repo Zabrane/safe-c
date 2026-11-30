@@ -75,12 +75,26 @@ public:
   /// 'malloc(dealloc, index)' (glibc's headers use it) and Clang's
   /// 'ownership_returns/takes/holds'. Owner sets who may free the result;
   /// Frees sets the argument freed and its family.
+  /// '_Until_next_call': the result points into storage the library may
+  /// change at its next call, as getenv's does (the compiler's own table says
+  /// so for the C library; this says it for any other).
+  static bool untilNextCall(const FunctionDecl *F) {
+    return F && llvm::any_of(F->redecls(), [](const FunctionDecl *D) {
+             return llvm::any_of(D->specific_attrs<AnnotateAttr>(),
+                                 [](const AnnotateAttr *A) {
+                                   return A->getAnnotation() ==
+                                          "safec_until_next_call";
+                                 });
+           });
+  }
   Lib attrContract(const FunctionDecl *F, unsigned &Arg,
                    SmallVectorImpl<std::string> &Closers, std::string &Family) {
     // Clang's ownership attributes name a family; "malloc" is free's.
     auto Fam = [](StringRef M) {
       return M == "malloc" ? std::string("free") : M.str();
     };
+    if (untilNextCall(F))
+      return Lib::UntilNextCall;
     bool Takes = false;
     for (const FunctionDecl *D : F->redecls()) {
       for (const auto *A : D->specific_attrs<RestrictAttr>())
