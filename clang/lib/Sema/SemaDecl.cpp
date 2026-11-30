@@ -16869,15 +16869,29 @@ static bool holdsPthreadMutex(const RecordDecl *RD, unsigned Depth = 0) {
   }
   return false;
 }
-/// '{0}', '{}' and the like: every byte zero.
-static bool zeroInit(const Expr *E) {
+/// Each lock in E is written as MUTEX_INIT (or PTHREAD_MUTEX_INITIALIZER):
+/// '{0}' is no lock on macOS, and '{{1}}' is none anywhere (round 4: u27,
+/// u44, u46, u47). An array of locks lists one per element.
+static bool lockInitialized(Sema &S, const Expr *E, unsigned Depth = 0) {
   E = E->IgnoreParenImpCasts();
-  if (isa<ImplicitValueInitExpr>(E))
-    return true;
-  if (const auto *IL = dyn_cast<IntegerLiteral>(E))
-    return IL->getValue() == 0;
-  if (const auto *ILE = dyn_cast<InitListExpr>(E))
-    return llvm::all_of(ILE->inits(), [](const Expr *I) { return zeroInit(I); });
+  if (Depth > 8)
+    return false;
+  if (const auto *ILE = dyn_cast<InitListExpr>(E);
+      ILE && ILE->getType()->isArrayType()) {
+    const auto *AT = S.Context.getAsConstantArrayType(ILE->getType());
+    if (!AT || ILE->getNumInits() != AT->getZExtSize())
+      return false;
+    return llvm::all_of(ILE->inits(), [&](const Expr *I) {
+      return lockInitialized(S, I, Depth + 1);
+    });
+  }
+  SourceManager &SM = S.getSourceManager();
+  for (SourceLocation L = E->getBeginLoc(); L.isMacroID();
+       L = SM.getImmediateMacroCallerLoc(L)) {
+    StringRef Name = Lexer::getImmediateMacroName(L, SM, S.getLangOpts());
+    if (Name == "MUTEX_INIT" || Name == "PTHREAD_MUTEX_INITIALIZER")
+      return true;
+  }
   return false;
 }
 
@@ -16903,7 +16917,7 @@ void Sema::FinalizeDeclaration(Decl *ThisDecl) {
         !VD->getTLSKind() &&
         VD->isThisDeclarationADefinition() != VarDecl::DeclarationOnly &&
         !SourceMgr.isInSystemHeader(VD->getLocation()) && holdsPthreadMutex(LR) &&
-        (!VD->getInit() || zeroInit(VD->getInit())))
+        (!VD->getInit() || !lockInitialized(*this, VD->getInit())))
       SafeCDiag(VD->getLocation(), "lock-init") << VD;
     // The lock a global is guarded by is one global lock all threads share:
     // not '_Thread_local', not a local (review 2026-11-29).

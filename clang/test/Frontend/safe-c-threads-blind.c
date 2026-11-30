@@ -11,6 +11,7 @@
 // RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/round2.c
 // RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/lockptr.c
 // RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/round3.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/round4.c
 
 //--- common.h
 #define THREAD_NAME workers
@@ -125,3 +126,20 @@ void cast(void) {
   mutex_lock(&lock);
   bump((long *)&hits); // expected-error {{hits is guarded by a lock that 'bump' gives back}}
 }
+
+//--- round4.c
+// Round 4 of the blind attack.
+#include "common.h"
+#include <stdatomic.h>
+#include <string.h>
+struct mutex odd = {{1}}; // expected-error {{'odd' is a lock, and a lock that is not initialized may lock nothing}}
+struct mutex pair[2] = {MUTEX_INIT, MUTEX_INIT};
+_Atomic long counts[4];
+// An array of atomics as 'void *' (u48).
+void clear(void) { memset(&counts, 0, sizeof counts); } // expected-error {{a pointer to an '_Atomic' object used as a plain pointer}}
+struct counter { _Atomic long a; };
+struct pair2 { long t; struct counter s; };
+struct counter g;
+// Brace elision and a designator path (u61, u62).
+long elided(void) { struct pair2 c[1] = { 1, g }; return atomic_load(&c[0].s.a); } // expected-error {{holds an '_Atomic' or a lock}}
+long designated(void) { struct pair2 c = { .s = g }; return atomic_load(&c.s.a); } // expected-error {{holds an '_Atomic' or a lock}}

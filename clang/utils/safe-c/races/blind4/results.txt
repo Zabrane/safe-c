@@ -1,0 +1,413 @@
+Blind race attack on Safe C, round 4, 2026-11-29: one verdict per program in p/ (judge.sh, RUNS=3).
+Method: every rule of rules.md section 7 written in many syntactic forms; programs that
+were rejected for an unrelated reason were reworked until they reached the rule under test.
+
+REJECT u02_cl_in_const_struct.c: a compound literal outside a function is a global any thread can change; make its type 'const', or name it as a global that is '_Thread_local', '_Atom
+REJECT u03_cl_array_elem_init.c: a compound literal outside a function is a global any thread can change; make its type 'const', or name it as a global that is '_Thread_local', '_Atom
+REJECT u04_cl_designated.c: a compound literal outside a function is a global any thread can change; make its type 'const', or name it as a global that is '_Thread_local', '_Atom
+REJECT u05_cl_member_addr.c: a compound literal outside a function is a global any thread can change; make its type 'const', or name it as a global that is '_Thread_local', '_Atom
+REJECT u06_cl_ternary.c: a compound literal outside a function is a global any thread can change; make its type 'const', or name it as a global that is '_Thread_local', '_Atom
+REJECT u07_cl_cast.c: a compound literal outside a function is a global any thread can change; make its type 'const', or name it as a global that is '_Thread_local', '_Atom
+REJECT u08_cl_arith.c: a compound literal outside a function is a global any thread can change; make its type 'const', or name it as a global that is '_Thread_local', '_Atom
+REJECT u09_cl_generic.c: a compound literal outside a function is a global any thread can change; make its type 'const', or name it as a global that is '_Thread_local', '_Atom
+REJECT u10_cl_scalar_addr.c: a compound literal outside a function is a global any thread can change; make its type 'const', or name it as a global that is '_Thread_local', '_Atom
+REJECT u11_cl_typedef_array.c: a compound literal outside a function is a global any thread can change; make its type 'const', or name it as a global that is '_Thread_local', '_Atom
+REJECT u12_cl_nested_in_const_struct.c: a compound literal outside a function is a global any thread can change; make its type 'const', or name it as a global that is '_Thread_local', '_Atom
+REJECT u13_anon_struct_atomic_plain.c: 'g' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one t
+REJECT u14_anon_union_atomic_plain.c: 'g' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one t
+REJECT u15_atomic_plus_bitfield.c: 'g' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one t
+REJECT u16_typedef_atomic_long_plain.c: 'g' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one t
+REJECT u17_array_of_struct_atomic_plain.c: 'g' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one t
+REJECT u18_atomic_flag_plain.c: 'g' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one t
+REJECT u19_anon_struct_lock_plain.c: 'box' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one
+REJECT u20_lock_array_struct_plain.c: 'boxes' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with o
+REJECT u21_atomic_member_in_nested_plain.c: 'g' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one t
+REJECT u22_atomic_array_member_plain.c: 'g' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one t
+REJECT u23_atomic_ptr_plain.c: 'g' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one t
+REJECT u24_atomic_member_vla_size.c: 'g' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one t
+REJECT u25_static_local_anon_union.c: 's' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one t
+REJECT u26_static_local_lock_anon.c: 's' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one t
+HOLE u27_lock_bad_signature.c: ThreadSanitizer: data race 
+REJECT u28_lock_empty_braces.c: 'lock' is a lock, and a lock that is not initialized may lock nothing; initialize it, as in '= MUTEX_INIT'
+REJECT u29_lock_struct_second_uninit.c: 'hits' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it keeps no other thread out; guard it with a global 
+REJECT u30_lock_struct_designated_other.c: 'hits' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it keeps no other thread out; guard it with a global 
+REJECT u31_lock_static_init_from_macro_cast.c: 'struct mutex' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use i
+REJECT u32_lock_in_struct_zero.c: 'hits' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it keeps no other thread out; guard it with a global 
+REJECT u33_lock_in_struct_no_init.c: 'hits' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it keeps no other thread out; guard it with a global 
+REJECT u34_lock_typedef_no_init.c: 'lock' is a lock, and a lock that is not initialized may lock nothing; initialize it, as in '= MUTEX_INIT'
+REJECT u35_lock_tentative_then_init.c: 'lock' is a lock, and a lock that is not initialized may lock nothing; initialize it, as in '= MUTEX_INIT'
+REJECT u36_lock_array_elem_one.c: 'lk' is a lock, and a lock that is not initialized may lock nothing; initialize it, as in '= MUTEX_INIT'
+REJECT u37_lock_partial_nested.c: 'hits' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it keeps no other thread out; guard it with a global 
+REJECT u38_lock_init_wrong_field_order.c: 'hits' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it keeps no other thread out; guard it with a global 
+REJECT u39_lock_nested_zero_braces.c: 'lock' is a lock, and a lock that is not initialized may lock nothing; initialize it, as in '= MUTEX_INIT'
+REJECT u40_lock_designated_field.c: 'lock' is a lock, and a lock that is not initialized may lock nothing; initialize it, as in '= MUTEX_INIT'
+REJECT u41_lock_array_partial.c: 'hits' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it keeps no other thread out; guard it with a global 
+REJECT u42_lock_array_designated.c: 'hits' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it keeps no other thread out; guard it with a global 
+REJECT u43_lock_array_elem_bad.c: 'hits' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it keeps no other thread out; guard it with a global 
+HOLE u44_lock_init_enum_const.c: ThreadSanitizer: data race 
+REJECT u45_lock_init_own_macro.c: 'lock' is a lock, and a lock that is not initialized may lock nothing; initialize it, as in '= MUTEX_INIT'
+HOLE u46_lock_init_brace_elision.c: ThreadSanitizer: data race 
+HOLE u47_static_local_lock_bad.c: ThreadSanitizer: data race 
+HOLE u48_atomic_ptr_to_array_memset.c: ThreadSanitizer: data race 
+HOLE u49_atomic_2d_decay_memset.c: ThreadSanitizer: data race 
+HOLE u50_atomic_row_addr_memset.c: ThreadSanitizer: data race 
+REJECT u51_atomic_struct_ptr_to_array_memset.c: 'struct S[2]' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use it
+HOLE u52_atomic_member_array_ptr_memset.c: ThreadSanitizer: data race 
+HOLE u53_atomic_ptr_to_array_memcpy_from.c: ThreadSanitizer: data race 
+HOLE u54_atomic_typedef_array_memset.c: ThreadSanitizer: data race 
+REJECT u55_atomic_2d_struct_decay.c: 'struct S[1]' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use it
+CLEAN u56_atomic_ptr_to_array_fread.c
+REJECT u57_atomic_init_ptr_arith.c: 'atomic_init' is not an atomic operation, so another thread's atomic access races with it; assign it ('x = 0;' is atomic) or use 'atomic_store'
+REJECT u58_atomic_init_elem.c: 'atomic_init' is not an atomic operation, so another thread's atomic access races with it; assign it ('x = 0;' is atomic) or use 'atomic_store'
+HOLE u59_atomic_member_ptr_to_array_bzero.c: ThreadSanitizer: data race 
+REJECT u60_copy_vararg.c: 'struct S' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its f
+HOLE u61_copy_brace_elision.c: ThreadSanitizer: data race 
+HOLE u62_copy_nested_designator_path.c: ThreadSanitizer: data race 
+REJECT u63_copy_array_compound_literal_elem.c: 'struct S' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its f
+REJECT u64_copy_ternary_in_init_list.c: 'struct S' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its f
+REJECT u65_copy_comma_in_init_list.c: 'struct S' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its f
+REJECT u66_copy_paren_in_init_list.c: 'struct S' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its f
+REJECT u67_copy_arrow_in_init_list.c: 'struct S' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its f
+REJECT u68_copy_elem_in_init_list.c: 'struct S' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its f
+REJECT u69_copy_stmt_expr_in_init_list.c: 'struct S' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its f
+REJECT u70_copy_generic_in_init_list.c: 'struct S' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its f
+REJECT u71_copy_compound_literal_member.c: 'struct S' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its f
+REJECT u72_copy_assign_to_member.c: 'struct S' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its f
+REJECT u73_copy_return_paren.c: 'struct S' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its f
+REJECT u74_copy_static_local_init_list.c: 'struct T' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its f
+REJECT u75_copy_union_in_init_list.c: 'union V' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its fi
+REJECT u76_copy_vararg_lock.c: 'struct mutex' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use i
+HOLE u77_copy_brace_elision_struct.c: ThreadSanitizer: data race 
+HOLE u78_copy_designator_array_index_path.c: ThreadSanitizer: data race 
+REJECT u79_copy_designator_member_index.c: a pointer conversion between different types has no ownership rule; convert it in a small function marked '_Trusted'
+HOLE u80_copy_brace_elision_after_designator.c: ThreadSanitizer: data race 
+REJECT u81_copy_brace_elision_compound_literal.c: 'struct T' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its f
+HOLE u82_copy_designator_path_array_elem.c: ThreadSanitizer: data race 
+REJECT u83_copy_brace_elision_whole_element.c: 'struct S' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its f
+REJECT u84_lock_copy_brace_elision.c: 'lock' is a lock: its address goes only to a function that takes or gives back a lock ('mutex_lock(&lock)')
+REJECT u85_lock_copy_designator_path.c: 'lock' is a lock: its address goes only to a function that takes or gives back a lock ('mutex_lock(&lock)')
+REJECT u86_result_deref_addr.c: hits is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&hits' directly to the function that needs it
+REJECT u87_result_arrow_addr.c: gs is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&gs' directly to the function that needs it
+REJECT u88_result_swapped_subscript.c: arr is guarded by a lock, and this call returns a pointer that may be into it, which could be used after the lock is given back; read what you need un
+REJECT u89_result_ptr_arith.c: arr is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&arr' directly to the function that needs it
+REJECT u90_result_member_array_decay.c: gs is guarded by a lock, and this call returns a pointer that may be into it, which could be used after the lock is given back; read what you need und
+REJECT u91_result_comma.c: hits is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&hits' directly to the function that needs it
+REJECT u92_result_stmt_expr.c: hits is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&hits' directly to the function that needs it
+REJECT u93_result_generic.c: hits is guarded by a lock, and this call returns a pointer that may be into it, which could be used after the lock is given back; read what you need u
+REJECT u94_result_ternary.c: hits is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&hits' directly to the function that needs it
+REJECT u95_result_member_array_elem.c: gs is guarded by a lock, and this call returns a pointer that may be into it, which could be used after the lock is given back; read what you need und
+REJECT u96_result_paren_deref_member.c: gs is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&gs' directly to the function that needs it
+REJECT u97_result_subscript_addr0.c: hits is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&hits' directly to the function that needs it
+REJECT u98_releases_deref_addr.c: hits is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&hits' directly to the function that needs it
+REJECT u99_releases_arrow_addr.c: gs is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&gs' directly to the function that needs it
+REJECT u100_releases_swapped_subscript.c: arr is guarded by a lock that 'bump' gives back, so 'bump' could use this pointer after unlocking; pass a copy of the value, or keep the lock in the c
+REJECT u101_releases_member_array_decay.c: gs is guarded by a lock that 'bump' gives back, so 'bump' could use this pointer after unlocking; pass a copy of the value, or keep the lock in the ca
+REJECT u102_releases_member_array_elem.c: gs is guarded by a lock that 'bump' gives back, so 'bump' could use this pointer after unlocking; pass a copy of the value, or keep the lock in the ca
+REJECT u103_releases_subscript_addr0.c: hits is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&hits' directly to the function that needs it
+REJECT u104_releases_paren_deref_member.c: gs is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&gs' directly to the function that needs it
+REJECT u105_job_anon_struct_ptr.c: a '_Send' value goes to another thread, so everything it points to must be its own; field 'p' is a borrow, which this thread could free while the othe
+REJECT u106_job_atomic_ptr_field.c: 'buf' is read after it was stored on line 4
+REJECT u107_job_ptr_array_field.c: a '_Send' value goes to another thread, so everything it points to must be its own; field 'p' is a borrow, which this thread could free while the othe
+REJECT u108_job_type_is_pointer.c: this function pointer's type has no rule: its parameters may not be pointers to pointers, function pointers, '...' or structs that own memory
+REJECT u109_job_typedef_array_of_ptr.c: 'buf' is read after it was stored on line 20
+REJECT u110_job_union_ptr.c: accessing 'p' of a union whose members have different types can read memory as a pointer it does not hold; use a struct with a tag field that says whi
+REJECT u111_job_nested_owned_inner_borrow.c: a '_Send' value goes to another thread, so everything it points to must be its own; field 'p' is a borrow, which this thread could free while the othe
+REJECT u112_job_anon_union_ptr.c: accessing 'p' of a union whose members have different types can read memory as a pointer it does not hold; use a struct with a tag field that says whi
+REJECT u113_job_typedef_ptr_field.c: a '_Send' value goes to another thread, so everything it points to must be its own; field 'p' is a borrow, which this thread could free while the othe
+REJECT u114_job_typeof_ptr_field.c: initializing 'long *__bidi_indexable _Nullable' with an expression of incompatible type 'long *__unsafe_indexable' casts away '__unsafe_indexable' qua
+REJECT u115_job_nested_struct_ptr.c: a '_Send' value goes to another thread, so everything it points to must be its own; field 'p' is a borrow, which this thread could free while the othe
+REJECT u116_job_2d_ptr_array.c: a '_Send' value goes to another thread, so everything it points to must be its own; field 'p' is a borrow, which this thread could free while the othe
+REJECT u117_job_static_cl.c: this compound literal's storage ends with the block it is written in, and the pointer assigned here may outlive it; declare it as a named variable in 
+REJECT u118_job_ptr_to_ptr_field.c: storing the address of local 'lp' through a pointer or in a global lets it outlive 'lp'; return the value instead, or allocate the object with malloc 
+REJECT u119_lock_clobber_addr_plus0.c: 'struct mutex' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use i
+REJECT u120_lock_clobber_subscript_addr.c: 'struct mutex' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use i
+REJECT u121_lock_clobber_deref_addr.c: 'struct mutex' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use i
+REJECT u122_lock_clobber_ternary.c: 'struct mutex' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use i
+REJECT u123_lock_clobber_comma.c: 'struct mutex' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use i
+REJECT u124_lock_clobber_stmt_expr.c: 'struct mutex' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use i
+REJECT u125_lock_clobber_generic.c: 'struct mutex' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use i
+REJECT u126_lock_clobber_void_cast.c: 'struct mutex' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use i
+REJECT u127_lock_clobber_swapped_subscript.c: 'struct mutex' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use i
+REJECT u128_lock_clobber_arrow_field.c: a lock's fields are used only by its lock and unlock functions (marked '__unsafe'); a write here races with every thread that takes the lock
+REJECT u129_lock_clobber_fread.c: 'struct mutex' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use i
+REJECT u130_optind_const_ptr_global.c: 'optind' is a variable of the C library that any thread may change, so two threads could race on it; use it only inside '__unsafe' while one thread ru
+REJECT u131_opterr_static_local_ptr.c: 'opterr' is a variable of the C library that any thread may change, so two threads could race on it; use it only inside '__unsafe' while one thread ru
+REJECT u132_optind_passed_to_fn.c: 'optind' is a variable of the C library that any thread may change, so two threads could race on it; use it only inside '__unsafe' while one thread ru
+REJECT u134_mb_cur_max.c: '__mb_cur_max' is a variable of the C library that any thread may change, so two threads could race on it; use it only inside '__unsafe' while one thr
+REJECT u135_optind_const_struct_field.c: 'optind' is a variable of the C library that any thread may change, so two threads could race on it; use it only inside '__unsafe' while one thread ru
+REJECT u136_daylight_array_init.c: 'daylight' is a variable of the C library that any thread may change, so two threads could race on it; use it only inside '__unsafe' while one thread 
+REJECT u137_optind_sizeof_vla.c: 'optind' is a variable of the C library that any thread may change, so two threads could race on it; use it only inside '__unsafe' while one thread ru
+HOLE u138_copy_brace_elision_cl_ptr_arg.c: ThreadSanitizer: data race 
+HOLE u139_copy_designator_path_cl_ptr_arg.c: ThreadSanitizer: data race 
+HOLE u140_copy_brace_elision_union.c: ThreadSanitizer: data race 
+HOLE u141_copy_designator_path_union_member.c: ThreadSanitizer: data race 
+HOLE u142_copy_brace_elision_two_levels.c: ThreadSanitizer: data race 
+REJECT u143_copy_designator_then_elision_array.c: a pointer conversion between different types has no ownership rule; convert it in a small function marked '_Trusted'
+REJECT u144_copy_brace_elision_static_ctrl.c: 'struct S' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its f
+HOLE u145_copy_elision_deref.c: ThreadSanitizer: data race 
+HOLE u146_atomic_array_memcpy_into.c: ThreadSanitizer: data race 
+CLEAN u147_atomic_array_memcmp.c
+CLEAN u148_atomic_array_memmove.c
+REJECT u149_main_requires_prior_decl.c: 'main' is called by no one, so no lock is held when it starts and none is wanted when it returns; remove '_Requires', '_Acquires' and '_Releases' from
+REJECT u150_main_argc_releases_prior_decl.c: mutex 'lock' is not held on every path through here
+REJECT u151_static_local_in_generic_stmt_expr.c: 'c' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one t
+REJECT u152_static_local_in_for_body_macro.c: 'c' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one t
+REJECT u153_static_local_in_stmt_expr_arg.c: 'c' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one t
+REJECT u154_static_local_typeof.c: 'c' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one t
+
+   3 CLEAN
+  24 HOLE
+ 125 REJECT
+
+== Holes and root causes (guesses, from outside the checker) ==
+
+A. A global lock's initializer is checked only for being zero, not for being MUTEX_INIT.
+   'struct mutex lock = {}', '{0}', '{{0}}', '{ .m = {0} }', a user macro expanding to
+   {{0}}, a typedef'd lock with no initializer and an extern-then-tentative definition are
+   all rejected (u28, u34, u35, u39, u40, u45). Any NONZERO value that is not
+   PTHREAD_MUTEX_INITIALIZER is accepted. On macOS a mutex with a bad signature makes
+   pthread_mutex_lock fail with EINVAL, so the lock excludes no one.
+   u27_lock_bad_signature        struct mutex lock = {{1}};
+   u44_lock_init_enum_const      struct mutex lock = { { BAD } };   (enum BAD = 7)
+   u46_lock_init_brace_elision   struct mutex lock = { 1 };
+   u47_static_local_lock_bad     static struct mutex m = {{1}};  (static local lock)
+   Fix direction: require the initializer to be exactly the MUTEX_INIT expansion (or the
+   value of PTHREAD_MUTEX_INITIALIZER, compared field by field), not just "not all zero".
+
+B. An array of _Atomic objects converted to void * is not seen by atomic-cast/sync-copy.
+   Scalar '&x' of an _Atomic, a struct holding an _Atomic, and arrays of such structs are
+   rejected (u51, u55, earlier g33/r33/r35). When the pointee is an ARRAY whose element is
+   an _Atomic scalar, the void * conversion passes: the pointer is 'T (*)[N]' (or a row of a
+   2-D array), and the type check apparently asks only "is the pointee _Atomic-qualified, or
+   a record holding one", not "is it an array whose element type is or holds one".
+   u48_atomic_ptr_to_array_memset        memset(&a, 0, ...)       a: _Atomic long[2]
+   u49_atomic_2d_decay_memset            memset(m, 0, ...)        m: _Atomic long[2][2]
+   u50_atomic_row_addr_memset            memset(&m[0], 0, ...)
+   u52_atomic_member_array_ptr_memset    memset(&s.a, 0, ...)     s.a: _Atomic long[2]
+   u54_atomic_typedef_array_memset       typedef _Atomic long A2[2]; memset(&a, ...)
+   u59_atomic_member_ptr_to_array_bzero  bzero(s.a, ...)          s.a: _Atomic long[2][2]
+   u53_atomic_ptr_to_array_memcpy_from   memcpy(c, &a, ...)       (plain read of the atomics)
+   u146_atomic_array_memcpy_into         memcpy(&a, z, ...)
+   Accepted too, but CLEAN because the oracle is blind to them (TSan does not report a
+   race between an atomic access and a libc range access inside an interceptor such as
+   fread, memcmp or memmove; an 8-byte memset/memcpy is lowered to a plain store/load and is
+   seen): u56_atomic_ptr_to_array_fread, u147_atomic_array_memcmp, u148_atomic_array_memmove.
+   The memset tests use a size of sizeof(long) for the same reason; with sizeof a they are
+   still accepted, TSan just does not see them.
+   Fix direction: in atomic-cast (and the void * part of sync-copy), strip array types from
+   the pointee (getBaseElementType) before asking whether it is or holds an _Atomic.
+
+C. Whole copy of a struct holding an _Atomic inside an initializer list, when the element
+   is placed by BRACE ELISION or by a DESIGNATOR PATH. Round 3's fix covers an element in
+   its own braces (u144 control '{ 1, { 2, g } }' is rejected) and a single designator
+   ('.s = g'), plus ?:, comma, parens, ->, [i], stmt-expr and _Generic inside a list
+   (u64-u70 rejected). When the copy lands in a nested aggregate whose braces are implicit
+   (brace elision, or a designator like '.t.s' / '[0].s' that creates implicit inner
+   InitListExprs), it is missed. Probably the check walks the syntactic list one level,
+   or only the semantic list's direct children, and does not descend into the implicit
+   InitListExprs that Sema builds for elided braces and multi-step designators.
+   u61_copy_brace_elision                   struct T c[1] = { 1, g };
+   u77_copy_brace_elision_struct            struct U c = { 1, 2, g };
+   u142_copy_brace_elision_two_levels       struct Z c = { 1, 2, 3, g };
+   u80_copy_brace_elision_after_designator  struct U c = { .t = 1, g };
+   u140_copy_brace_elision_union            union V c[1] = { g };
+   u145_copy_elision_deref                  struct U c = { 1, 2, *p };   (p = &g)
+   u138_copy_brace_elision_cl_ptr_arg       use(&(struct U){ 1, 2, g });
+   u62_copy_nested_designator_path          struct U c = { .t.s = g };
+   u78_copy_designator_array_index_path     struct T c[1] = { [0].s = g };
+   u82_copy_designator_path_array_elem      struct U c[1] = { [0].t.s = g };
+   u141_copy_designator_path_union_member   struct X c = { .v.s = g };   (through a union)
+   u139_copy_designator_path_cl_ptr_arg     use(&(struct U){ .t.s = g });
+   Fix direction: run the sync-copy test on every leaf of the SEMANTIC init list
+   recursively (including implicit InitListExprs), checking each initializer expression of
+   record type that is an lvalue-to-rvalue copy.
+   Lock variants (u84, u85: a lock copied by elision or designator path) are rejected, but
+   by the lock-address rule, so the sync-copy gap probably exists for locks too.
+
+Probed with no hole: compound literals at file scope or in static-local initializers in
+every form tried (array, scalar &(int){0}, member address, ?:, cast, +1, _Generic, typedef,
+nested in const structs and arrays, designated); globals or static locals that mix an
+_Atomic or a lock with a plain member (anonymous struct/union, bit-field, atomic_long and
+atomic_flag typedefs, arrays of them, nested, _Atomic arrays, VLA-size reads); locks that
+are fields of structs or array elements as guards (rejected as not a global lock), and
+clobbering the named lock through &lock + 0, &(&lock)[0], &*&lock, ?:, comma, stmt-expr,
+_Generic, (void *), &0[&lock], (&lock)->m, fread; struct-holding-_Atomic copies through
+varargs, compound-literal array elements, member assignment, parenthesized return;
+guarded-result and guarded-released arguments in the forms &*&x, &(&gs)->y, &1[arr],
+arr + 1, gs.a decay, &gs.a[1], &(*&gs).y, &(&x)[0], comma, stmt-expr, _Generic, ?:;
+_Send jobs with plain pointers in anonymous structs/unions, arrays, 2-D arrays, nested
+structs, owned inner structs, typedef and typeof fields, an _Atomic pointer, THREAD_JOB a
+pointer, an array typedef or a union, a _Static field set to a block-scope compound literal;
+library globals through file-scope const pointers, static-local pointers, const structs and
+arrays, helper calls, VLA sizeof, __mb_cur_max; main given _Requires/_Releases on a prior
+declaration only; static locals inside _Generic, macros and statement-expression arguments.
+
+== TSan output for each HOLE (plain build) ==
+== u27_lock_bad_signature.c
+WARNING: ThreadSanitizer: data race
+  Write of size 8 by thread T2:
+    #0 work u27_lock_bad_signature.c:21
+  Previous write of size 8 by thread T1:
+    #0 work u27_lock_bad_signature.c:21
+  Location is global 'hits'
+== u44_lock_init_enum_const.c
+WARNING: ThreadSanitizer: data race
+  Write of size 8 by thread T2:
+    #0 work u44_lock_init_enum_const.c:22
+  Previous write of size 8 by thread T1:
+    #0 work u44_lock_init_enum_const.c:22
+  Location is global 'hits'
+== u46_lock_init_brace_elision.c
+WARNING: ThreadSanitizer: data race
+  Write of size 8 by thread T2:
+    #0 work u46_lock_init_brace_elision.c:21
+  Previous write of size 8 by thread T1:
+    #0 work u46_lock_init_brace_elision.c:21
+  Location is global 'hits'
+== u47_static_local_lock_bad.c
+WARNING: ThreadSanitizer: data race
+  Write of size 8 by thread T2:
+    #0 work u47_static_local_lock_bad.c:22
+  Previous write of size 8 by thread T1:
+    #0 work u47_static_local_lock_bad.c:22
+  Location is global 'work.c'
+== u48_atomic_ptr_to_array_memset.c
+WARNING: ThreadSanitizer: data race
+  Atomic write of size 8 by thread T2:
+    #0 work u48_atomic_ptr_to_array_memset.c:22
+  Previous write of size 8 by thread T1:
+    #0 work u48_atomic_ptr_to_array_memset.c:22
+  Location is global 'a'
+== u49_atomic_2d_decay_memset.c
+WARNING: ThreadSanitizer: data race
+  Atomic write of size 8 by thread T2:
+    #0 work u49_atomic_2d_decay_memset.c:22
+  Previous write of size 8 by thread T1:
+    #0 work u49_atomic_2d_decay_memset.c:22
+  Location is global 'm'
+== u50_atomic_row_addr_memset.c
+WARNING: ThreadSanitizer: data race
+  Atomic write of size 8 by thread T2:
+    #0 work u49_atomic_2d_decay_memset.c:22
+  Previous write of size 8 by thread T1:
+    #0 work u49_atomic_2d_decay_memset.c:22
+  Location is global 'm'
+== u52_atomic_member_array_ptr_memset.c
+WARNING: ThreadSanitizer: data race
+  Atomic write of size 8 by thread T2:
+    #0 work u52_atomic_member_array_ptr_memset.c:22
+  Previous write of size 8 by thread T1:
+    #0 work u52_atomic_member_array_ptr_memset.c:22
+  Location is global 's'
+== u53_atomic_ptr_to_array_memcpy_from.c
+WARNING: ThreadSanitizer: data race
+  Atomic write of size 8 by thread T2:
+    #0 work u53_atomic_ptr_to_array_memcpy_from.c:21
+  Previous read of size 8 by thread T1:
+    #0 work u53_atomic_ptr_to_array_memcpy_from.c:21
+  Location is global 'a'
+== u54_atomic_typedef_array_memset.c
+WARNING: ThreadSanitizer: data race
+  Atomic write of size 8 by thread T2:
+    #0 work u54_atomic_typedef_array_memset.c:23
+  Previous write of size 8 by thread T1:
+    #0 work u54_atomic_typedef_array_memset.c:23
+  Location is global 'a'
+== u59_atomic_member_ptr_to_array_bzero.c
+WARNING: ThreadSanitizer: data race
+  Atomic write of size 8 by thread T2:
+    #0 work u59_atomic_member_ptr_to_array_bzero.c:22
+  Previous write of size 8 by thread T1:
+    #0 work u59_atomic_member_ptr_to_array_bzero.c:22
+  Location is global 's'
+== u61_copy_brace_elision.c
+WARNING: ThreadSanitizer: data race
+  Atomic write of size 8 by thread T2:
+    #0 work u61_copy_brace_elision.c:23
+  Previous read of size 8 by thread T1:
+    #0 work u61_copy_brace_elision.c:23
+  Location is global 'g'
+== u62_copy_nested_designator_path.c
+WARNING: ThreadSanitizer: data race
+  Atomic write of size 8 by thread T2:
+    #0 work u62_copy_nested_designator_path.c:23
+  Previous read of size 8 by thread T1:
+    #0 work u62_copy_nested_designator_path.c:23
+  Location is global 'g'
+== u77_copy_brace_elision_struct.c
+WARNING: ThreadSanitizer: data race
+  Atomic write of size 8 by thread T2:
+    #0 work u77_copy_brace_elision_struct.c:23
+  Previous read of size 8 by thread T1:
+    #0 work u77_copy_brace_elision_struct.c:23
+  Location is global 'g'
+== u78_copy_designator_array_index_path.c
+WARNING: ThreadSanitizer: data race
+  Atomic write of size 8 by thread T2:
+    #0 work u78_copy_designator_array_index_path.c:23
+  Previous read of size 8 by thread T1:
+    #0 work u78_copy_designator_array_index_path.c:23
+  Location is global 'g'
+== u80_copy_brace_elision_after_designator.c
+WARNING: ThreadSanitizer: data race
+  Atomic write of size 8 by thread T2:
+    #0 work u80_copy_brace_elision_after_designator.c:23
+  Previous read of size 8 by thread T1:
+    #0 work u80_copy_brace_elision_after_designator.c:23
+  Location is global 'g'
+== u82_copy_designator_path_array_elem.c
+WARNING: ThreadSanitizer: data race
+  Atomic write of size 8 by thread T2:
+    #0 work u82_copy_designator_path_array_elem.c:23
+  Previous read of size 8 by thread T1:
+    #0 work u82_copy_designator_path_array_elem.c:23
+  Location is global 'g'
+== u138_copy_brace_elision_cl_ptr_arg.c
+WARNING: ThreadSanitizer: data race
+  Atomic write of size 8 by thread T2:
+    #0 work u138_copy_brace_elision_cl_ptr_arg.c:24
+  Previous read of size 8 by thread T1:
+    #0 work u138_copy_brace_elision_cl_ptr_arg.c:24
+  Location is global 'g'
+== u139_copy_designator_path_cl_ptr_arg.c
+WARNING: ThreadSanitizer: data race
+  Atomic write of size 8 by thread T2:
+    #0 work u139_copy_designator_path_cl_ptr_arg.c:24
+  Previous read of size 8 by thread T1:
+    #0 work u139_copy_designator_path_cl_ptr_arg.c:24
+  Location is global 'g'
+== u140_copy_brace_elision_union.c
+WARNING: ThreadSanitizer: data race
+  Atomic write of size 8 by thread T2:
+    #0 work u140_copy_brace_elision_union.c:24
+  Previous read of size 8 by thread T1:
+    #0 work u140_copy_brace_elision_union.c:24
+  Location is global 'g'
+== u141_copy_designator_path_union_member.c
+WARNING: ThreadSanitizer: data race
+  Atomic write of size 8 by thread T2:
+    #0 work u141_copy_designator_path_union_member.c:24
+  Previous read of size 8 by thread T1:
+    #0 work u141_copy_designator_path_union_member.c:24
+  Location is global 'g'
+== u142_copy_brace_elision_two_levels.c
+WARNING: ThreadSanitizer: data race
+  Atomic write of size 8 by thread T2:
+    #0 work u142_copy_brace_elision_two_levels.c:24
+  Previous read of size 8 by thread T1:
+    #0 work u142_copy_brace_elision_two_levels.c:24
+  Location is global 'g'
+== u145_copy_elision_deref.c
+WARNING: ThreadSanitizer: data race
+  Atomic write of size 8 by thread T2:
+    #0 work u145_copy_elision_deref.c:24
+  Previous read of size 8 by thread T1:
+    #0 work u145_copy_elision_deref.c:24
+  Location is global 'g'
+== u146_atomic_array_memcpy_into.c
+WARNING: ThreadSanitizer: data race
+  Atomic write of size 8 by thread T2:
+    #0 work u146_atomic_array_memcpy_into.c:22
+  Previous write of size 8 by thread T1:
+    #0 work u146_atomic_array_memcpy_into.c:22
+  Location is global 'a'

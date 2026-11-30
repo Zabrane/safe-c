@@ -1163,12 +1163,32 @@ public:
         ILE->isSyntacticForm() && ILE->getSemanticForm() ? ILE->getSemanticForm() : ILE;
     if (!SeenLists.insert(Sem).second)
       return true;
-    for (const Expr *I : Sem->inits()) {
-      const auto *C = I ? dyn_cast<ImplicitCastExpr>(I->IgnoreParens()) : nullptr;
+    checkListCopies(Sem);
+    return true;
+  }
+  /// Every element, also in the lists the compiler builds when braces are left
+  /// out or a designator has several steps (round 4: u61, u62, u78).
+  void checkListCopies(const InitListExpr *L, unsigned Depth = 0) {
+    if (!L || Depth > 16)
+      return;
+    for (const Expr *I : L->inits()) {
+      if (!I)
+        continue;
+      const Expr *E = I->IgnoreParens();
+      if (const auto *Sub = dyn_cast<InitListExpr>(E)) {
+        if (SeenLists.insert(Sub).second)
+          checkListCopies(Sub, Depth + 1);
+        continue;
+      }
+      if (const auto *U = dyn_cast<DesignatedInitUpdateExpr>(E)) {
+        if (const auto *Sub = U->getUpdater(); Sub && SeenLists.insert(Sub).second)
+          checkListCopies(Sub, Depth + 1);
+        E = U->getBase()->IgnoreParens();
+      }
+      const auto *C = dyn_cast<ImplicitCastExpr>(E);
       if (C && C->getCastKind() == CK_LValueToRValue && syncRecord(S.Context, C->getType()))
         S.SafeCDiag(I->getExprLoc(), "sync-copy") << C->getType();
     }
-    return true;
   }
   bool VisitBinaryOperator(BinaryOperator *BO) {
     if (BO->getOpcode() == BO_Assign && syncRecord(S.Context, BO->getLHS()->getType()))
@@ -1714,7 +1734,8 @@ public:
       S.SafeCDiag(C->getExprLoc(), "sync-copy") << From->getPointeeType();
     if (QualType From = C->getSubExpr()->getType();
         From->isPointerType() &&
-        From->getPointeeType()->isAtomicType() &&
+        // (An array of them too: round 4, u48-u54.)
+        S.Context.getBaseElementType(From->getPointeeType())->isAtomicType() &&
         C->getType()->isPointerType() &&
         !C->getType()->getPointeeType()->isAtomicType() &&
         (!C->getType()->isVoidPointerType() || !FreedArgs.contains(C)))
