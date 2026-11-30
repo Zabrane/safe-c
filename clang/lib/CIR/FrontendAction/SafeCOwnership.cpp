@@ -139,6 +139,9 @@ struct Node {
   // Own: known to be null on this path, so it holds nothing. Dead: on another
   // path it was not freed, which a return reports.
   bool Null = false, Leaky = false;
+  // Static: storage of one thread ('_Thread_local'), which lives as long as
+  // that thread only, so it is not '_Static' (round 7: x122, through a call).
+  bool ThreadLocal = false;
   // Own: an owner variable x after 'f(&x)'; Borrow: an owner out parameter p
   // after 'f(p)'. What x (or '*p') holds may be null, and the program has not
   // tested it since: the nullability analysis keeps what it knew before the
@@ -158,6 +161,7 @@ struct Node {
   bool sameAs(const Node &O) const {
     return K == O.K && Parent == O.Parent && Field == O.Field &&
            Record == O.Record && Same == O.Same && Null == O.Null &&
+           ThreadLocal == O.ThreadLocal &&
            Leaky == O.Leaky && Made == O.Made;
   }
   void hang(Value From) {
@@ -1030,12 +1034,47 @@ private:
   }
   bool isStatic(Value V) {
     Val *X = val(V);
-    if (!X)
+    if (!X || threadLocalValue(V))
       return false;
     if (X->K == Val::Null || (X->K == Val::Static && !X->ThreadLocal))
       return true;
     const Node *N = X->K == Val::Pointer ? node(X->Of) : nullptr;
-    return N && N->K == Node::Static;
+    return N && N->K == Node::Static && !N->ThreadLocal;
+  }
+  /// V is (a part of) a '_Thread_local' variable, or a pointer known to be
+  /// one: '&tl', 'tl', '&tl[i]', '&st.b', or a value carrying the mark.
+  bool threadLocalValue(Value V) {
+    for (unsigned I = 0; V && I < 16; ++I) {
+      if (Val *X = val(V)) {
+        if (X->ThreadLocal)
+          return true;
+        if (X->K == Val::Pointer)
+          if (const Node *N = node(X->Of); N && N->ThreadLocal)
+            return true;
+      }
+      mlir::Operation *D = V.getDefiningOp();
+      if (!D)
+        return false;
+      if (auto G = mlir::dyn_cast<cir::GetGlobalOp>(D)) {
+        const VarDecl *VD = globalDecl(G);
+        return VD && VD->getTLSKind();
+      }
+      // A pointer read from a variable that holds a thread's own storage.
+      if (auto L = mlir::dyn_cast<cir::LoadOp>(D)) {
+        const Node *N = node(L.getAddr());
+        return N && N->K == Node::Static && N->ThreadLocal;
+      }
+      if (auto C = mlir::dyn_cast<cir::CastOp>(D))
+        V = C.getSrc();
+      else if (auto M = mlir::dyn_cast<cir::GetMemberOp>(D))
+        V = M.getAddr();
+      else if (D->getName().getStringRef() == "cir.ptr_stride" ||
+               D->getName().getStringRef() == "cir.get_element")
+        V = D->getOperand(0);
+      else
+        return false;
+    }
+    return false;
   }
   /// The type of the function pointer in a variable or a field.
   const FunctionProtoType *protoAt(Value Addr) const {
@@ -2406,8 +2445,12 @@ void FunctionCheck::store(cir::StoreOp Op) {
     if (!B)
       return;
     if (isStaticBase(B)) {
+      // (A thread's own storage stays marked so through copies: round 7,
+      // x133 'long *_Static q = id(&tl[1]); j->p = q;'.)
+      bool TL = threadLocalValue(V) || (*B && node(*B) && node(*B)->ThreadLocal);
       reparent(A);
       S->N[A] = plain(Node::Static);
+      S->N[A].ThreadLocal = TL;
       return;
     }
     bool Cap = capable(node(*B)) && X.Capable;
@@ -3023,7 +3066,12 @@ void FunctionCheck::call(cir::CallOp Op) {
       return fail("'" + Name + "' returns a borrow of nothing; if the caller frees "
                                "the result, mark it '_Owned'; if it is a literal or a "
                   "global, '_Static'");
-    setNode(Res, plain(Node::Static));
+    Node SN = plain(Node::Static);
+    // A borrow of a thread's own storage is that thread's, not the
+    // program's (round 7: 'j->p = id(&tl[0])').
+    SN.ThreadLocal = First >= 0 && unsigned(First) < Args.size() &&
+                     threadLocalValue(Args[First]);
+    setNode(Res, SN);
     Vals[Res] = mk(ResView ? Val::View : Val::Pointer, Res);
     return;
   }

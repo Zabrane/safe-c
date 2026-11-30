@@ -514,6 +514,12 @@ static const UnsafeFunction UnsafeFunctions[] = {
     {"ctime", "writes into one buffer the whole program shares",
      "'localtime_r' and 'strftime'"},
     {"localtime", "returns one struct the whole program shares", "'localtime_r'"},
+    // (round 7: x97-x106; with a NULL locale it only reads, which is allowed.)
+    {"setlocale", "changes the locale every thread is using",
+     "a small function marked '__unsafe' that sets it before threads start; "
+     "'setlocale(category, NULL)' reads it"},
+    {"setlogmask", "changes the log mask every thread uses",
+     "a small function marked '__unsafe' that sets it before threads start"},
     // (round 6: w40-w46, w60, w61: state the whole program shares.)
     {"mbtowc", "keeps a conversion state the whole program shares", "'mbrtowc' with a state of your own"},
     {"mblen", "keeps a conversion state the whole program shares", "'mbrlen' with a state of your own"},
@@ -680,7 +686,7 @@ bool clang::checkSafeCUnsafeFunction(Sema &S, const FunctionDecl *F,
   for (const UnsafeFunction &U : UnsafeFunctions)
     if (F->getName() == U.Name) {
       // With no buffer it allocates one.
-      if (U.Name == "realpath" && Args.size() == 2 &&
+      if ((U.Name == "realpath" || U.Name == "setlocale") && Args.size() == 2 &&
           Args[1]->isNullPointerConstant(S.Context, Expr::NPC_ValueDependentIsNotNull))
         return false;
       S.SafeCDiag(Loc, "unsafe-function") << U.Name << U.Why << U.Instead;

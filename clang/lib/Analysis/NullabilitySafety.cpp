@@ -2290,6 +2290,12 @@ private:
     SmallVector<ConditionResult, 4> Facts;
     decomposeChain(CO->getCond(), TrueIsNull ? BO_LOr : BO_LAnd, Ctx, Facts,
                    &State.BoolGuards);
+    // A '?:' bounds safety rebuilt (a counted initializer) is not in the
+    // parent map the mutation analyzer walks, which then crashes (round 7 of
+    // the blind thread attack). Without the analyzer no fact is implied, which
+    // only reports more.
+    if (Ctx.getParents(*CO).empty())
+      return;
     ExprMutationAnalyzer MutationAnalyzer(*CO, Ctx);
     SmallVector<ConditionResult, 2> Implied;
     for (ConditionResult CR : Facts) {

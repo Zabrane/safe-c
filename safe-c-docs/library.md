@@ -16,7 +16,7 @@ What `conn_open` returns is an owner, and only `conn_close` may free it. Freeing
 `pclose` on what `fopen` returned.
 
 <!-- generated:libc -->
-Each is a compile error that says what to use (73 functions):
+Each is a compile error that says what to use (75 functions):
 
 | Function | Why | Use instead |
 |---|---|---|
@@ -39,6 +39,8 @@ Each is a compile error that says what to use (73 functions):
 | `asctime` | writes into one buffer the whole program shares | `strftime` |
 | `ctime` | writes into one buffer the whole program shares | `localtime_r` and `strftime` |
 | `localtime` | returns one struct the whole program shares | `localtime_r` |
+| `setlocale` | changes the locale every thread is using | a small function marked `__unsafe` that sets it before threads start; `setlocale(category, NULL)` reads it |
+| `setlogmask` | changes the log mask every thread uses | a small function marked `__unsafe` that sets it before threads start |
 | `mbtowc` | keeps a conversion state the whole program shares | `mbrtowc` with a state of your own |
 | `mblen` | keeps a conversion state the whole program shares | `mbrlen` with a state of your own |
 | `wctomb` | keeps a conversion state the whole program shares | `wcrtomb` with a state of your own |

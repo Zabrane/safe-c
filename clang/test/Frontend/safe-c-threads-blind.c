@@ -15,6 +15,9 @@
 // RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/round5.c
 // RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/ctor.c
 // RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/round6.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/round7.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/crash.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/locale.c
 
 //--- common.h
 #define THREAD_NAME workers
@@ -187,3 +190,27 @@ void logger(void) {
   flush(table, 8); // expected-error {{table is guarded by a lock that 'flush' gives back}}
 }
 int roll(void) { return rand(); } // expected-error {{'rand' uses one generator the whole program shares}}
+
+//--- round7.c
+// Round 7 of the blind attack.
+#include "common.h"
+struct job3 { long *_Static _Nullable p; };
+static _Thread_local long tl[4];
+static long *id(long *p) { return p; }
+// A thread's own storage through a call is not '_Static' (x122, x133, x139).
+void field(struct job3 *j) { j->p = id(&tl[0]); } // expected-error {{a '_Static' field holds only literals and the addresses of globals}}
+void local(struct job3 *j) { long *_Static q = id(&tl[1]); j->p = q; } // expected-error {{a '_Static' field holds only literals}}
+static long *_Static mine(void) { return id(&tl[0]); } // expected-error {{a '_Static' result is a literal or the address of a global}}
+
+//--- locale.c
+#include <locale.h>
+// Setting the locale while threads run; reading it is fine (x97).
+void set(void) { setlocale(LC_NUMERIC, "C"); } // expected-error {{'setlocale' changes the locale every thread is using}}
+const char *_Nullable __null_terminated get(void) { return setlocale(LC_NUMERIC, 0); }
+
+//--- crash.c
+// A '?:' on a counted owner field initializing a counted local crashed the
+// nullability analysis (round 7, x114).
+#include <stdlib.h>
+struct job2 { size_t n; char *_Owned _Nullable __counted_by(n) buf; };
+void f(struct job2 *j) { char *__counted_by(64) b = j->buf ? j->buf : 0; b[0] = 1; } // expected-error {{dereference of nullable pointer}} expected-note {{}}
