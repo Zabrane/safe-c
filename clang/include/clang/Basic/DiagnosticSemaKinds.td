@@ -13459,9 +13459,11 @@ def warn_safe_c_byte_write : Warning<
   "pointer-free buffer and set the pointers from it}0">,
   InGroup<SafeCByteWrite>, DefaultError;
 def warn_safe_c_alloc_size_body : Warning<
-  "%0 is marked 'alloc_size', so callers give its result a type as fresh "
-  "memory, but this returns something else; return the result of malloc, "
-  "calloc or another 'alloc_size' function (or a local holding it), or null">,
+  "%0 is marked 'alloc_size', so callers take its result as fresh memory of "
+  "the size they passed, but this returns something else, or may be smaller; "
+  "return 'malloc(n)' of the size parameter itself ('calloc(n, m)' for two), "
+  "another 'alloc_size' function given them unchanged, or null, and never "
+  "change the size parameters">,
   InGroup<SafeCVoidCast>, DefaultError;
 def warn_safe_c_stack_escape : Warning<
   "storing the address of local %0 through a pointer or in a global lets it "

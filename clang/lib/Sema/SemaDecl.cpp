@@ -18149,38 +18149,89 @@ static void checkSafeCAllocatorBody(Sema &S, const FunctionDecl *FD,
     const auto *CE = dyn_cast<CallExpr>(E);
     if (!CE)
       return false;
-    struct Ops : RecursiveASTVisitor<Ops> {
-      const FunctionDecl *FD;
-      llvm::SmallPtrSet<const ParmVarDecl *, 2> Named;
-      bool Shrinks = false;
-      bool VisitDeclRefExpr(DeclRefExpr *D) {
-        if (const auto *P = dyn_cast<ParmVarDecl>(D->getDecl()))
-          Named.insert(P);
-        return true;
-      }
-      bool VisitBinaryOperator(BinaryOperator *B) {
-        Shrinks |= B->getOpcode() != BO_Mul && B->getOpcode() != BO_Add;
-        return true;
-      }
-      bool VisitOpaqueValueExpr(OpaqueValueExpr *E) {
-        return !E->getSourceExpr() || TraverseStmt(E->getSourceExpr());
-      }
-      bool VisitConditionalOperator(ConditionalOperator *) {
-        Shrinks = true;
-        return true;
-      }
-    } O;
-    for (const Expr *A : CE->arguments())
-      O.TraverseStmt(const_cast<Expr *>(A));
+    // The size given is exactly the size promised: the parameter itself, or
+    // for two, calloc's own (overflow-checked) product. Any arithmetic, even
+    // one that names the parameter, can make it smaller ('n * 0 + 1', a sum
+    // that wraps: blind round 6).
     const auto *AS = FD->getAttr<AllocSizeAttr>();
-    if (!AS || O.Shrinks)
+    const FunctionDecl *Callee = CE->getDirectCallee();
+    if (!AS || !Callee)
       return true;
-    auto Uses = [&](ParamIdx I) {
-      return !I.isValid() ||
-             O.Named.contains(FD->getParamDecl(I.getASTIndex()));
+    auto Param = [&](ParamIdx I) -> const ParmVarDecl * {
+      return I.isValid() ? FD->getParamDecl(I.getASTIndex()) : nullptr;
     };
-    return !Uses(AS->getElemSizeParam()) || !Uses(AS->getNumElemsParam());
+    const ParmVarDecl *Size = Param(AS->getElemSizeParam());
+    const ParmVarDecl *Count = Param(AS->getNumElemsParam());
+    // Bounds checking wraps an allocator's arguments in opaque values.
+    auto Strip = [](const Expr *A) {
+      for (;;) {
+        A = A->IgnoreParenImpCasts();
+        const auto *O = dyn_cast<OpaqueValueExpr>(A);
+        if (!O || !O->getSourceExpr())
+          return A;
+        A = O->getSourceExpr();
+      }
+    };
+    auto Is = [&](const Expr *A, const ParmVarDecl *P) {
+      const auto *D = dyn_cast<DeclRefExpr>(Strip(A));
+      return P && D && D->getDecl() == P;
+    };
+    auto One = [&](const Expr *A) {
+      A = Strip(A);
+      return A->isIntegerConstantExpr(S.Context) &&
+             A->getIntegerConstantExpr(S.Context)->getZExtValue() == 1;
+    };
+    // The arguments a call gives as its block's size (and count).
+    const Expr *GotSize = nullptr, *GotCount = nullptr;
+    StringRef N = Callee->getIdentifier() ? Callee->getName() : StringRef();
+    if (const auto *CAS = Callee->getAttr<AllocSizeAttr>()) {
+      GotSize = CE->getArg(CAS->getElemSizeParam().getASTIndex());
+      if (CAS->getNumElemsParam().isValid())
+        GotCount = CE->getArg(CAS->getNumElemsParam().getASTIndex());
+    } else if (N == "malloc" && CE->getNumArgs() == 1) {
+      GotSize = CE->getArg(0);
+    } else if ((N == "aligned_alloc" || N == "realloc") && CE->getNumArgs() == 2) {
+      GotSize = CE->getArg(1);
+    } else if (N == "calloc" && CE->getNumArgs() == 2) {
+      GotCount = CE->getArg(0);
+      GotSize = CE->getArg(1);
+    } else {
+      return true;
+    }
+    if (!Count) // one size parameter: n, or n times the constant 1
+      return !((Is(GotSize, Size) && (!GotCount || One(GotCount))) ||
+               (GotCount && Is(GotCount, Size) && One(GotSize)));
+    return !(GotCount && ((Is(GotSize, Size) && Is(GotCount, Count)) ||
+                          (Is(GotSize, Count) && Is(GotCount, Size))));
   };
+  // The size parameters keep the value the caller passed: one that is set,
+  // stepped or has its address taken could promise more than is allocated
+  // ('if (n > 16) n = 16;': blind round 6).
+  if (const auto *AS = FD->getAttr<AllocSizeAttr>()) {
+    for (ParamIdx I : {AS->getElemSizeParam(), AS->getNumElemsParam()}) {
+      if (!I.isValid())
+        continue;
+      const ParmVarDecl *P = FD->getParamDecl(I.getASTIndex());
+      std::function<void(const Stmt *)> Writes = [&](const Stmt *St) {
+        if (!St)
+          return;
+        const Expr *Target = nullptr;
+        if (const auto *BO = dyn_cast<BinaryOperator>(St); BO && BO->isAssignmentOp())
+          Target = BO->getLHS();
+        else if (const auto *UO = dyn_cast<UnaryOperator>(St);
+                 UO && (UO->isIncrementDecrementOp() || UO->getOpcode() == UO_AddrOf))
+          Target = UO->getSubExpr();
+        if (Target)
+          if (const auto *D = dyn_cast<DeclRefExpr>(Target->IgnoreParenImpCasts());
+              D && D->getDecl() == P)
+            S.Diag(St->getBeginLoc(), diag::warn_safe_c_alloc_size_body)
+                << FD << St->getSourceRange();
+        for (const Stmt *C : St->children())
+          Writes(C);
+      };
+      Writes(Body);
+    }
+  }
   for (const ReturnStmt *RS : Returns)
     if (const Expr *V = RS->getRetValue())
       if (!isSafeCFreshAllocation(S.Context, V, FreshLocals) || Smaller(V))

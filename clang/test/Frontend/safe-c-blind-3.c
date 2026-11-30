@@ -94,7 +94,7 @@ __attribute__((malloc, alloc_size(1))) char *liar(size_t n) {
   return p; // expected-error {{is marked 'alloc_size'}}
 }
 __attribute__((malloc, alloc_size(1))) char *honest(size_t n) {
-  char *_Nullable p = malloc(n + 1);
+  char *_Nullable p = malloc(n);
   if (!p) abort();
   return p;
 }

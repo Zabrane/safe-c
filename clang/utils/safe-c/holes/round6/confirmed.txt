@@ -1,0 +1,16 @@
+h011.c: alloc_size body check does not stop the size parameter being reassigned before malloc (n = 4; return malloc(n)); caller bounds use the original argument (64)
+h015.c: same as h011 (n /= 16; return malloc(n))
+h065.c: same as h011 (n -= 60; return malloc(n))
+h067.c: same as h011, realistic clamp (if (n > 16) n = 16; return malloc(n))
+h068.c: same as h011 (n = n < 16 ? n : 16)
+h032.c: alloc_size size expression check is syntactic: any +/* expression that mentions the parameter passes, including multiply by zero (malloc(n * 0 + 1))
+h035.c: same as h032 (malloc(1 + n * 0))
+h036.c: same as h032 through calloc (calloc(n * 0 + 1, 1))
+h073.c: same as h032 through calloc second arg (calloc(1, n * 0 + 4))
+h039.c: same as h032 with a zero local (size_t z = 0; malloc(n * z + 1))
+h025.c: same as h032, alloc_size(1,2) body allocates n + 0*m instead of n*m
+h029.c: same as h032, alloc_size(1,2) (malloc(n * m * 0 + 1))
+h037.c: same as h032 via unsigned wrap (malloc(n + (size_t)-60))
+h038.c: same as h037 with a literal (malloc(n + 18446744073709551556u))
+h049.c: same as h032 via multiply overflow (malloc(n * 2) with n = 2^63 + 4); O0 does not trap, O2 does
+h046.c: alloc_size forwarding check ignores argument position: alloc_size(1) a(n) returns b(n, 4) where b is alloc_size(2), so the block is 4 bytes, caller bounds 64
