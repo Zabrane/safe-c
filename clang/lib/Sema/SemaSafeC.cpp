@@ -1458,6 +1458,7 @@ public:
     return true;
   }
   bool VisitArraySubscriptExpr(ArraySubscriptExpr *E) {
+    IndexedDecay.insert(E->getBase()->IgnoreParens());
     checkOrder(E->getBase(), E->getIdx(), E->getExprLoc());
     checkOrder(E->getIdx(), E->getBase(), E->getExprLoc());
     VisitMatrixOrVector(E->getBase(), E->getIdx());
@@ -1536,16 +1537,41 @@ public:
     if (UO->getOpcode() != UO_AddrOf)
       return true;
     collectVoid();
-    const Expr *E = UO->getSubExpr()->IgnoreParens();
-    const ValueDecl *D = nullptr;
-    if (const auto *DRE = dyn_cast<DeclRefExpr>(E))
-      D = DRE->getDecl();
-    else if (const auto *ME = dyn_cast<MemberExpr>(E))
-      D = ME->getMemberDecl();
-    if (D && D->hasAttr<GuardedByAttr>() && !VoidOk.contains(UO))
+    const ValueDecl *D = guardedRoot(UO->getSubExpr());
+    if (D && !VoidOk.contains(UO))
       S.SafeCDiag(UO->getOperatorLoc(), "guarded-address") << D->getName();
     return true;
   }
+  /// The guarded variable or field E is part of: 'hits', 'table[1]',
+  /// 'g.inner.v', 'table[i].v'. (Not through '->' or a pointer's '[]': that
+  /// memory is not the variable's.)
+  static const ValueDecl *guardedRoot(const Expr *E) {
+    for (;;) {
+      E = E->IgnoreParenImpCasts();
+      if (const auto *DRE = dyn_cast<DeclRefExpr>(E)) {
+        const ValueDecl *D = DRE->getDecl();
+        return D->hasAttr<GuardedByAttr>() ? D : nullptr;
+      }
+      if (const auto *ME = dyn_cast<MemberExpr>(E)) {
+        if (ME->getMemberDecl()->hasAttr<GuardedByAttr>())
+          return ME->getMemberDecl();
+        if (ME->isArrow())
+          return nullptr;
+        E = ME->getBase();
+        continue;
+      }
+      if (const auto *ASE = dyn_cast<ArraySubscriptExpr>(E)) {
+        if (!ASE->getBase()->IgnoreParenImpCasts()->getType()->isArrayType())
+          return nullptr;
+        E = ASE->getBase();
+        continue;
+      }
+      return nullptr;
+    }
+  }
+  /// Array decays that are only indexed ('table[i]'): the access itself is
+  /// what the lock analysis checks.
+  llvm::SmallPtrSet<const Expr *, 16> IndexedDecay;
   bool isLibraryHandle(QualType T) {
     const RecordDecl *RD = T->getAsRecordDecl();
     return RD && S.getSourceManager().isInSystemHeader(RD->getLocation()) &&
@@ -2155,6 +2181,12 @@ public:
 
   bool VisitImplicitCastExpr(ImplicitCastExpr *ICE) {
     if (ICE->getCastKind() == CK_ArrayToPointerDecay) {
+      // 'struct node *p = table;' keeps a pointer into a guarded array, as
+      // '&table[0]' would (review 2026-11-29: '&table[1]' got past).
+      collectVoid();
+      if (const ValueDecl *D = guardedRoot(ICE->getSubExpr());
+          D && !IndexedDecay.contains(ICE) && !VoidOk.contains(ICE))
+        S.SafeCDiag(ICE->getExprLoc(), "guarded-address") << D->getName();
       StringRef Tag;
       if (const FieldDecl *M = pointerUnionMember(S.Context, ICE->getSubExpr(), Tag))
         S.SafeCDiag(ICE->getExprLoc(), "tagged-member-address")

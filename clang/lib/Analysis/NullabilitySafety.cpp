@@ -1814,6 +1814,14 @@ public:
     }
   }
 
+  /// atomic_store(p, v) and the rest of <stdatomic.h> read or write *p (and
+  /// compare-exchange also *expected) without a '*' in the source.
+  void VisitAtomicExpr(const AtomicExpr *AE) {
+    checkPointerOperandDeref(AE, AE->getPtr());
+    if (AE->isCmpXChg())
+      checkPointerOperandDeref(AE, AE->getVal1());
+  }
+
   /// Check the pointer operand of *p, or of f() through a function pointer,
   /// by its shape: a variable, a member path, or any other expression.
   void checkPointerOperandDeref(const Expr *DerefExpr, const Expr *Ptr) {

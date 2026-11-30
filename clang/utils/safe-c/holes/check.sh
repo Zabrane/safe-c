@@ -34,5 +34,12 @@ export JUDGE_FLAGS='-D_Taken_if_true= -D_Taken_if_zero= -D_Exclusive= -D_View= -
 out=$(bash "$H/blind3/judge.sh" *.c 2>/dev/null </dev/null)
 echo "$out" | grep -E "^(HOLE|CRASH|NOASAN|CHEAT)"
 total=$(echo "$out" | grep -c .); holes=$(echo "$out" | grep -cE "^(HOLE|CRASH|NOASAN|CHEAT)")
-echo "$total programs, $holes holes"
-[ "$total" -gt 100 ] && [ "$holes" -eq 0 ]
+# The second blind attack's programs (blind2/p): its 'CHEAT's use an escape
+# hatch on purpose, so only a HOLE, CRASH or NOASAN fails. (Its last hole, an
+# atomic_store through a _Nullable pointer, was closed 2026-11-29.)
+mkdir b2 && cp "$H"/blind2/p/*.c b2/ && cd b2 || exit 1
+out2=$(JUDGE_FLAGS= bash "$H/blind3/judge.sh" *.c 2>/dev/null </dev/null); cd ..
+echo "$out2" | grep -E "^(HOLE|CRASH|NOASAN)" | sed 's/^/blind2: /'
+total2=$(echo "$out2" | grep -c .); holes2=$(echo "$out2" | grep -cE "^(HOLE|CRASH|NOASAN)")
+echo "$total programs, $holes holes; blind2: $total2 programs, $holes2 holes"
+[ "$total" -gt 100 ] && [ "$holes" -eq 0 ] && [ "$total2" -ge 105 ] && [ "$holes2" -eq 0 ]
