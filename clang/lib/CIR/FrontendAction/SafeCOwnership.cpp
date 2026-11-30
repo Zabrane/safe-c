@@ -1402,6 +1402,28 @@ private:
   // rely on Clang's thread-safety analysis, which is not designed to be sound.
   //===--------------------------------------------------------------------===//
 
+  /// A call to a function written without a prototype ('void f() { }', C17)
+  /// casts its address to '(...)' and then to the call's type. That is no
+  /// conversion when the function's own definition has exactly the call's
+  /// type; any other arity or argument type still fails.
+  cir::FuncOp noProtoFunction(Value Src, mlir::Type To) const {
+    while (auto C = Src.getDefiningOp<cir::CastOp>()) {
+      if (C.getKind() != cir::CastKind::bitcast)
+        return {};
+      Src = C.getSrc();
+    }
+    auto G = Src.getDefiningOp<cir::GetGlobalOp>();
+    if (!G)
+      return {};
+    auto F = mlir::SymbolTable::lookupNearestSymbolFrom<cir::FuncOp>(
+        G, G.getNameAttr());
+    if (!F || !F.getNoProto() || F.isDeclaration())
+      return {};
+    auto T = mlir::dyn_cast<cir::FuncType>(pointee(To));
+    if (T && (T == F.getFunctionType() || (T.isVarArg() && T.getNumInputs() == 0)))
+      return F;
+    return {};
+  }
   /// The variable a 'cir.get_global' names: a file-scope one, or a static
   /// local ('function.variable').
   const VarDecl *globalDecl(cir::GetGlobalOp G) const {
@@ -2014,7 +2036,7 @@ void FunctionCheck::cast(cir::CastOp Op) {
     return fail("this pointer conversion has no ownership rule");
   if (From != To && (mlir::isa<cir::FuncType>(pointee(From)) ||
                      mlir::isa<cir::FuncType>(pointee(To))) &&
-      !(val(Src) && val(Src)->K == Val::Null))
+      !(val(Src) && val(Src)->K == Val::Null) && !noProtoFunction(Src, To))
     return fail("a function pointer conversion has no ownership rule");
   Val *P = val(Src);
   if (!P)
@@ -2573,14 +2595,21 @@ void FunctionCheck::call(cir::CallOp Op) {
   // function passed as that parameter has the same one.
   const FunctionProtoType *Through = nullptr;
   std::string PointerName;
-  if (Op.isIndirect()) {
+  // A function without a prototype is called through a cast of its address:
+  // that is a call by name.
+  StringRef NoProto;
+  if (Op.isIndirect())
+    if (cir::FuncOp F = noProtoFunction(Op.getIndirectCall(),
+                                        Op.getIndirectCall().getType()))
+      NoProto = F.getSymName();
+  if (Op.isIndirect() && NoProto.empty()) {
     Through = calledThrough(Op.getIndirectCall());
     if (!Through || !R.marks(Through))
       return fail("a call through a function pointer has no ownership rule unless the "
                   "pointer is a variable or a field; call the function by name");
     PointerName = "the function pointer";
   }
-  StringRef Sym = Through ? StringRef() : *Op.getCallee();
+  StringRef Sym = Through ? StringRef() : !NoProto.empty() ? NoProto : *Op.getCallee();
   StringRef Name = Through ? StringRef(PointerName) : cName(Sym);
   const auto *Callee =
       Through ? nullptr
@@ -2832,7 +2861,9 @@ void FunctionCheck::call(cir::CallOp Op) {
     }
     switch (K) {
     case Lib::Owner:
-      return NewOwner(false, Name != "malloc");
+      // Code generation calls calloc for malloc under Safe C (CGExpr.cpp), so
+      // its memory starts null like calloc's.
+      return NewOwner(Name == "malloc", Name != "malloc");
     case Lib::ZeroedOwner:
       return NewOwner(true, false);
     case Lib::UntilNextCall:
