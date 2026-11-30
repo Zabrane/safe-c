@@ -20,7 +20,7 @@ struct Vector {
   ~Vector();
 };
 
-void init_vec_using_initalizer_list() {
+void init_vec_using_initializer_list() {
   Vector vec = {0, 1, 2};
 }
 

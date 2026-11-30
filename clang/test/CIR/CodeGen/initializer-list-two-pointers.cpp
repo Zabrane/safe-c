@@ -12,7 +12,7 @@ template <class _E> class initializer_list {
 };
 } // namespace std
 
-void initalizer_list_with_two_pointers_layout() {
+void initializer_list_with_two_pointers_layout() {
   std::initializer_list<int> a = {10, 20, 30};
 }
 

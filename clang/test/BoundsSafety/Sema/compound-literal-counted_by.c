@@ -180,21 +180,21 @@ struct cb_with_other_data global_cb_with_other_data_side_effect_init =
 struct cb_with_other_data side_effects_in_ptr(struct cb_with_other_data* s) {
   *s = (struct cb_with_other_data){
     0,
-    // expected-error@+1{{initalizer for '__counted_by' pointer with side effects is not yet supported}}
+    // expected-error@+1{{initializer for '__counted_by' pointer with side effects is not yet supported}}
     get_single_ptr(),
     0x0
   };
 
   consume_cb_with_other_data((struct cb_with_other_data){
     0,
-    // expected-error@+1{{initalizer for '__counted_by' pointer with side effects is not yet supported}}
+    // expected-error@+1{{initializer for '__counted_by' pointer with side effects is not yet supported}}
     get_single_ptr(),
     0x0}
   );
 
   (void) (struct cb_with_other_data){
     0,
-    // expected-error@+1{{initalizer for '__counted_by' pointer with side effects is not yet supported}}
+    // expected-error@+1{{initializer for '__counted_by' pointer with side effects is not yet supported}}
     get_single_ptr(),
     0x0
   };
@@ -202,19 +202,19 @@ struct cb_with_other_data side_effects_in_ptr(struct cb_with_other_data* s) {
   (void)(struct NestedCB) {
     .inner = (struct cb_with_other_data) {
       .count = 0,
-      // expected-error@+1{{initalizer for '__counted_by' pointer with side effects is not yet supported}}
+      // expected-error@+1{{initializer for '__counted_by' pointer with side effects is not yet supported}}
       .buf = get_single_ptr(),
       .other = 0
     },
     .count = 0,
-    // expected-error@+1{{initalizer for '__counted_by' pointer with side effects is not yet supported}}
+    // expected-error@+1{{initializer for '__counted_by' pointer with side effects is not yet supported}}
     .buf = get_single_ptr(),
     .other = 0
   };
 
   return (struct cb_with_other_data ){
     0,
-    // expected-error@+1{{initalizer for '__counted_by' pointer with side effects is not yet supported}}
+    // expected-error@+1{{initializer for '__counted_by' pointer with side effects is not yet supported}}
     get_single_ptr(),
     0x0
   };
@@ -222,21 +222,21 @@ struct cb_with_other_data side_effects_in_ptr(struct cb_with_other_data* s) {
 
 struct cb_with_other_data side_effects_in_count(struct cb_with_other_data* s) {
   *s = (struct cb_with_other_data){
-    // expected-error@+1{{initalizer for count with side effects is not yet supported}}
+    // expected-error@+1{{initializer for count with side effects is not yet supported}}
     get_count(),
     0x0,
     0x0
   };
 
   consume_cb_with_other_data((struct cb_with_other_data){
-    // expected-error@+1{{initalizer for count with side effects is not yet supported}}
+    // expected-error@+1{{initializer for count with side effects is not yet supported}}
     get_count(),
     0x0,
     0x0}
   );
 
   (void) (struct cb_with_other_data){
-    // expected-error@+1{{initalizer for count with side effects is not yet supported}}
+    // expected-error@+1{{initializer for count with side effects is not yet supported}}
     get_count(),
     0x0,
     0x0
@@ -244,19 +244,19 @@ struct cb_with_other_data side_effects_in_count(struct cb_with_other_data* s) {
 
   (void)(struct NestedCB) {
     .inner = (struct cb_with_other_data) {
-      // expected-error@+1{{initalizer for count with side effects is not yet supported}}
+      // expected-error@+1{{initializer for count with side effects is not yet supported}}
       .count = get_count(),
       .buf = 0x0,
       .other = 0
     },
-    // expected-error@+1{{initalizer for count with side effects is not yet supported}}
+    // expected-error@+1{{initializer for count with side effects is not yet supported}}
     .count = get_count(),
     .buf = 0x0,
     .other = 0
   };
 
   return (struct cb_with_other_data ){
-    // expected-error@+1{{initalizer for count with side effects is not yet supported}}
+    // expected-error@+1{{initializer for count with side effects is not yet supported}}
     get_count(),
     0x0,
     0x0

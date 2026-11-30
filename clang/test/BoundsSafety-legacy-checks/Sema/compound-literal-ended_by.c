@@ -183,43 +183,43 @@ struct eb_with_other_data global_eb_with_other_data_side_effect_init =
 
 struct eb_with_other_data side_effects_in_ptrs(struct eb_with_other_data* s) {
     *s = (struct eb_with_other_data){
-    get_single_ptr(), // expected-error{{initalizer for '__ended_by' pointer with side effects is not yet supported}}
-    get_single_ptr(), // expected-error{{initalizer for end pointer with side effects is not yet supported}}
+    get_single_ptr(), // expected-error{{initializer for '__ended_by' pointer with side effects is not yet supported}}
+    get_single_ptr(), // expected-error{{initializer for end pointer with side effects is not yet supported}}
     0x0
   };
 
   consume_eb_with_other_data(
     (struct eb_with_other_data){
-      get_single_ptr(), // expected-error{{initalizer for '__ended_by' pointer with side effects is not yet supported}}
-      get_single_ptr(), // expected-error{{initalizer for end pointer with side effects is not yet supported}}
+      get_single_ptr(), // expected-error{{initializer for '__ended_by' pointer with side effects is not yet supported}}
+      get_single_ptr(), // expected-error{{initializer for end pointer with side effects is not yet supported}}
       0x0
     }
   );
 
   (void)(struct eb_with_other_data){
-    get_single_ptr(), // expected-error{{initalizer for '__ended_by' pointer with side effects is not yet supported}}
-    get_single_ptr(), // expected-error{{initalizer for end pointer with side effects is not yet supported}}
+    get_single_ptr(), // expected-error{{initializer for '__ended_by' pointer with side effects is not yet supported}}
+    get_single_ptr(), // expected-error{{initializer for end pointer with side effects is not yet supported}}
     0x0
   };
 
   (void)(struct NestedEB) {
     .inner = (struct eb_with_other_data) {
-      // expected-error@+1{{initalizer for '__ended_by' pointer with side effects is not yet supported}}
+      // expected-error@+1{{initializer for '__ended_by' pointer with side effects is not yet supported}}
       .start = get_single_ptr(),
-      // expected-error@+1{{initalizer for end pointer with side effects is not yet supported}}
+      // expected-error@+1{{initializer for end pointer with side effects is not yet supported}}
       .end = get_single_ptr(),
       .other = 0
     },
-    // expected-error@+1{{initalizer for end pointer with side effects is not yet supported}}
+    // expected-error@+1{{initializer for end pointer with side effects is not yet supported}}
     .end = get_single_ptr(),
-    // expected-error@+1{{initalizer for '__ended_by' pointer with side effects is not yet supported}}
+    // expected-error@+1{{initializer for '__ended_by' pointer with side effects is not yet supported}}
     .start = get_single_ptr(),
     .other = 0
   };
 
   return (struct eb_with_other_data){
-    get_single_ptr(), // expected-error{{initalizer for '__ended_by' pointer with side effects is not yet supported}}
-    get_single_ptr(), // expected-error{{initalizer for end pointer with side effects is not yet supported}}
+    get_single_ptr(), // expected-error{{initializer for '__ended_by' pointer with side effects is not yet supported}}
+    get_single_ptr(), // expected-error{{initializer for end pointer with side effects is not yet supported}}
     0x0
   };
 }
