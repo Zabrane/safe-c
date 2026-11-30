@@ -5398,6 +5398,13 @@ static void constSafeCSearchResult(Sema &S, CallExpr *TheCall,
   StringRef N = FD->getName();
   bool Const = llvm::is_contained(
       {"strerror", "getenv", "setlocale", "strsignal", "tmpnam"}, N);
+  // (bsearch: what it searched is its second argument: round 11, r08, r44.)
+  if (!Const && N == "bsearch" && TheCall->getNumArgs() > 1) {
+    const Expr *A = TheCall->getArg(1)->IgnoreParenCasts();
+    QualType T = A->getType();
+    QualType Elem = T->isPointerType() ? T->getPointeeType() : QualType();
+    Const = !Elem.isNull() && Elem.isConstQualified();
+  }
   if (!Const && TheCall->getNumArgs() > 0 &&
       llvm::is_contained({"strchr", "strrchr", "strstr", "strpbrk", "memchr",
                           "memrchr", "memmem", "strcasestr", "strnstr", "index",

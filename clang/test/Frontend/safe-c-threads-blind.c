@@ -25,6 +25,8 @@
 // RUN: %clang -fsafe-c -c -o /dev/null -Xclang -verify %t/unavailable.c
 // RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/search.c
 // RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/apple.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/round11.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/bsearch.c
 
 //--- common.h
 #define THREAD_NAME workers
@@ -277,4 +279,23 @@ void env(void) { lower(getenv("PATH")); } // expected-error {{passing 'const cha
 // Every later parameter of main, Apple's fourth too (round 10, q52).
 int main(int argc, const char **argv, const char **envp, char *__null_terminated _Static const *apple) { // expected-error {{the strings in 'apple' are read only}}
   return argc;
+}
+
+//--- round11.c
+// Round 11 of the blind attack.
+#include "common.h"
+#include <errno.h>
+#include <string.h>
+struct job4 { int *_Static _Nullable ip; char *_Static _Nullable cp; };
+// errno is each thread's own (r19).
+void err(struct job4 *j) { j->ip = &errno; } // expected-error {{a '_Static' field holds only literals and the addresses of globals}}
+
+//--- bsearch.c
+#include <stdlib.h>
+static int cmp(const void *a, const void *b) { (void)a; (void)b; return 0; }
+static void put(void *_Nullable p) { (void)p; } // expected-note {{passing argument to parameter 'p' here}}
+// What bsearch finds is in what it searched: const when that is (r08).
+void find(const char *__counted_by(4) t) {
+  char key = 'b';
+  put(bsearch(&key, t, 4, 1, cmp)); // expected-error {{passing 'const void *}}
 }

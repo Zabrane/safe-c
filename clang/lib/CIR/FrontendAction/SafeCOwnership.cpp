@@ -2748,6 +2748,10 @@ void FunctionCheck::call(cir::CallOp Op) {
                                "what it frees");
     if (K == Lib::Static) {
       Vals[Res] = mk(Val::Static);
+      // errno is each thread's own: its address is not '_Static' (round 11:
+      // r19, 'j->ip = &errno').
+      if (llvm::is_contained({"__error", "__errno_location", "___errno"}, libName(Name)))
+        Vals[Res].ThreadLocal = true;
       return;
     }
     if (K == Lib::Frees) {
@@ -2862,10 +2866,17 @@ void FunctionCheck::call(cir::CallOp Op) {
     }
     case Lib::InsideFirst:
     case Lib::InsideSecond: {
-      std::optional<Value> B =
-          base(Args[K == Lib::InsideSecond ? 1 : 0], "passed");
+      Value In = Args[K == Lib::InsideSecond ? 1 : 0];
+      std::optional<Value> B = base(In, "passed");
       if (!B || !Res)
         return;
+      // A search inside a thread's own storage is that thread's, never
+      // '_Static' (round 11: memchr and bsearch over a '_Thread_local').
+      if (!*B && threadLocalValue(In)) {
+        setNode(Res, borrow(Value(), false));
+        Vals[Res] = mk(Val::Pointer, Res);
+        return;
+      }
       if (!*B) {
         Vals[Res] = mk(Val::Static);
         return;

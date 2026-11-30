@@ -2261,7 +2261,11 @@ public:
           safeCPointerKind(PT) == "owned" || safeCPointerKind(PT) == "unchecked" ||
           safeCPointerKind(PT) == "static")
         continue;
-      // The first borrowed argument: what a returned borrow comes from.
+      // The first borrowed argument: what a returned borrow comes from
+      // (bsearch's comes from its second, what it searched: round 11, r41).
+      if (F && F->getIdentifier() && F->getName() == "bsearch" && I == 0 &&
+          Call->getNumArgs() > 1)
+        continue;
       const Expr *A = unwrapArg(Call->getArg(I));
       if (const auto *UO = dyn_cast<UnaryOperator>(A); UO && UO->getOpcode() == UO_AddrOf)
         A = unwrapArg(UO->getSubExpr());
