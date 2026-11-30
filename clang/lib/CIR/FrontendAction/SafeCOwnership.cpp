@@ -2488,8 +2488,18 @@ void FunctionCheck::store(cir::StoreOp Op) {
     }
     if (SV.K == Val::Function)
       return fail("a function pointer has no ownership rule");
-    if (SV.K == Val::Owner)
+    if (SV.K == Val::Owner) {
+      // Written '_Owned' but read as a plain pointer: a string result kept
+      // in a variable that does not say it holds one (usability round 2:
+      // 'char *_Owned _Nullable copy = strdup(s)').
+      if (X.VD && X.VD->getTypeSourceInfo() &&
+          safec::pointerKind(X.VD->getTypeSourceInfo()->getType()) == "owned")
+        return fail(nameOf(A) + " is '_Owned', but as a local 'char *' it is "
+                    "a buffer with bounds, and the value is converted on the way "
+                    "in, which loses the owner; for a string (strdup, asprintf) "
+                    "declare it 'char *_Owned _Nullable __null_terminated'");
       return fail("the result is an owner; keep it in an '_Owned' variable");
+    }
     std::optional<Value> B = base(V, "copy");
     if (!B)
       return;
