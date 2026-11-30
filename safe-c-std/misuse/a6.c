@@ -5,4 +5,4 @@
 #define MAP_NAME cnt
 #define MAP_VALUE int
 #include "map.h"
-int main(int argc,char**argv){ char *__null_terminated l[2]={"x","y"}; return args_find(2,l,"y"); }
+int main(int argc,char**argv){ const char *__null_terminated l[2]={"x","y"}; return args_find(2,l,"y"); }
