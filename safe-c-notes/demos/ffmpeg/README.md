@@ -1,5 +1,14 @@
 # thumbs: an FFmpeg program in Safe C
 
+**In short:**
+
+- You link directly against your normal, precompiled FFmpeg. Its headers and libraries are not changed.
+- For your Safe C code to get the safety checks on FFmpeg calls, it needs a types file: a small header that includes
+  FFmpeg's own and declares each function you call again, with annotations saying who frees what and what may be
+  null. FFmpeg's are already written: [libavutil/frame.h](../../../safe-c-types/libavutil/frame.h),
+  [libavcodec](../../../safe-c-types/libavcodec), [libavformat](../../../safe-c-types/libavformat). Without one, a call
+  that passes or returns a pointer does not compile. See [library types](../../../safe-c-docs/types.md).
+
 `thumbs.c` (224 lines) opens a video with libavformat, picks the best video stream, decodes it with libavcodec's
 `avcodec_send_packet` / `avcodec_receive_frame` loop, prints each frame's average luma as a bar, and writes every Nth
 frame as an 80x60 grayscale PGM (a box-filtered downscale of the luma plane).
