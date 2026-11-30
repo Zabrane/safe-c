@@ -10,28 +10,33 @@ Every thread agrees with some abstract state its remaining code checks from.
 Agreement: the thread holds exactly the locks the abstract state says; its
 owners are null or point at live blocks that belong to it; and every borrow
 it may still use (in a local, or in the block one of its boxes owns) is null,
-points at the block one of its owners owns now, or at a guarded cell whose
-lock it holds. No two owners anywhere point at the same block. -/
+points at the block one of its owners owns now, at a cell guarded by a lock
+it holds, at an `_Atomic` or `const` global, or at its own copy of a
+`_Thread_local`. No two owners anywhere point at the same block. Plain
+globals never appear: S5 keeps every thread from naming one. -/
 
 def tys (P : List Fn) (st : St) (t : Nat) : List Ty := ((P[st.fn t]?).map Fn.tys).getD []
 
-def valid (D : List Ty) (st : St) (t : Nat) (L : List Loan) (v : Val) : Prop :=
+def valid (G : List GK) (D : List Ty) (st : St) (t : Nat) (L : List Loan) (v : Val) : Prop :=
   v = .null ∨ (∃ b y, v = .ptr b ∧ Loan.own y ∈ L ∧ D[y]? = some .own ∧ st.loc t y = .ptr b) ∨
-  (∃ g, v = .gref g ∧ Loan.guard g ∈ L ∧ st.holder g = some t)
+  (∃ g l, v = .gref g ∧ kindOf G g = .guarded l ∧ Loan.guard l ∈ L ∧ st.holder l = some t) ∨
+  (∃ g, v = .gref g ∧ kindOf G g = .atomic ∧ Loan.atom ∈ L) ∨
+  (∃ g, v = .gref g ∧ kindOf G g = .const ∧ Loan.ro ∈ L) ∨
+  (∃ g, v = .tref g t ∧ Loan.tls ∈ L)
 
 def isOwn (D : List Ty) (x : Nat) : Prop := isOwnTy D[x]? = true
 
-structure Agree (D : List Ty) (st : St) (t : Nat) (A : Abs) : Prop where
+structure Agree (G : List GK) (D : List Ty) (st : St) (t : Nat) (A : Abs) : Prop where
   held : ∀ l, st.holder l = some t ↔ l ∈ A.held
   own : ∀ x, isOwn D x →
     st.loc t x = .null ∨ ∃ b, st.loc t x = .ptr b ∧ st.alive b = true ∧ st.owner b = t
   cell : ∀ x b L, D[x]? = some .box → st.loc t x = .ptr b → A.v x = some L →
-    valid D st t L (st.cont b)
-  bor : ∀ p L, D[p]? = some .bor → A.v p = some L → valid D st t L (st.loc t p)
+    valid G D st t L (st.cont b)
+  bor : ∀ p L, D[p]? = some .bor → A.v p = some L → valid G D st t L (st.loc t p)
 
-structure Inv (P : List Fn) (st : St) : Prop where
-  thr : ∀ t, t < st.n → ∃ A, chkList Rules.full P (tys P st t) A (st.code t) = true ∧
-    Agree (tys P st t) st t A
+structure Inv (G : List GK) (P : List Fn) (st : St) : Prop where
+  thr : ∀ t, t < st.n → ∃ A, chkList Rules.full G P (tys P st t) A (st.code t) = true ∧
+    Agree G (tys P st t) st t A
   holder : ∀ l t, st.holder l = some t → t < st.n
   fresh : ∀ b, st.next ≤ b → st.alive b = false
   uniq : ∀ t1 t2 x1 x2 b, t1 < st.n → t2 < st.n → isOwn (tys P st t1) x1 →
@@ -51,14 +56,17 @@ theorem not_isOwn_of_bor {D : List Ty} {x : Nat} (h : D[x]? = some .bor) : ¬ is
 theorem not_isOwn_of_hnd {D : List Ty} {x : Nat} (h : D[x]? = some .hnd) : ¬ isOwn D x := by
   simp [isOwn, h, isOwnTy]
 
-theorem valid_mono {D : List Ty} {st st' : St} {t : Nat} {L : List Loan} {v : Val}
+theorem valid_mono {G : List GK} {D : List Ty} {st st' : St} {t : Nat} {L : List Loan} {v : Val}
     (h1 : ∀ y, Loan.own y ∈ L → D[y]? = some .own → st'.loc t y = st.loc t y)
-    (h2 : ∀ g, Loan.guard g ∈ L → st.holder g = some t → st'.holder g = some t)
-    (hv : valid D st t L v) : valid D st' t L v := by
-  rcases hv with h | ⟨b, y, rfl, hy, hD, hl⟩ | ⟨g, rfl, hg, hh⟩
+    (h2 : ∀ l, Loan.guard l ∈ L → st.holder l = some t → st'.holder l = some t)
+    (hv : valid G D st t L v) : valid G D st' t L v := by
+  rcases hv with h | ⟨b, y, rfl, hy, hD, hl⟩ | ⟨g, l, rfl, hk, hg, hh⟩ | h | h | h
   · exact Or.inl h
   · exact Or.inr (Or.inl ⟨b, y, rfl, hy, hD, (h1 y hy hD).trans hl⟩)
-  · exact Or.inr (Or.inr ⟨g, rfl, hg, h2 g hg hh⟩)
+  · exact Or.inr (Or.inr (Or.inl ⟨g, l, rfl, hk, hg, h2 l hg hh⟩))
+  · exact Or.inr (Or.inr (Or.inr (Or.inl h)))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h))))
 
 theorem kill_some {l : Loan} {v : Nat → Option (List Loan)} {y : Nat} {L : List Loan}
     (h : kill l v y = some L) : v y = some L ∧ l ∉ L := by
@@ -70,25 +78,25 @@ theorem kill_some {l : Loan} {v : Nat → Option (List Loan)} {y : Nat} {L : Lis
     · simp [hl] at h; subst h; exact ⟨hL, hl⟩
   · cases h
 
-theorem Agree.alive {D : List Ty} {st : St} {t : Nat} {A : Abs} (hA : Agree D st t A) {x b : Nat}
+theorem Agree.alive {G : List GK} {D : List Ty} {st : St} {t : Nat} {A : Abs} (hA : Agree G D st t A) {x b : Nat}
     (hx : isOwn D x) (hl : st.loc t x = .ptr b) : st.alive b = true ∧ st.owner b = t := by
   rcases hA.own x hx with h | ⟨b', h, h1, h2⟩
   · rw [hl] at h; cases h
   · rw [hl] at h; cases h; exact ⟨h1, h2⟩
 
-theorem Inv.alive {P : List Fn} {st : St} (hI : Inv P st) {t x b : Nat} (ht : t < st.n)
+theorem Inv.alive {G : List GK} {P : List Fn} {st : St} (hI : Inv G P st) {t x b : Nat} (ht : t < st.n)
     (hx : isOwn (tys P st t) x) (hl : st.loc t x = .ptr b) : st.alive b = true ∧ st.owner b = t := by
   obtain ⟨A, -, hA⟩ := hI.thr t ht
   exact hA.alive hx hl
 
 /-- A thread's agreement survives changes that leave its locals, its locks
 and its blocks alone. -/
-theorem Agree.frame {D : List Ty} {st st' : St} {t : Nat} {A : Abs} (hA : Agree D st t A)
+theorem Agree.frame {G : List GK} {D : List Ty} {st st' : St} {t : Nat} {A : Abs} (hA : Agree G D st t A)
     (hloc : st'.loc t = st.loc t) (hhold : ∀ l, st'.holder l = some t ↔ st.holder l = some t)
     (hblk : ∀ b, st.alive b = true → st.owner b = t →
       st'.alive b = true ∧ st'.owner b = t ∧ st'.cont b = st.cont b) :
-    Agree D st' t A := by
-  have hv : ∀ L v, valid D st t L v → valid D st' t L v := fun L v =>
+    Agree G D st' t A := by
+  have hv : ∀ L v, valid G D st t L v → valid G D st' t L v := fun L v =>
     valid_mono (fun y _ _ => by rw [hloc]) (fun g _ h => (hhold g).2 h)
   refine ⟨fun l => (hhold l).trans (hA.held l), fun x hx => ?_, fun x b L hx hl hL => ?_,
     fun p L hp hL => ?_⟩
@@ -103,8 +111,8 @@ theorem Agree.frame {D : List Ty} {st st' : St} {t : Nat} {A : Abs} (hA : Agree 
   · rw [hloc]; exact hv _ _ (hA.bor p L hp hL)
 
 /-- Packaging for a step of thread `t` that changes no other thread. -/
-theorem inv_local {P : List Fn} {st st' : St} {t : Nat} {A' : Abs} {rest : List Stmt}
-    (hI : Inv P st) (ht : t < st.n)
+theorem inv_local {G : List GK} {P : List Fn} {st st' : St} {t : Nat} {A' : Abs} {rest : List Stmt}
+    (hI : Inv G P st) (ht : t < st.n)
     (hn : st'.n = st.n) (hfn : st'.fn = st.fn) (hcode : st'.code = upd st.code t rest)
     (hloc : ∀ t', t' ≠ t → st'.loc t' = st.loc t')
     (hhold : ∀ l t', t' ≠ t → (st'.holder l = some t' ↔ st.holder l = some t'))
@@ -113,8 +121,8 @@ theorem inv_local {P : List Fn} {st st' : St} {t : Nat} {A' : Abs} {rest : List 
     (hfresh : ∀ b, st'.next ≤ b → st'.alive b = false)
     (huniq : ∀ x b, isOwn (tys P st t) x → st'.loc t x = .ptr b → ∀ t2 x2, t2 < st.n →
       isOwn (tys P st t2) x2 → st'.loc t2 x2 = .ptr b → t2 = t ∧ x2 = x)
-    (hA : Agree (tys P st t) st' t A') (hc : chkList Rules.full P (tys P st t) A' rest = true) :
-    Inv P st' := by
+    (hA : Agree G (tys P st t) st' t A') (hc : chkList Rules.full G P (tys P st t) A' rest = true) :
+    Inv G P st' := by
   have hty : ∀ t', tys P st' t' = tys P st t' := fun t' => by simp only [tys, hfn]
   refine ⟨fun t' ht' => ?_, fun l t' h => ?_, hfresh, fun t1 t2 x1 x2 b h1 h2 hx1 hx2 hl1 hl2 => ?_⟩
   · rw [hn] at ht'
@@ -142,7 +150,7 @@ theorem inv_local {P : List Fn} {st st' : St} {t : Nat} {A' : Abs} {rest : List 
         exact hI.uniq t1 t2 x1 x2 b h1 h2 hx1 hx2 hl1 hl2
 
 /-- `huniq` when the step leaves `t`'s owners alone. -/
-theorem uniq_same {P : List Fn} {st st' : St} {t : Nat} (hI : Inv P st) (ht : t < st.n)
+theorem uniq_same {G : List GK} {P : List Fn} {st st' : St} {t : Nat} (hI : Inv G P st) (ht : t < st.n)
     (hloc : ∀ t', t' ≠ t → st'.loc t' = st.loc t')
     (hown : ∀ x, isOwn (tys P st t) x → st'.loc t x = st.loc t x) :
     ∀ x b, isOwn (tys P st t) x → st'.loc t x = .ptr b → ∀ t2 x2, t2 < st.n →
@@ -160,22 +168,22 @@ theorem setLoc_loc (st : St) (t x : Nat) (v : Val) (t2 x2 : Nat) :
   simp only [St.setLoc]
   by_cases h1 : t2 = t <;> by_cases h2 : x2 = x <;> simp [h1, h2, upd]
 
-theorem Agree.kill {D : List Ty} {st : St} {t : Nat} {A : Abs} (hA : Agree D st t A) (l : Loan) :
-    Agree D st t { A with v := SafeC.Thr.kill l A.v } :=
+theorem Agree.kill {G : List GK} {D : List Ty} {st : St} {t : Nat} {A : Abs} (hA : Agree G D st t A) (l : Loan) :
+    Agree G D st t { A with v := SafeC.Thr.kill l A.v } :=
   ⟨hA.held, hA.own, fun x b L hx hl hL => hA.cell x b L hx hl (kill_some hL).1,
     fun p L hp hL => hA.bor p L hp (kill_some hL).1⟩
 
 /-- Setting a non-owner local keeps every loan's meaning. -/
-theorem valid_setLoc {D : List Ty} {st : St} {t p : Nat} {v : Val} {L : List Loan} {w : Val}
-    (hp : D[p]? ≠ some .own) (hv : valid D st t L w) : valid D (st.setLoc t p v) t L w :=
+theorem valid_setLoc {G : List GK} {D : List Ty} {st : St} {t p : Nat} {v : Val} {L : List Loan} {w : Val}
+    (hp : D[p]? ≠ some .own) (hv : valid G D st t L w) : valid G D (st.setLoc t p v) t L w :=
   valid_mono (st := st) (st' := st.setLoc t p v) (fun y _ hy => by
     have : y ≠ p := fun e => hp (e ▸ hy)
     simp [setLoc_loc, this]) (fun _ _ h => h) hv
 
 /-- A borrow `p` takes a value that is valid for the loans `L`. -/
-theorem Agree.setBor {D : List Ty} {st : St} {t : Nat} {A : Abs} (hA : Agree D st t A) {p : Nat}
-    {v : Val} {L : List Loan} (hp : D[p]? = some .bor) (hv : valid D st t L v) :
-    Agree D (st.setLoc t p v) t { A with v := upd A.v p (some L) } := by
+theorem Agree.setBor {G : List GK} {D : List Ty} {st : St} {t : Nat} {A : Abs} (hA : Agree G D st t A) {p : Nat}
+    {v : Val} {L : List Loan} (hp : D[p]? = some .bor) (hv : valid G D st t L v) :
+    Agree G D (st.setLoc t p v) t { A with v := upd A.v p (some L) } := by
   have hne : D[p]? ≠ some .own := by rw [hp]; simp
   refine ⟨hA.held, fun x hx => ?_, fun x b L' hx hl hL => ?_, fun q L' hq hL => ?_⟩
   · have : x ≠ p := fun e => not_isOwn_of_bor hp (e ▸ hx)
@@ -194,26 +202,26 @@ theorem Agree.setBor {D : List Ty} {st : St} {t : Nat} {A : Abs} (hA : Agree D s
       simp only [setLoc_loc, e, and_false, ite_false]
       exact valid_setLoc hne (hA.bor q L' hq hL)
 
-theorem Agree.withCode {D : List Ty} {st : St} {t : Nat} {A : Abs} (hA : Agree D st t A)
-    {c : Nat → List Stmt} : Agree D { st with code := c } t A :=
+theorem Agree.withCode {G : List GK} {D : List Ty} {st : St} {t : Nat} {A : Abs} (hA : Agree G D st t A)
+    {c : Nat → List Stmt} : Agree G D { st with code := c } t A :=
   ⟨hA.held, hA.own, hA.cell, hA.bor⟩
 
-def Res (P : List Fn) (o : Out) : Prop := o = .trap ∨ ∃ st', o = .ok st' ∧ Inv P st'
+def Res (G : List GK) (P : List Fn) (o : Out) : Prop := o = .trap ∨ ∃ st', o = .ok st' ∧ Inv G P st'
 
 /-- Only `t`'s code moves on. -/
-theorem inv_code {P : List Fn} {st : St} {t : Nat} {A' : Abs} {rest : List Stmt}
-    (hI : Inv P st) (ht : t < st.n) (hA : Agree (tys P st t) st t A')
-    (hc : chkList Rules.full P (tys P st t) A' rest = true) :
-    Inv P { st with code := upd st.code t rest } :=
+theorem inv_code {G : List GK} {P : List Fn} {st : St} {t : Nat} {A' : Abs} {rest : List Stmt}
+    (hI : Inv G P st) (ht : t < st.n) (hA : Agree G (tys P st t) st t A')
+    (hc : chkList Rules.full G P (tys P st t) A' rest = true) :
+    Inv G P { st with code := upd st.code t rest } :=
   inv_local (st' := { st with code := upd st.code t rest }) hI ht rfl rfl rfl (fun _ _ => rfl) (fun _ _ _ => Iff.rfl)
     (fun _ hb _ => ⟨hb, rfl, rfl⟩) hI.fresh (uniq_same hI ht (fun _ _ => rfl) (fun _ _ => rfl)) hA.withCode hc
 
 /-- `t`'s code moves on and borrow `p` takes a value valid for `L`. -/
-theorem inv_setBor {P : List Fn} {st : St} {t p : Nat} {A : Abs} {L : List Loan} {v : Val}
-    {rest : List Stmt} (hI : Inv P st) (ht : t < st.n) (hA : Agree (tys P st t) st t A)
-    (hp : (tys P st t)[p]? = some .bor) (hv : valid (tys P st t) st t L v)
-    (hc : chkList Rules.full P (tys P st t) { A with v := upd A.v p (some L) } rest = true) :
-    Inv P ({ st with code := upd st.code t rest }.setLoc t p v) := by
+theorem inv_setBor {G : List GK} {P : List Fn} {st : St} {t p : Nat} {A : Abs} {L : List Loan} {v : Val}
+    {rest : List Stmt} (hI : Inv G P st) (ht : t < st.n) (hA : Agree G (tys P st t) st t A)
+    (hp : (tys P st t)[p]? = some .bor) (hv : valid G (tys P st t) st t L v)
+    (hc : chkList Rules.full G P (tys P st t) { A with v := upd A.v p (some L) } rest = true) :
+    Inv G P ({ st with code := upd st.code t rest }.setLoc t p v) := by
   refine inv_local (st' := { st with code := upd st.code t rest }.setLoc t p v) (A' := { A with v := upd A.v p (some L) }) hI ht rfl rfl rfl ?_ ?_ ?_ ?_ ?_ ?_ ?_
   · intro t' he; funext y; simp [setLoc_loc, he]
   · exact fun _ _ _ => Iff.rfl
@@ -227,14 +235,24 @@ theorem inv_setBor {P : List Fn} {st : St} {t p : Nat} {A : Abs} {L : List Loan}
   · exact hA.withCode.setBor hp hv
   · exact hc
 
-theorem touch_safe {st : St} {t : Nat} {v : Val} {k : Out}
-    (h : v = .null ∨ (∃ b, v = .ptr b ∧ st.alive b = true ∧ st.owner b = t) ∨
-      (∃ g, v = .gref g ∧ st.holder g = some t)) :
-    st.touch t v k = .trap ∨ st.touch t v k = k := by
-  rcases h with rfl | ⟨b, rfl, h1, h2⟩ | ⟨g, rfl, h⟩
+/-- What thread `t` may read, or write if `w`, without UB. -/
+def safeTarget (G : List GK) (st : St) (t : Nat) (w : Bool) (v : Val) : Prop :=
+  v = .null ∨ (∃ b, v = .ptr b ∧ st.alive b = true ∧ st.owner b = t) ∨
+  (∃ g l, v = .gref g ∧ kindOf G g = .guarded l ∧ st.holder l = some t) ∨
+  (∃ g, v = .gref g ∧ kindOf G g = .atomic) ∨
+  (∃ g, v = .gref g ∧ kindOf G g = .const ∧ w = false) ∨
+  (∃ g, v = .tref g t)
+
+theorem touch_safe {G : List GK} {st : St} {t : Nat} {v : Val} {w : Bool}
+    (h : safeTarget G st t w v) : st.touch G t v w = .trap ∨ st.touch G t v w = .ok st := by
+  rcases h with rfl | ⟨b, rfl, h1, h2⟩ | ⟨g, l, rfl, hk, h⟩ | ⟨g, rfl, hk⟩ | ⟨g, rfl, hk, rfl⟩ |
+    ⟨g, rfl⟩
   · exact Or.inl rfl
   · exact Or.inr (by simp [St.touch, St.reach, h1, h2])
-  · exact Or.inr (by simp [St.touch, h])
+  · exact Or.inr (by simp [St.touch, hk, h])
+  · exact Or.inr (by simp [St.touch, hk])
+  · exact Or.inr (by simp [St.touch, hk])
+  · exact Or.inr (by simp [St.touch])
 
 theorem reach_safe {st : St} {t : Nat} {v : Val} {f : Nat → Out}
     (h : v = .null ∨ ∃ b, v = .ptr b ∧ st.alive b = true ∧ st.owner b = t) :
@@ -244,27 +262,33 @@ theorem reach_safe {st : St} {t : Nat} {v : Val} {f : Nat → Out}
   · exact Or.inr ⟨b, rfl, h1, h2, by simp [St.reach, h1, h2]⟩
 
 /-- What a usable borrow points at is safe to touch. -/
-theorem Agree.touchable {D : List Ty} {st : St} {t : Nat} {A : Abs} (hA : Agree D st t A)
-    {L : List Loan} {v : Val} (hv : valid D st t L v) :
-    v = .null ∨ (∃ b, v = .ptr b ∧ st.alive b = true ∧ st.owner b = t) ∨
-      (∃ g, v = .gref g ∧ st.holder g = some t) := by
-  rcases hv with h | ⟨b, y, rfl, -, hy, hl⟩ | ⟨g, rfl, -, h⟩
+theorem Agree.touchable {G : List GK} {D : List Ty} {st : St} {t : Nat} {A : Abs} (hA : Agree G D st t A)
+    {L : List Loan} {v : Val} {w : Bool} (hv : valid G D st t L v)
+    (hw : w = true → Loan.ro ∉ L) : safeTarget G st t w v := by
+  rcases hv with h | ⟨b, y, rfl, -, hy, hl⟩ | ⟨g, l, rfl, hk, -, h⟩ | ⟨g, rfl, hk, -⟩ |
+    ⟨g, rfl, hk, hr⟩ | ⟨g, rfl, -⟩
   · exact Or.inl h
   · exact Or.inr (Or.inl ⟨b, rfl, hA.alive (isOwn_of_own hy) hl⟩)
-  · exact Or.inr (Or.inr ⟨g, rfl, h⟩)
+  · exact Or.inr (Or.inr (Or.inl ⟨g, l, rfl, hk, h⟩))
+  · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨g, rfl, hk⟩)))
+  · refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨g, rfl, hk, ?_⟩))))
+    cases w
+    · rfl
+    · exact absurd hr (hw rfl)
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨g, rfl⟩))))
 
 /-! ## One statement -/
 
 section cases
-variable {P : List Fn} {st : St} {t : Nat} {A : Abs} {rest : List Stmt}
+variable {G : List GK} {P : List Fn} {st : St} {t : Nat} {A : Abs} {rest : List Stmt}
 
 abbrev adv (st : St) (t : Nat) (rest : List Stmt) : St := { st with code := upd st.code t rest }
 
-theorem case_new {x : Nat} (hI : Inv P st) (ht : t < st.n) (hA : Agree (tys P st t) st t A)
+theorem case_new {x : Nat} (hI : Inv G P st) (ht : t < st.n) (hA : Agree G (tys P st t) st t A)
     (hx : isOwn (tys P st t) x)
-    (hc : chkList Rules.full P (tys P st t)
+    (hc : chkList Rules.full G P (tys P st t)
       { A with v := upd (kill (.own x) A.v) x (some []) } rest = true) :
-    Res P (exec1 P st (adv st t rest) t (.new x)) := by
+    Res G P (exec1 G P st (adv st t rest) t (.new x)) := by
   refine Or.inr ⟨_, rfl, ?_⟩
   have hnx : st.alive st.next = false := hI.fresh _ (Nat.le_refl _)
   have hne : ∀ b, st.alive b = true → b ≠ st.next := fun b hb e => by
@@ -327,10 +351,10 @@ theorem case_new {x : Nat} (hI : Inv P st) (ht : t < st.n) (hA : Agree (tys P st
       have : z ≠ x := fun e => hL2 (e ▸ hz)
       simp [setLoc_loc, this]
 
-theorem case_free {x : Nat} (hI : Inv P st) (ht : t < st.n) (hA : Agree (tys P st t) st t A)
+theorem case_free {x : Nat} (hI : Inv G P st) (ht : t < st.n) (hA : Agree G (tys P st t) st t A)
     (hx : isOwn (tys P st t) x)
-    (hc : chkList Rules.full P (tys P st t) { A with v := kill (.own x) A.v } rest = true) :
-    Res P (exec1 P st (adv st t rest) t (.free x)) := by
+    (hc : chkList Rules.full G P (tys P st t) { A with v := kill (.own x) A.v } rest = true) :
+    Res G P (exec1 G P st (adv st t rest) t (.free x)) := by
   rcases hA.own x hx with h | ⟨b, h, h1, h2⟩
   · simp only [exec1, adv, h]
     exact Or.inr ⟨_, rfl, inv_code hI ht (hA.kill _) hc⟩
@@ -385,10 +409,10 @@ theorem case_free {x : Nat} (hI : Inv P st) (ht : t < st.n) (hA : Agree (tys P s
       have : z ≠ x := fun e => hL2 (e ▸ hz)
       simp [setLoc_loc, this]
 
-theorem case_lock {l : Nat} (hI : Inv P st) (ht : t < st.n) (hA : Agree (tys P st t) st t A)
+theorem case_lock {l : Nat} (hI : Inv G P st) (ht : t < st.n) (hA : Agree G (tys P st t) st t A)
     (hl : l ∉ A.held)
-    (hc : chkList Rules.full P (tys P st t) { A with held := l :: A.held } rest = true) :
-    Res P (exec1 P st (adv st t rest) t (.lock l)) := by
+    (hc : chkList Rules.full G P (tys P st t) { A with held := l :: A.held } rest = true) :
+    Res G P (exec1 G P st (adv st t rest) t (.lock l)) := by
   simp only [exec1]
   split
   · rename_i heq
@@ -413,10 +437,10 @@ theorem case_lock {l : Nat} (hI : Inv P st) (ht : t < st.n) (hA : Agree (tys P s
       · exact hA.bor p L hp hL
   · exact Or.inr ⟨st, rfl, hI⟩
 
-theorem case_unlock {l : Nat} (hI : Inv P st) (ht : t < st.n) (hA : Agree (tys P st t) st t A)
-    (hc : chkList Rules.full P (tys P st t)
+theorem case_unlock {l : Nat} (hI : Inv G P st) (ht : t < st.n) (hA : Agree G (tys P st t) st t A)
+    (hc : chkList Rules.full G P (tys P st t)
       { v := kill (.guard l) A.v, held := A.held.filter (· != l) } rest = true) :
-    Res P (exec1 P st (adv st t rest) t (.unlock l)) := by
+    Res G P (exec1 G P st (adv st t rest) t (.unlock l)) := by
   simp only [exec1]
   split
   · rename_i heq
@@ -442,11 +466,11 @@ theorem case_unlock {l : Nat} (hI : Inv P st) (ht : t < st.n) (hA : Agree (tys P
       · exact hA.bor p L hp hL1
   · exact Or.inl rfl
 
-theorem case_setp {j p : Nat} {L : List Loan} (hI : Inv P st) (ht : t < st.n)
-    (hA : Agree (tys P st t) st t A) (hj : (tys P st t)[j]? = some .box)
+theorem case_setp {j p : Nat} {L : List Loan} (hI : Inv G P st) (ht : t < st.n)
+    (hA : Agree G (tys P st t) st t A) (hj : (tys P st t)[j]? = some .box)
     (hp : (tys P st t)[p]? = some .bor) (hL : A.v p = some L)
-    (hc : chkList Rules.full P (tys P st t) { A with v := upd A.v j (some L) } rest = true) :
-    Res P (exec1 P st (adv st t rest) t (.setp j p)) := by
+    (hc : chkList Rules.full G P (tys P st t) { A with v := upd A.v j (some L) } rest = true) :
+    Res G P (exec1 G P st (adv st t rest) t (.setp j p)) := by
   rcases hA.own j (isOwn_of_box hj) with h | ⟨b, h, h1, h2⟩
   · simp only [exec1, h, St.reach]; exact Or.inl rfl
   simp only [exec1, h, St.reach, h1, h2, ite_true]
@@ -474,66 +498,87 @@ theorem case_setp {j p : Nat} {L : List Loan} (hI : Inv P st) (ht : t < st.n)
       simp only [upd, e, ite_false] at hL'
       exact hA.bor q L' hq hL'
 
-theorem case_getp {p j : Nat} {L : List Loan} (hI : Inv P st) (ht : t < st.n)
-    (hA : Agree (tys P st t) st t A) (hp : (tys P st t)[p]? = some .bor)
+theorem case_getp {p j : Nat} {L : List Loan} (hI : Inv G P st) (ht : t < st.n)
+    (hA : Agree G (tys P st t) st t A) (hp : (tys P st t)[p]? = some .bor)
     (hj : (tys P st t)[j]? = some .box) (hL : A.v j = some L)
-    (hc : chkList Rules.full P (tys P st t) { A with v := upd A.v p (some L) } rest = true) :
-    Res P (exec1 P st (adv st t rest) t (.getp p j)) := by
+    (hc : chkList Rules.full G P (tys P st t) { A with v := upd A.v p (some L) } rest = true) :
+    Res G P (exec1 G P st (adv st t rest) t (.getp p j)) := by
   rcases hA.own j (isOwn_of_box hj) with h | ⟨b, h, h1, h2⟩
   · simp only [exec1, h, St.reach]; exact Or.inl rfl
   simp only [exec1, h, St.reach, h1, h2, ite_true]
   exact Or.inr ⟨_, rfl, inv_setBor hI ht hA hp (hA.cell j b L hj h hL) hc⟩
 
-theorem case_borrow {p x : Nat} (hI : Inv P st) (ht : t < st.n) (hA : Agree (tys P st t) st t A)
+theorem case_borrow {p x : Nat} (hI : Inv G P st) (ht : t < st.n) (hA : Agree G (tys P st t) st t A)
     (hp : (tys P st t)[p]? = some .bor) (hx : (tys P st t)[x]? = some .own)
-    (hc : chkList Rules.full P (tys P st t) { A with v := upd A.v p (some [.own x]) } rest = true) :
-    Res P (exec1 P st (adv st t rest) t (.borrow p x)) := by
+    (hc : chkList Rules.full G P (tys P st t) { A with v := upd A.v p (some [.own x]) } rest = true) :
+    Res G P (exec1 G P st (adv st t rest) t (.borrow p x)) := by
   refine Or.inr ⟨_, rfl, inv_setBor hI ht hA hp ?_ hc⟩
   rcases hA.own x (isOwn_of_own hx) with h | ⟨b, h, -, -⟩
   · exact Or.inl h
   · exact Or.inr (Or.inl ⟨b, x, h, List.mem_singleton_self _, hx, h⟩)
 
-theorem case_copy {p q : Nat} {L : List Loan} (hI : Inv P st) (ht : t < st.n)
-    (hA : Agree (tys P st t) st t A) (hp : (tys P st t)[p]? = some .bor)
+theorem case_copy {p q : Nat} {L : List Loan} (hI : Inv G P st) (ht : t < st.n)
+    (hA : Agree G (tys P st t) st t A) (hp : (tys P st t)[p]? = some .bor)
     (hq : (tys P st t)[q]? = some .bor) (hL : A.v q = some L)
-    (hc : chkList Rules.full P (tys P st t) { A with v := upd A.v p (some L) } rest = true) :
-    Res P (exec1 P st (adv st t rest) t (.copy p q)) :=
+    (hc : chkList Rules.full G P (tys P st t) { A with v := upd A.v p (some L) } rest = true) :
+    Res G P (exec1 G P st (adv st t rest) t (.copy p q)) :=
   Or.inr ⟨_, rfl, inv_setBor hI ht hA hp (hA.bor q L hq hL) hc⟩
 
-theorem case_gaddr {p g : Nat} (hI : Inv P st) (ht : t < st.n) (hA : Agree (tys P st t) st t A)
-    (hp : (tys P st t)[p]? = some .bor) (hg : g ∈ A.held)
-    (hc : chkList Rules.full P (tys P st t) { A with v := upd A.v p (some [.guard g]) } rest = true) :
-    Res P (exec1 P st (adv st t rest) t (.gaddr p g)) :=
-  Or.inr ⟨_, rfl, inv_setBor hI ht hA hp
-    (Or.inr (Or.inr ⟨g, rfl, List.mem_singleton_self _, (hA.held g).2 hg⟩)) hc⟩
+theorem case_gaddr {p g : Nat} (hI : Inv G P st) (ht : t < st.n) (hA : Agree G (tys P st t) st t A)
+    (hp : (tys P st t)[p]? = some .bor) (hg : globOk Rules.full A false (kindOf G g) = true)
+    (hc : chkList Rules.full G P (tys P st t)
+      { A with v := upd A.v p (some (gloan (kindOf G g))) } rest = true) :
+    Res G P (exec1 G P st (adv st t rest) t (.gaddr p g)) := by
+  refine Or.inr ⟨_, rfl, inv_setBor hI ht hA hp ?_ hc⟩
+  unfold addrOf
+  cases hk : kindOf G g with
+  | guarded l =>
+    simp only [hk, globOk, Rules.full, Bool.not_true, Bool.false_or, List.contains_iff_mem] at hg
+    exact Or.inr (Or.inr (Or.inl ⟨g, l, by simp, hk, by simp [gloan], (hA.held l).2 hg⟩))
+  | atomic => exact Or.inr (Or.inr (Or.inr (Or.inl ⟨g, by simp, hk, by simp [gloan]⟩)))
+  | const => exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨g, by simp, hk, by simp [gloan]⟩))))
+  | tls => exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨g, by simp, by simp [gloan]⟩))))
+  | plain => simp [hk, globOk, Rules.full] at hg
 
-theorem case_deref {p : Nat} {w : Bool} (hI : Inv P st) (ht : t < st.n)
-    (hA : Agree (tys P st t) st t A)
-    (hp : (tys P st t)[p]? = some .own ∨ ((tys P st t)[p]? = some .bor ∧ (A.v p).isSome))
-    (hc : chkList Rules.full P (tys P st t) A rest = true) :
-    Res P (exec1 P st (adv st t rest) t (.deref p w)) := by
-  have hs := touch_safe (st := adv st t rest) (t := t) (v := st.loc t p) (k := .ok (adv st t rest)) (by
-    rcases hp with hp | ⟨hp, hs⟩
+theorem case_deref {p : Nat} {w : Bool} (hI : Inv G P st) (ht : t < st.n)
+    (hA : Agree G (tys P st t) st t A)
+    (hp : (tys P st t)[p]? = some .own ∨ ((tys P st t)[p]? = some .bor ∧
+      ∃ L, A.v p = some L ∧ (w = true → Loan.ro ∉ L)))
+    (hc : chkList Rules.full G P (tys P st t) A rest = true) :
+    Res G P (exec1 G P st (adv st t rest) t (.deref p w)) := by
+  have hs := touch_safe (G := G) (st := adv st t rest) (t := t) (v := st.loc t p) (w := w) (by
+    rcases hp with hp | ⟨hp, L, hL, hw⟩
     · rcases hA.own p (isOwn_of_own hp) with h | ⟨b, h, h1, h2⟩
       · exact Or.inl h
       · exact Or.inr (Or.inl ⟨b, h, h1, h2⟩)
-    · obtain ⟨L, hL⟩ := Option.isSome_iff_exists.mp hs
-      exact hA.touchable (hA.bor p L hp hL))
+    · exact hA.touchable (hA.bor p L hp hL) hw)
   rcases hs with h | h
   · exact Or.inl h
   · exact Or.inr ⟨_, h, inv_code hI ht hA hc⟩
 
-theorem case_gacc {g : Nat} {w : Bool} (hI : Inv P st) (ht : t < st.n)
-    (hA : Agree (tys P st t) st t A) (hg : g ∈ A.held)
-    (hc : chkList Rules.full P (tys P st t) A rest = true) :
-    Res P (exec1 P st (adv st t rest) t (.gacc g w)) := by
-  have hh : st.holder g = some t := (hA.held g).2 hg
-  simp only [exec1, St.touch, hh, ite_true]
-  exact Or.inr ⟨_, rfl, inv_code hI ht hA hc⟩
+theorem case_gacc {g : Nat} {w : Bool} (hI : Inv G P st) (ht : t < st.n)
+    (hA : Agree G (tys P st t) st t A) (hg : globOk Rules.full A w (kindOf G g) = true)
+    (hc : chkList Rules.full G P (tys P st t) A rest = true) :
+    Res G P (exec1 G P st (adv st t rest) t (.gacc g w)) := by
+  have hs : safeTarget G (adv st t rest) t w (addrOf G g t) := by
+    unfold addrOf
+    cases hk : kindOf G g with
+    | guarded l =>
+      simp only [hk, globOk, Rules.full, Bool.not_true, Bool.false_or, List.contains_iff_mem] at hg
+      exact Or.inr (Or.inr (Or.inl ⟨g, l, by simp, hk, (hA.held l).2 hg⟩))
+    | atomic => exact Or.inr (Or.inr (Or.inr (Or.inl ⟨g, by simp, hk⟩)))
+    | const =>
+      simp only [hk, globOk, Rules.full, Bool.true_and, Bool.not_eq_true'] at hg
+      exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨g, by simp, hk, hg⟩))))
+    | tls => exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨g, by simp⟩))))
+    | plain => simp [hk, globOk, Rules.full] at hg
+  rcases touch_safe hs with h | h
+  · exact Or.inl h
+  · exact Or.inr ⟨_, h, inv_code hI ht hA hc⟩
 
-theorem case_join {h : Nat} (hI : Inv P st) (ht : t < st.n) (hA : Agree (tys P st t) st t A)
-    (hc : chkList Rules.full P (tys P st t) A rest = true) :
-    Res P (exec1 P st (adv st t rest) t (.join h)) := by
+theorem case_join {h : Nat} (hI : Inv G P st) (ht : t < st.n) (hA : Agree G (tys P st t) st t A)
+    (hc : chkList Rules.full G P (tys P st t) A rest = true) :
+    Res G P (exec1 G P st (adv st t rest) t (.join h)) := by
   simp only [exec1]
   split
   · split
@@ -543,11 +588,11 @@ theorem case_join {h : Nat} (hI : Inv P st) (ht : t < st.n) (hA : Agree (tys P s
 
 /-- The state after `thread_spawn(&h, f, _Take(x))`, described by its fields. -/
 theorem inv_spawn {f x h : Nat} {F : Fn} (st' : St)
-    (hP : ∀ (g : Nat) (G : Fn), P[g]? = some G → chkList Rules.full P G.tys Abs.entry G.body = true)
-    (hI : Inv P st) (ht : t < st.n) (hA : Agree (tys P st t) st t A)
+    (hP : ∀ (g : Nat) (H : Fn), P[g]? = some H → chkList Rules.full G P H.tys Abs.entry H.body = true)
+    (hI : Inv G P st) (ht : t < st.n) (hA : Agree G (tys P st t) st t A)
     (hF : P[f]? = some F) (hpar : F.params = [.own]) (hx : (tys P st t)[x]? = some .own)
     (hh : (tys P st t)[h]? = some .hnd)
-    (hc : chkList Rules.full P (tys P st t) { A with v := kill (.own x) A.v } rest = true)
+    (hc : chkList Rules.full G P (tys P st t) { A with v := kill (.own x) A.v } rest = true)
     (hn : st'.n = st.n + 1) (hfn : ∀ a, st'.fn a = if a = st.n then f else st.fn a)
     (hcode : ∀ a, st'.code a = if a = st.n then F.body else if a = t then rest else st.code a)
     (halive : st'.alive = st.alive) (hcont : st'.cont = st.cont) (hhold : st'.holder = st.holder)
@@ -555,7 +600,7 @@ theorem inv_spawn {f x h : Nat} {F : Fn} (st' : St)
     (hown : ∀ b, st'.owner b = if st.loc t x = .ptr b then st.n else st.owner b)
     (hloc : ∀ a y, st'.loc a y = if a = t ∧ y = h then .tid st.n else if a = t ∧ y = x then .null
       else if a = st.n then (if y = 0 then st.loc t x else .null) else st.loc a y) :
-    Inv P st' := by
+    Inv G P st' := by
   have htn : t ≠ st.n := Nat.ne_of_lt ht
   have hty : ∀ a, tys P st' a = if a = st.n then F.tys else tys P st a := by
     intro a; by_cases e : a = st.n <;> simp [tys, hfn, e, hF]
@@ -677,12 +722,12 @@ theorem inv_spawn {f x h : Nat} {F : Fn} (st' : St)
     · exact hI.uniq a1 a2 y1 y2 b r1 r2 k1 k2 m1 m2
 
 theorem case_spawn {f x h : Nat} {F : Fn}
-    (hP : ∀ (g : Nat) (G : Fn), P[g]? = some G → chkList Rules.full P G.tys Abs.entry G.body = true)
-    (hI : Inv P st) (ht : t < st.n) (hA : Agree (tys P st t) st t A)
+    (hP : ∀ (g : Nat) (H : Fn), P[g]? = some H → chkList Rules.full G P H.tys Abs.entry H.body = true)
+    (hI : Inv G P st) (ht : t < st.n) (hA : Agree G (tys P st t) st t A)
     (hF : P[f]? = some F) (hpar : F.params = [.own]) (hx : (tys P st t)[x]? = some .own)
     (hh : (tys P st t)[h]? = some .hnd)
-    (hc : chkList Rules.full P (tys P st t) { A with v := kill (.own x) A.v } rest = true) :
-    Res P (exec1 P st (adv st t rest) t (.spawn f x h)) := by
+    (hc : chkList Rules.full G P (tys P st t) { A with v := kill (.own x) A.v } rest = true) :
+    Res G P (exec1 G P st (adv st t rest) t (.spawn f x h)) := by
   have htn : t ≠ st.n := Nat.ne_of_lt ht
   have hxh : x ≠ h := fun e => by rw [e, hh] at hx; cases hx
   simp only [exec1, hF, hpar, reduceCtorEq, ite_false]
@@ -704,11 +749,11 @@ theorem case_spawn {f x h : Nat} {F : Fn}
       · simp [St.setLoc, upd, e1, e3]
 
 theorem exec1_ok {A' : Abs} {s : Stmt}
-    (hP : ∀ (g : Nat) (G : Fn), P[g]? = some G → chkList Rules.full P G.tys Abs.entry G.body = true)
-    (hI : Inv P st) (ht : t < st.n) (hA : Agree (tys P st t) st t A)
-    (h1 : chk1 Rules.full P (tys P st t) A s = some A')
-    (hc : chkList Rules.full P (tys P st t) A' rest = true) :
-    Res P (exec1 P st (adv st t rest) t s) := by
+    (hP : ∀ (g : Nat) (H : Fn), P[g]? = some H → chkList Rules.full G P H.tys Abs.entry H.body = true)
+    (hI : Inv G P st) (ht : t < st.n) (hA : Agree G (tys P st t) st t A)
+    (h1 : chk1 Rules.full G P (tys P st t) A s = some A')
+    (hc : chkList Rules.full G P (tys P st t) A' rest = true) :
+    Res G P (exec1 G P st (adv st t rest) t s) := by
   cases s with
   | new x =>
     simp only [chk1] at h1; split at h1
@@ -731,17 +776,25 @@ theorem exec1_ok {A' : Abs} {s : Stmt}
     · cases h1
   | deref p w =>
     simp only [chk1] at h1; split at h1
-    · rename_i hh; cases h1; exact case_deref hI ht hA hh hc
-    · cases h1
+    · rename_i ho; cases h1; exact case_deref hI ht hA (Or.inl ho) hc
+    · split at h1
+      · rename_i hb
+        split at h1
+        · rename_i L hL
+          split at h1
+          · cases h1
+          · rename_i hr; cases h1
+            exact case_deref hI ht hA (Or.inr ⟨hb, L, hL, fun hw hm => hr (by
+              simp [Rules.full, hw, hm])⟩) hc
+        · cases h1
+      · cases h1
   | gacc g w =>
     simp only [chk1] at h1; split at h1
-    · rename_i hh; cases h1
-      exact case_gacc hI ht hA (by simpa [Rules.full] using hh) hc
+    · rename_i hh; cases h1; exact case_gacc hI ht hA hh hc
     · cases h1
   | gaddr p g =>
     simp only [chk1] at h1; split at h1
-    · rename_i hh; cases h1
-      exact case_gaddr hI ht hA hh.1 (by simpa [Rules.full] using hh.2) hc
+    · rename_i hh; cases h1; exact case_gaddr hI ht hA hh.1 hh.2 hc
     · cases h1
   | lock l =>
     simp only [chk1] at h1; split at h1
@@ -794,9 +847,9 @@ theorem exec1_ok {A' : Abs} {s : Stmt}
 
 end cases
 
-theorem step_ok {P : List Fn}
-    (hP : ∀ (g : Nat) (G : Fn), P[g]? = some G → chkList Rules.full P G.tys Abs.entry G.body = true)
-    {st : St} (hI : Inv P st) (t : Nat) : Res P (step P st t) := by
+theorem step_ok {G : List GK} {P : List Fn}
+    (hP : ∀ (g : Nat) (H : Fn), P[g]? = some H → chkList Rules.full G P H.tys Abs.entry H.body = true)
+    {st : St} (hI : Inv G P st) (t : Nat) : Res G P (step G P st t) := by
   unfold step
   by_cases ht : t < st.n
   · simp only [ht, ite_true]
@@ -812,9 +865,9 @@ theorem step_ok {P : List Fn}
       · cases hch
   · simp only [ht, ite_false]; exact Or.inr ⟨st, rfl, hI⟩
 
-theorem init_inv (P : List Fn) (F : Fn) (hF : P[0]? = some F)
-    (hP : ∀ (g : Nat) (G : Fn), P[g]? = some G → chkList Rules.full P G.tys Abs.entry G.body = true) :
-    Inv P (init P) := by
+theorem init_inv (G : List GK) (P : List Fn) (F : Fn) (hF : P[0]? = some F)
+    (hP : ∀ (g : Nat) (H : Fn), P[g]? = some H → chkList Rules.full G P H.tys Abs.entry H.body = true) :
+    Inv G P (init P) := by
   refine ⟨fun t ht => ?_, fun l t h => by simp [init] at h, fun b _ => rfl,
     fun t1 t2 x1 x2 b _ _ _ _ h1 _ => by simp [init] at h1⟩
   have : t = 0 := by simp [init] at ht; omega
@@ -827,23 +880,24 @@ theorem init_inv (P : List Fn) (F : Fn) (hF : P[0]? = some F)
 /-! ## The theorem -/
 
 /-- A program whose every body passes the checker under the full rules
-never reaches UB (use after free, double free, or a data race), under any
-schedule, for any number of steps. -/
-theorem thread_sound (P : List Fn) (h : check Rules.full P = true) (sched : Nat → Nat)
-    (fuel : Nat) : (run P sched fuel).isUB = false := by
+never reaches UB (use after free, double free, a data race, or a write to
+`const` data), under any schedule, for any number of steps. `G` gives the kind
+of each global. -/
+theorem thread_sound (G : List GK) (P : List Fn) (h : check Rules.full G P = true) (sched : Nat → Nat)
+    (fuel : Nat) : (run G P sched fuel).isUB = false := by
   simp only [check, Bool.and_eq_true] at h
   obtain ⟨hP, hm⟩ := h
   rw [List.all_eq_true] at hP
-  have hP' : ∀ (g : Nat) (G : Fn), P[g]? = some G →
-      chkList Rules.full P G.tys Abs.entry G.body = true :=
-    fun _ G hg => hP G (List.mem_of_getElem? hg)
+  have hP' : ∀ (g : Nat) (H : Fn), P[g]? = some H →
+      chkList Rules.full G P H.tys Abs.entry H.body = true :=
+    fun _ H hg => hP H (List.mem_of_getElem? hg)
   split at hm
   case h_2 => cases hm
   rename_i F hF
-  have key : ∀ k, Res P (run P sched k) := by
+  have key : ∀ k, Res G P (run G P sched k) := by
     intro k
     induction k with
-    | zero => exact Or.inr ⟨_, rfl, init_inv P F hF hP'⟩
+    | zero => exact Or.inr ⟨_, rfl, init_inv G P F hF hP'⟩
     | succ k ih =>
       simp only [run]
       rcases ih with h | ⟨st, h, hI⟩

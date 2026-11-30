@@ -1,26 +1,53 @@
 -- Threads for Safe C: a pool of threads interleaved one statement at a time,
--- a shared heap, guarded global cells with one lock each, and `spawn` that
--- moves an owner into the new thread. Use after free, double free and data
--- races are UB. Then the rule switches S1-S4 and the per-function checker.
+-- a shared heap, globals of each kind the compiler allows (guarded by a lock,
+-- `_Atomic`, `_Thread_local`, `const`) and the plain kind it rejects, and
+-- `spawn` that moves an owner into the new thread. Use after free, double
+-- free, data races and writes to `const` data are UB. Then the rule switches
+-- S1-S6 and the per-function checker.
 namespace SafeC.Thr
 
 /-! ## State
 
 A heap block has one cell. Each block has a ghost owner thread; a thread that
-touches a block another thread owns is racing with it. Guarded cell `g` is
-guarded by lock `g`; a thread that touches it without holding lock `g` is
-racing with any thread that does hold it. The cells' contents are ints, so the
+touches a block another thread owns is racing with it. Each global has a kind
+(`GK`). A global guarded by lock `l` races when touched without holding `l`;
+an `_Atomic` one never races; a `_Thread_local` one is a separate cell per
+thread; a `const` one may be read but not written; a plain one races when two
+threads touch it and one of them writes. The cells' contents are ints, so the
 model does not store them. -/
+
+/-- The kind of a global, as declared. -/
+inductive GK where
+  /-- `int hits _Guarded_by(l);`. Several globals may name the same lock. -/
+  | guarded (l : Nat)
+  /-- `_Atomic int count;`, touched only by `atomic_load`, `atomic_store`,
+  `atomic_fetch_add` (or C's own atomic `count++`). -/
+  | atomic
+  /-- `_Thread_local int mine;`: one cell per thread. -/
+  | tls
+  /-- `const int limit = 8;`. -/
+  | const
+  /-- `int bad;`: a plain mutable global, which S5 rejects. -/
+  | plain
+  deriving DecidableEq, Repr
+
+/-- A global that is not declared is plain, so the checker rejects it. -/
+def kindOf (G : List GK) (g : Nat) : GK := G[g]?.getD .plain
 
 inductive Val where
   | null
   /-- A heap block. -/
   | ptr (b : Nat)
-  /-- `&hits` for guarded cell `g`. -/
+  /-- `&hits` for a global `g` that is not `_Thread_local`. -/
   | gref (g : Nat)
+  /-- `&mine` for `_Thread_local` global `g`, taken by thread `u`: `u`'s copy. -/
+  | tref (g u : Nat)
   /-- A `thread_t` handle. -/
   | tid (u : Nat)
   deriving DecidableEq, Repr
+
+/-- The address of global `g` in thread `t`. -/
+def addrOf (G : List GK) (g t : Nat) : Val := if kindOf G g = .tls then .tref g t else .gref g
 
 inductive Ty where
   /-- `int *_Owned x`, also standing for `struct job *_Owned` when the struct
@@ -44,11 +71,15 @@ inductive Stmt where
   | borrow (p x : Nat)
   /-- `p = q`. -/
   | copy (p q : Nat)
-  /-- `*p` (read) or `*p = 0` (write), through a borrow or an owner. -/
+  /-- `*p` (read) or `*p = 0` (write), through a borrow or an owner. When `p`
+  points at an `_Atomic` global this is `atomic_load(p)` or
+  `atomic_store(p, 0)` / `atomic_fetch_add(p, 1)`: the atomic ops reach memory
+  through their pointer as `*p` does, so a null `p` traps the same way. -/
   | deref (p : Nat) (w : Bool)
-  /-- `hits` or `hits++` for guarded cell `g`. -/
+  /-- Read (`w = false`) or write global `g` by name: `hits`, `hits++`,
+  `atomic_load(&count)`, `atomic_fetch_add(&count, 1)`, `mine++`. -/
   | gacc (g : Nat) (w : Bool)
-  /-- `p = &hits`. -/
+  /-- `p = &hits` (and `p = &count`, `p = &mine`, `p = &limit`). -/
   | gaddr (p g : Nat)
   | lock (l : Nat)
   | unlock (l : Nat)
@@ -87,6 +118,8 @@ structure St where
   fn : Nat → Nat
   loc : Nat → Nat → Val
   code : Nat → List Stmt
+  /-- Ghost: every access so far to each plain global, as (thread, write). -/
+  hist : Nat → List (Nat × Bool)
 
 def St.setLoc (st : St) (t x : Nat) (v : Val) : St :=
   { st with loc := upd st.loc t (upd (st.loc t) x v) }
@@ -95,6 +128,8 @@ inductive UB where
   | useAfterFree
   | doubleFree
   | race
+  /-- A write to a `const` object (C11 6.7.3p6). -/
+  | constWrite
   deriving DecidableEq, Repr
 
 inductive Out where
@@ -114,15 +149,31 @@ def St.reach (st : St) (t : Nat) (v : Val) (f : Nat → Out) : Out :=
   | .ptr b => if st.alive b then if st.owner b = t then f b else .ub .race else .ub .useAfterFree
   | _ => .trap
 
-/-- Thread `t` reads or writes what `v` points to. -/
-def St.touch (st : St) (t : Nat) (v : Val) (k : Out) : Out :=
+/-- Thread `t` reads (`w = false`) or writes what `v` points to.
+
+A plain global races when another thread has touched it before and one of the
+two accesses writes. That ignores the order `spawn` and `join` give (a write
+before the spawn and a read in the thread count), so it counts more as UB than
+C does; the counterexamples use schedules where both threads are running. -/
+def St.touch (G : List GK) (st : St) (t : Nat) (v : Val) (w : Bool) : Out :=
   match v with
-  | .gref g => if st.holder g = some t then k else .ub .race
-  | v => st.reach t v fun _ => k
+  | .gref g =>
+    match kindOf G g with
+    | .guarded l => if st.holder l = some t then .ok st else .ub .race
+    | .atomic => .ok st
+    | .const => if w then .ub .constWrite else .ok st
+    | .tls => .ok st
+    | .plain =>
+      if (st.hist g).any (fun e => e.1 != t && (w || e.2)) then .ub .race
+      else .ok { st with hist := upd st.hist g ((t, w) :: st.hist g) }
+  -- Another thread's copy of a `_Thread_local`: that thread touches it with
+  -- no lock, so this races with it.
+  | .tref _ u => if u = t then .ok st else .ub .race
+  | v => st.reach t v fun _ => .ok st
 
 /-- Statement `s` of thread `t`. `st` already has `t`'s code advanced; `st0`
 is the state before, which a blocked `lock` or `join` returns. -/
-def exec1 (P : List Fn) (st0 st : St) (t : Nat) : Stmt → Out
+def exec1 (G : List GK) (P : List Fn) (st0 st : St) (t : Nat) : Stmt → Out
   | .new x =>
     .ok ({ st with alive := upd st.alive st.next true, cont := upd st.cont st.next .null,
                    owner := upd st.owner st.next t, next := st.next + 1 }.setLoc t x (.ptr st.next))
@@ -137,9 +188,9 @@ def exec1 (P : List Fn) (st0 st : St) (t : Nat) : Stmt → Out
     | _ => .trap
   | .borrow p x => .ok (st.setLoc t p (st.loc t x))
   | .copy p q => .ok (st.setLoc t p (st.loc t q))
-  | .deref p _ => st.touch t (st.loc t p) (.ok st)
-  | .gacc g _ => st.touch t (.gref g) (.ok st)
-  | .gaddr p g => .ok (st.setLoc t p (.gref g))
+  | .deref p w => st.touch G t (st.loc t p) w
+  | .gacc g w => st.touch G t (addrOf G g t) w
+  | .gaddr p g => .ok (st.setLoc t p (addrOf G g t))
   | .lock l =>
     match st.holder l with
     | none => .ok { st with holder := upd st.holder l (some t) }
@@ -171,25 +222,26 @@ def exec1 (P : List Fn) (st0 st : St) (t : Nat) : Stmt → Out
 
 /-- One step of thread `t`. A thread that has finished, does not exist, or is
 blocked leaves the state as it is. -/
-def step (P : List Fn) (st : St) (t : Nat) : Out :=
+def step (G : List GK) (P : List Fn) (st : St) (t : Nat) : Out :=
   if t < st.n then
     match st.code t with
     | [] => .ok st
-    | s :: rest => exec1 P st { st with code := upd st.code t rest } t s
+    | s :: rest => exec1 G P st { st with code := upd st.code t rest } t s
   else .ok st
 
 /-- Thread 0 runs function 0 (`main`). -/
 def init (P : List Fn) : St :=
   ⟨fun _ => false, fun _ => .null, fun _ => 0, 0, fun _ => none, 1, fun _ => 0,
-   fun _ _ => .null, fun t => if t = 0 then ((P[0]?).map Fn.body).getD [] else []⟩
+   fun _ _ => .null, fun t => if t = 0 then ((P[0]?).map Fn.body).getD [] else [],
+   fun _ => []⟩
 
 /-- `sched k` is the thread that runs at step `k`. Every interleaving is some
-schedule. -/
-def run (P : List Fn) (sched : Nat → Nat) : Nat → Out
+schedule. `G` gives the kind of each global. -/
+def run (G : List GK) (P : List Fn) (sched : Nat → Nat) : Nat → Out
   | 0 => .ok (init P)
   | k + 1 =>
-    match run P sched k with
-    | .ok st => step P st (sched k)
+    match run G P sched k with
+    | .ok st => step G P st (sched k)
     | o => o
 
 /-! ## Rule switches -/
@@ -202,10 +254,15 @@ structure Rules where
   /-- S3. A guarded cell is named (read, written, or its address taken) only
   while its lock is held. -/
   guarded : Bool
-  /-- S4. An unlock ends every borrow of the cell that lock guards. -/
+  /-- S4. An unlock ends every borrow of every cell that lock guards. -/
   unlockEnds : Bool
+  /-- S5. A plain mutable global is rejected: a global any thread could change
+  is guarded, `_Atomic`, `_Thread_local` or `const`. -/
+  noPlain : Bool
+  /-- S6. A `const` global is not written, by name or through a pointer. -/
+  constRO : Bool
 
-def Rules.full : Rules := ⟨true, true, true, true⟩
+def Rules.full : Rules := ⟨true, true, true, true, true, true⟩
 
 /-! ## Checker
 
@@ -215,11 +272,26 @@ may come from; `none` once one of them ended. Plus the locks held. -/
 inductive Loan where
   /-- What owner `x` owns. -/
   | own (x : Nat)
-  /-- Guarded cell `g`. -/
-  | guard (g : Nat)
+  /-- A cell guarded by lock `l`; an unlock of `l` ends it. -/
+  | guard (l : Nat)
+  /-- An `_Atomic` global. Never ends. -/
+  | atom
+  /-- A `const` global. Never ends; nothing is written through it. -/
+  | ro
+  /-- This thread's copy of a `_Thread_local` global. Lives as long as the
+  thread; S2 is what keeps it from reaching another thread. -/
+  | tls
   /-- What the parameter brought in. -/
   | par
   deriving DecidableEq, Repr
+
+/-- The loan `p = &g` makes. -/
+def gloan : GK → List Loan
+  | .guarded l => [.guard l]
+  | .atomic => [.atom]
+  | .const => [.ro]
+  | .tls => [.tls]
+  | .plain => []
 
 structure Abs where
   v : Nat → Option (List Loan)
@@ -234,7 +306,15 @@ def isOwnTy : Option Ty → Bool
   | some .own | some .box => true
   | _ => false
 
-def chk1 (R : Rules) (P : List Fn) (D : List Ty) (A : Abs) : Stmt → Option Abs
+/-- Whether a global of kind `k` may be named here: read, written (`w`), or
+its address taken (`w = false`). -/
+def globOk (R : Rules) (A : Abs) (w : Bool) : GK → Bool
+  | .guarded l => !R.guarded || A.held.contains l
+  | .atomic | .tls => true
+  | .const => !(R.constRO && w)
+  | .plain => !R.noPlain
+
+def chk1 (R : Rules) (G : List GK) (P : List Fn) (D : List Ty) (A : Abs) : Stmt → Option Abs
   | .new x => if isOwnTy D[x]? then some { A with v := upd (kill (.own x) A.v) x (some []) } else none
   | .free x => if isOwnTy D[x]? then some { A with v := kill (.own x) A.v } else none
   | .borrow p x =>
@@ -243,12 +323,19 @@ def chk1 (R : Rules) (P : List Fn) (D : List Ty) (A : Abs) : Stmt → Option Abs
   | .copy p q =>
     if D[p]? = some .bor ∧ D[q]? = some .bor then (A.v q).map fun L => { A with v := upd A.v p (some L) }
     else none
-  | .deref p _ =>
-    if D[p]? = some .own ∨ (D[p]? = some .bor ∧ (A.v p).isSome) then some A else none
-  | .gacc g _ => if !R.guarded || A.held.contains g then some A else none
+  -- The compiler gets "no write through a pointer to `const`" from C's
+  -- qualifier; here the `ro` loan stands in for the `const int *` type.
+  | .deref p w =>
+    if D[p]? = some .own then some A
+    else if D[p]? = some .bor then
+      match A.v p with
+      | some L => if R.constRO && w && L.contains .ro then none else some A
+      | none => none
+    else none
+  | .gacc g w => if globOk R A w (kindOf G g) then some A else none
   | .gaddr p g =>
-    if D[p]? = some .bor ∧ (!R.guarded || A.held.contains g) then
-      some { A with v := upd A.v p (some [.guard g]) }
+    if D[p]? = some .bor ∧ globOk R A false (kindOf G g) then
+      some { A with v := upd A.v p (some (gloan (kindOf G g))) }
     else none
   -- Relocking a held lock deadlocks; rejected.
   | .lock l => if A.held.contains l then none else some { A with held := l :: A.held }
@@ -275,20 +362,20 @@ def chk1 (R : Rules) (P : List Fn) (D : List Ty) (A : Abs) : Stmt → Option Abs
     | none => none
   | .join h => if D[h]? = some .hnd then some A else none
 
-def chkList (R : Rules) (P : List Fn) (D : List Ty) : Abs → List Stmt → Bool
+def chkList (R : Rules) (G : List GK) (P : List Fn) (D : List Ty) : Abs → List Stmt → Bool
   | _, [] => true
   | A, s :: ss =>
-    match chk1 R P D A s with
-    | some A' => chkList R P D A' ss
+    match chk1 R G P D A s with
+    | some A' => chkList R G P D A' ss
     | none => false
 
 /-- At entry every borrow may hold what the parameter brought in. -/
 def Abs.entry : Abs := ⟨fun _ => some [.par], []⟩
 
-def chkFn (R : Rules) (P : List Fn) (F : Fn) : Bool := chkList R P F.tys Abs.entry F.body
+def chkFn (R : Rules) (G : List GK) (P : List Fn) (F : Fn) : Bool := chkList R G P F.tys Abs.entry F.body
 
 /-- Every body is checked; function 0 is `main`, without parameters. -/
-def check (R : Rules) (P : List Fn) : Bool :=
-  P.all (chkFn R P) && (match P[0]? with | some F => F.params.isEmpty | none => false)
+def check (R : Rules) (G : List GK) (P : List Fn) : Bool :=
+  P.all (chkFn R G P) && (match P[0]? with | some F => F.params.isEmpty | none => false)
 
 end SafeC.Thr
