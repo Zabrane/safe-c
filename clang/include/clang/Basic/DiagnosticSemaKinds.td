@@ -14158,6 +14158,10 @@ def err_bounds_safety_counted_by_on_incomplete_type_on_var_decl : Error<
 def note_safe_c_single_pointer : Note<
   "in Safe C an unannotated pointer points to exactly one element; if %0 "
   "points to an array, declare its length with '__counted_by(n)'">;
+def note_safe_c_terminated_subscript : Note<
+  "%0 is a string: walk it with '*p' and 'p++', or index a copy made with "
+  "'__null_terminated_to_indexable()', whose bounds end just before the "
+  "terminator">;
 def err_bounds_safety_pointer_subscript : Error<
   "array subscript on %select{single|'__terminated_by'}0 pointer %1 "
   "%select{must use a constant index of 0 to be in bounds|is not allowed}0">;

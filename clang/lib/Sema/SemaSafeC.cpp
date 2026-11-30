@@ -347,6 +347,10 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "this returns a pointer into a buffer as a pointer to one %0, so the "
      "caller can neither read it as a string nor index past it; return the "
      "index instead, or give the result a size ('__counted_by')"},
+    {"alloc-size-differs", false,
+     "an earlier declaration of %0 gives 'alloc_size' different sizes, and "
+     "its callers took their bounds from it; give every declaration the "
+     "same 'alloc_size'"},
     {"alloc-size-redecl", false,
      "%0 is already defined, and its body was checked against the "
      "'alloc_size' written there; put 'alloc_size' on the definition"},
@@ -2581,6 +2585,25 @@ static void checkDeclAllowed(Sema &S, const Decl *D) {
   // 'alloc_size' is checked against the body it is written on; a declaration
   // after the definition that adds or changes it would give callers bounds
   // the body never promised (blind round 7).
+  // Nor may two declarations disagree, in either order: a caller between
+  // them takes the earlier one's bounds (blind round 8).
+  if (const auto *FD = dyn_cast<FunctionDecl>(D); FD && S.getLangOpts().SafeC)
+    if (const FunctionDecl *Prev = FD->getPreviousDecl()) {
+      const AllocSizeAttr *Own = nullptr, *Old = nullptr;
+      for (const auto *A : FD->specific_attrs<AllocSizeAttr>())
+        if (!A->isInherited())
+          Own = A;
+      for (const auto *A : Prev->specific_attrs<AllocSizeAttr>())
+        Old = A;
+      auto Same = [](ParamIdx X, ParamIdx Y) {
+        return X.isValid() == Y.isValid() &&
+               (!X.isValid() || X.getSourceIndex() == Y.getSourceIndex());
+      };
+      if (Own && Old &&
+          (!Same(Own->getElemSizeParam(), Old->getElemSizeParam()) ||
+           !Same(Own->getNumElemsParam(), Old->getNumElemsParam())))
+        S.SafeCDiag(FD->getLocation(), "alloc-size-differs") << FD;
+    }
   if (const auto *FD = dyn_cast<FunctionDecl>(D);
       FD && !FD->isThisDeclarationADefinition() && S.getLangOpts().SafeC)
     if (const auto *A = FD->getAttr<AllocSizeAttr>(); A && !A->isInherited())

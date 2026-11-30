@@ -6164,6 +6164,10 @@ Sema::CreateBuiltinArraySubscriptExpr(Expr *Base, SourceLocation LLoc,
         if (getLangOpts().SafeC && !Ty->isValueTerminatedType())
           Diag(BaseExpr->getExprLoc(), diag::note_safe_c_single_pointer)
               << BaseExpr << safeCCountedByFixIt(BaseExpr);
+        // A string parameter: say how to read it (usability round 2).
+        else if (getLangOpts().SafeC)
+          Diag(BaseExpr->getExprLoc(), diag::note_safe_c_terminated_subscript)
+              << BaseExpr;
         return false;
       }
     } else if (getLangOpts().SafeC && PTy->isUnsafeIndexable()) {

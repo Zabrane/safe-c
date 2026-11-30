@@ -121,12 +121,13 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 
 **Type attributes** (24): `PtrBidiIndexable`, `PtrIndexable`, `PtrSingle`, `PtrUnsafeIndexable`, `PtrTerminatedBy`, `PtrEndedBy`, `CountedBy`, `CountedByOrNull`, `SizedBy`, `SizedByOrNull`, `TypeNonNull`, `TypeNullable`, `TypeNullableResult`, `TypeNullUnspecified`, `AnnotateType`, `LifetimeBound`, `NoEscape`, `VectorSize`, `ExtVectorType`, `NoReturn`, `MayAlias`, `Mode`, `CDecl`, `NoThrow`
 
-**Errors** (95; the bounds, null and lifetime errors of Clang itself are not listed):
+**Errors** (96; the bounds, null and lifetime errors of Clang itself are not listed):
 
 | Rule | Message |
 |---|---|
 | `address-of-wide-local` | the address of %0 is passed where a pointer to one element is stored, so %0 must be one too; declare it '__single' (as in 'T *__single _Owned _Nullable x') |
 | `alloc-pointers` | the memory %0 returns is not zeroed, and %1 holds pointers, which would be garbage; use 'calloc' (or 'malloc', which Safe C zeroes) |
+| `alloc-size-differs` | an earlier declaration of %0 gives 'alloc_size' different sizes, and its callers took their bounds from it; give every declaration the same 'alloc_size' |
 | `alloc-size-redecl` | %0 is already defined, and its body was checked against the 'alloc_size' written there; put 'alloc_size' on the definition |
 | `alloca` | 'alloca' is checked only with a constant size and in a function with no variable-length array; use a fixed-size array, or 'malloc' and 'free' |
 | `atomic-cast` | a pointer to an '_Atomic' object used as a plain pointer makes unsynchronized accesses; keep the '_Atomic' type |
