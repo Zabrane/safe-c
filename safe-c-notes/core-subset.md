@@ -120,7 +120,7 @@ classified, and the first one that has an intrusive list or a refcount is the sl
 
 ## Escape hatch (user, 2026-11-24: "some unsafe or escape hatches is ok")
 
-`_Trusted` on a function definition: its body is not checked, its signature is, and callers get the normal
+`_Trusted` (since 2026-12-01 a function's `__unsafe`) on a function definition: its body is not checked, its signature is, and callers get the normal
 rules. The claim becomes: no use after free or double free unless a trusted body breaks its signature's
 promise. There is no hatch smaller than a function, so nothing unchecked flows into checked code except
 through a signature. It is a count, not a free pass: each slice of the variety gate reports trusted

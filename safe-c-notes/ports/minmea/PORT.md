@@ -6,7 +6,7 @@ often on a microcontroller. `original/` is the code as it was.
 | | |
 |---|---|
 | Unchanged code under `-fsafe-c` | 32 errors in 681 lines |
-| Port | no `__unsafe`, no `_Trusted`; every parser keeps its signature |
+| Port | no `__unsafe`; every parser keeps its signature |
 | Against the original (`run.sh`) | 50,000 generated and damaged sentences: the same output, except where the original overflows (below) |
 | Original under ASan and UBSan, same input | no memory errors; two cases of undefined behaviour |
 

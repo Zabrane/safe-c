@@ -31,7 +31,7 @@ builds and ships at every step.
   | 0. Plain C | untouched | builds as before |
   | 1. Annotated interface | the header has `_Nullable`, `__counted_by`, ... | every safe caller is checked against it |
   | 2. Safe, with `__unsafe` | `-fsafe-c`, the hard spots wrapped in `__unsafe` | everything outside those blocks is checked |
-  | 3. Fully checked | `-fsafe-c`, no `__unsafe` or `_Trusted` | every rule is checked |
+  | 3. Fully checked | `-fsafe-c`, no `__unsafe` | every rule is checked |
 
   Ownership can be left off for a file that is not ready: `-mllvm -safe-c-ownership=false`.
 

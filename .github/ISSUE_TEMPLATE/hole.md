@@ -23,5 +23,5 @@ built as plain C with `/usr/bin/clang -fsanitize=address,undefined -include safe
 ```
 ```
 
-Out of scope: programs using `__unsafe`, `_Trusted`, `#pragma clang safe_c legacy`, edited `safe-c-types`
+Out of scope: programs using `__unsafe`, `#pragma clang safe_c legacy`, edited `safe-c-types`
 files, or inline assembly; false positives (file those as a normal issue); leaks and logic bugs; a run-time trap (that is Safe C working).

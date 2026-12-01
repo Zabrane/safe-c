@@ -4,7 +4,7 @@ Source: [nothings/stb](https://github.com/nothings/stb) `6b5799b` (2026-11-19), 
 copy is the first commit of this directory, and `orig/` keeps it for the tests. Ported by an agent.
 
 Result: `stb_image.c` (the implementation, 11 lines of configuration around `stb_image.h`) compiles under `-fsafe-c` with
-**ownership checking on** and no errors or warnings. There is no `__unsafe` in the port, and one `_Trusted` function. Every
+**ownership checking on** and no errors or warnings. There is one `__unsafe` function in the port. Every
 pixel and every failure reason is the same as the original's on 109 valid images and 90,000 damaged ones. Speed is 0.66x the
 original (0.62x the original with its NEON kernels).
 
@@ -45,7 +45,7 @@ configured to compile any of it.
 
 | Site | Why |
 |---|---|
-| `stbi_load_gif_from_memory` is `_Trusted` (12 lines) | it hands the delays array to a C caller through `int **delays`, which may be uninitialized on entry (stb_image's API), so it cannot be an owner out parameter; Safe C has no way to give an owner away through an `_Unchecked` slot. `stbi__load_gif_main`, which makes the array, is checked |
+| `stbi_load_gif_from_memory` is `__unsafe` (12 lines) | it hands the delays array to a C caller through `int **delays`, which may be uninitialized on entry (stb_image's API), so it cannot be an owner out parameter; Safe C has no way to give an owner away through an `_Unchecked` slot. `stbi__load_gif_main`, which makes the array, is checked |
 
 No `__unsafe`. The public functions return `__unsafe_indexable` pointers: the image's size is in `*x`, `*y` and the channel
 count, which the pointer type cannot name, so a Safe C caller would need its own wrapper to index it. The `__counted_by(len)`
@@ -57,7 +57,7 @@ original, now stops the program.
 `diff -u orig/stb_image.h stb_image.h`: 1,025 lines added, 1,015 removed (of 7,812). Of the added lines, 116 are comments,
 72 differ from the line they replace only in annotations, and 837 are other changes (most of them annotated too).
 Annotations in the added lines: 171 `_Nullable`, 137 `__indexable`, 101 `_Owned`, 41 `__counted_by(_or_null)`, 32 `_Take`,
-17 `__unsafe_indexable`, 9 `_Slice`, 5 `_Static`, 4 `_View`, 3 `_Unchecked`, 2 `_Empties`, 1 `_Trusted`.
+17 `__unsafe_indexable`, 9 `_Slice`, 5 `_Static`, 4 `_View`, 3 `_Unchecked`, 2 `_Empties`, 1 `__unsafe` function.
 
 Speed, `test/run.sh bench` (the 109 valid images, 20 decodes each, best of 7, all at -O2, on this Mac, arm64):
 

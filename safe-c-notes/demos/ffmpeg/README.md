@@ -69,7 +69,7 @@ refcount. The leak is not a memory safety bug, and Safe C accepts the program.
 
 ## Trusted code
 
-`grep -n "_Trusted\|__unsafe" thumbs.c` gives 6 lines: two `_Trusted` functions, each with one `__unsafe` block around
+`grep -n __unsafe thumbs.c` gives 6 lines: two `__unsafe` functions, each with one `__unsafe` block around
 one `__unsafe_forge_bidi_indexable`. `main` and the decode loop have none.
 
 | Function | Lines | Why |
@@ -88,7 +88,7 @@ Added to `../safe-c-types` (FFmpeg 9.0 headers, every contract quoted from its h
 | `libavformat/avformat.h` (new) | `avformat_open_input`, `avformat_close_input`, `avformat_find_stream_info`, `av_find_best_stream`, `av_read_frame` | 17 (incl. 4 includes + pragma) | 51 |
 | `libavcodec/avcodec.h` | `avcodec_parameters_to_context` | 2 | 6 |
 | `libavcodec/packet.h` | `av_packet_unref` | 1 | 5 |
-| `libavutil/frame.h` | `av_frame_unref` (`av_frame_get_buffer` through a `_Trusted` helper) | 2 | 9 |
+| `libavutil/frame.h` | `av_frame_unref` (`av_frame_get_buffer` through an `__unsafe` helper) | 2 | 9 |
 | `tests/avformat.c` (new), `check.sh` (+1 line) | test for the above | | 26 |
 
 So 9 more functions cost 22 lines of declarations. Contracts kept conservative:

@@ -84,10 +84,10 @@ whose declarations give no contract. Either way its calls are rejected, not let 
 
 Only a header that says `#pragma clang safe_c types` is believed. The same declaration or restated struct anywhere
 else is an error, and a plain redeclaration there gives no contract, so `grep "safe_c types"` lists every one, as
-`grep _Trusted` lists every trusted function. (Until 2026-11-30 a program's own file could restate `struct tm` with an
+`grep __unsafe` lists every trusted function. (Until 2026-11-30 a program's own file could restate `struct tm` with an
 `_Owned` field and free what `gmtime_r` set; the fifth round of outside test programs found it.)
 
-A types file is trusted, like a `_Trusted` function: if it says a function frees nothing and the function does free, a
+A types file is trusted, like an `__unsafe` function: if it says a function frees nothing and the function does free, a
 use after free compiles. Write each declaration from the library's documentation, and add a test program.
 
 ## Testing one
@@ -99,6 +99,6 @@ length larger than the buffer). `bash safe-c-types/check.sh` runs them; it is th
 ## Limits
 
 - **A struct whose buffer lengths are not a field** (FFmpeg's `AVFrame.data[i]`, `linesize[i]` bytes per row for a
-  number of rows) cannot be described; read it in a `_Trusted` function.
+  number of rows) cannot be described; read it in an `__unsafe` function.
 - **`_Empties` owner out parameters** are for declarations only: a function body with one is not yet checked, so it must
-  be `_Trusted`.
+  be `__unsafe`.

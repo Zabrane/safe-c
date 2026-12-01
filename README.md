@@ -68,9 +68,9 @@ file stays C.
 | `&mut T` / `&T` | `T *` / `const T *`, for what may be freed or replaced (see below) |
 | `&'static T` | `T *_Static` |
 | `struct S<'a>` | `struct _View S`: locals and parameters only |
-| `*const T` | `T *_Unchecked`, followed only in a `_Trusted` function |
-| a safe function with an `unsafe` body | `_Trusted` |
-| `unsafe { }` | `__unsafe { }` (does not lift ownership: that is `_Trusted`) |
+| `*const T` | `T *_Unchecked`, followed only inside `__unsafe` |
+| a safe function with an `unsafe` body | `__unsafe` on the function (its ownership is not checked; rejected if the body would pass) |
+| `unsafe { }` | `__unsafe { }` (ownership is still checked inside) |
 | `enum` with data, `match` | `union _Tagged_by(kind)`, plain data only |
 | `Mutex<T>` | `_Guarded_by(lock)` |
 
@@ -87,7 +87,7 @@ file stays C.
 - **A function that can fail** takes an owner and frees it, or hands it back as its `_Owned` result.
 - **No `Drop`**: free it by name. Forgetting to is a compile error; `(void)_Take(p)` lets it go on purpose.
 - **No generics, traits or shared ownership** (`Rc`). A graph uses handles ([pool.h](safe-c-std/pool.h)), which
-  know when they are stale, or `_Unchecked` pointers and `_Trusted` functions.
+  know when they are stale, or `_Unchecked` pointers followed inside `__unsafe`.
 - **Proved in Lean.** All 46 rules are proved sound in small Lean 4 models (what each model leaves out is listed in [safe-c-lean](safe-c-lean)): a program that follows them has no use after free, double
   free, out-of-bounds access or data race; it runs or it traps. That clang enforces them is tested, not proved (as
   with Rust and RustBelt). Coverage, rule by rule: the Lean column of [rules.md](safe-c-docs/rules.md).

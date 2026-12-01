@@ -1,7 +1,7 @@
 # thread.h in safe-c-lean
 
 `thread_sound` (THREADS.md) takes `spawn`, `join`, `lock` and `unlock` as
-primitives with a fixed meaning. In C they are the `_Trusted` / `__unsafe`
+primitives with a fixed meaning. In C they are the `__unsafe`
 functions of `safe-c-std/thread.h`, whose bodies the compiler does not check.
 These files model that code and prove, for every schedule, that it is memory
 safe and does what the abstract statements say, so the soundness theorem no
