@@ -43,7 +43,6 @@
 #include "llvm/Analysis/CaptureTracking.h"
 #include "llvm/Analysis/ValueTracking.h"
 #include "llvm/Frontend/OpenMP/OMPIRBuilder.h"
-#include "llvm/Transforms/Utils/Local.h"
 #include "llvm/IR/DataLayout.h"
 #include "llvm/IR/Dominators.h"
 #include "llvm/IR/FPEnv.h"
@@ -57,6 +56,7 @@
 #include "llvm/Support/SipHash.h"
 #include "llvm/Support/xxhash.h"
 #include "llvm/Transforms/Scalar/LowerExpectIntrinsic.h"
+#include "llvm/Transforms/Utils/Local.h"
 #include "llvm/Transforms/Utils/PromoteMemToReg.h"
 #include <optional>
 
@@ -379,8 +379,7 @@ void CodeGenFunction::foldSafeCOverlapChecks() {
   struct Tracker : llvm::CaptureTracker {
     const llvm::SmallPtrSetImpl<const llvm::Value *> &Own;
     bool Captured = false;
-    Tracker(const llvm::SmallPtrSetImpl<const llvm::Value *> &Own)
-        : Own(Own) {}
+    Tracker(const llvm::SmallPtrSetImpl<const llvm::Value *> &Own) : Own(Own) {}
     void tooManyUses() override { Captured = true; }
     Action captured(const llvm::Use *U, llvm::UseCaptureInfo) override {
       if (Own.contains(U->getUser()))
