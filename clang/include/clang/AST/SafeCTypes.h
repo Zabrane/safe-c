@@ -48,6 +48,19 @@ std::string signature(const ValueDecl *VD);
 std::vector<std::pair<std::string, std::string>>
 pointedStructs(const ValueDecl *VD);
 
+/// A named struct or union an interface reaches, by pointer or by value,
+/// through function types and the fields of the ones this file defines.
+struct ReachedTag {
+  std::string Name;
+  /// Its contents, as pointedStructs gives them; empty if Opaque.
+  std::string Contents;
+  /// This file sees only a declaration of it.
+  bool Opaque;
+  /// Declared in a system header, which is trusted.
+  bool System;
+};
+std::vector<ReachedTag> reachedTags(const ValueDecl *VD);
+
 /// E without parentheses, implicit casts and the opaque values bounds safety
 /// wraps call arguments in.
 const Expr *peel(const Expr *E);

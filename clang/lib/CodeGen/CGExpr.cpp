@@ -5272,7 +5272,8 @@ void CodeGenFunction::EmitUnreachable(SourceLocation Loc) {
 /// __safec_panic_at(rec): rec is { const char *where, const char *why,
 /// unsigned line, unsigned col }; with line 0, 'where' is the function's name.
 /// One per module, generated here like __safec_panic: no runtime library.
-static llvm::Function *getSafeCPanicAt(CodeGenModule &CGM) {
+llvm::Function *CodeGenModule::getSafeCPanicAt() {
+  CodeGenModule &CGM = *this;
   llvm::Module &M = CGM.getModule();
   if (llvm::Function *F = M.getFunction("__safec_panic_at"))
     return F;
@@ -5405,7 +5406,7 @@ void CodeGenFunction::EmitTrapCheck(llvm::Value *Checked,
       llvm::IRBuilder<> PB(SafeCPanicBB);
       SafeCPanicPhi = PB.CreatePHI(Int8PtrTy, 4, "safec.check");
       llvm::CallInst *PanicCall =
-          PB.CreateCall(getSafeCPanicAt(CGM), {SafeCPanicPhi});
+          PB.CreateCall(CGM.getSafeCPanicAt(), {SafeCPanicPhi});
       PanicCall->setDoesNotReturn();
       PanicCall->setDoesNotThrow();
       if (llvm::DISubprogram *SP = CurFn->getSubprogram())

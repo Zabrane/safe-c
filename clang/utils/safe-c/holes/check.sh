@@ -1,7 +1,7 @@
 #!/bin/bash
 # Programs that once got past the compiler (a/b/c.txt: the Lean out-argument
 # work, 2026-11-24; sections "//// name", pre.h prepended) and dfree.c, void/,
-# frees/, juliet/, tags/. Each is judged by blind3/judge.sh, the same judge as
+# frees/, juliet/, tags/, and the multi-file programs in link/. Each is judged by blind3/judge.sh, the same judge as
 # the attacks: a HOLE, CRASH or NOASAN verdict fails, and so does judging
 # fewer than 100 programs.
 H=$(cd "$(dirname "$0")" && pwd); R=$(cd "$H/../../../.." && pwd)
@@ -41,5 +41,8 @@ mkdir b2 && cp "$H"/blind2/p/*.c b2/ && cd b2 || exit 1
 out2=$(JUDGE_FLAGS= bash "$H/blind3/judge.sh" *.c 2>/dev/null </dev/null); cd ..
 echo "$out2" | grep -E "^(HOLE|CRASH|NOASAN)" | sed 's/^/blind2: /'
 total2=$(echo "$out2" | grep -c .); holes2=$(echo "$out2" | grep -cE "^(HOLE|CRASH|NOASAN)")
-echo "$total programs, $holes holes; blind2: $total2 programs, $holes2 holes"
-[ "$total" -gt 100 ] && [ "$holes" -eq 0 ] && [ "$total2" -ge 105 ] && [ "$holes2" -eq 0 ]
+# Multi-file programs: a struct one file sees only declared (link/check.sh).
+link=$(bash "$H/link/check.sh" 2>&1); linkrc=$?
+echo "$link" | grep -v '^link:'
+echo "$total programs, $holes holes; blind2: $total2 programs, $holes2 holes; $(echo "$link" | tail -1)"
+[ "$total" -gt 100 ] && [ "$holes" -eq 0 ] && [ "$total2" -ge 105 ] && [ "$holes2" -eq 0 ] && [ $linkrc = 0 ]

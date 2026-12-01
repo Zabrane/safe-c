@@ -205,6 +205,47 @@ pointedStructs(const ValueDecl *VD) {
   return Out;
 }
 
+// Walks the same edges as pointedStructs, but also reports the structs this
+// file cannot see into, and those it reaches only by value: a file that sees
+// one opaque asks every symbol reaching it which definition it was built with.
+std::vector<ReachedTag> reachedTags(const ValueDecl *VD) {
+  std::vector<ReachedTag> Out;
+  llvm::SmallPtrSet<const TagDecl *, 8> Seen;
+  const SourceManager &SM = VD->getASTContext().getSourceManager();
+  std::function<void(QualType)> Add = [&](QualType T) {
+    while (T->isPointerType() || T->isArrayType())
+      T = T->isPointerType() ? T->getPointeeType()
+                             : QualType(T->getPointeeOrArrayElementType(), 0);
+    if (const auto *FT = T->getAs<FunctionProtoType>()) {
+      Add(FT->getReturnType());
+      for (QualType A : FT->param_types())
+        Add(A);
+      return;
+    }
+    const auto *RD = dyn_cast_or_null<RecordDecl>(T->getAsTagDecl());
+    if (!RD || RD->getName().empty() ||
+        !Seen.insert(RD->getCanonicalDecl()).second)
+      return;
+    const RecordDecl *Def = RD->getDefinition();
+    ReachedTag R{RD->getNameAsString(), "", !Def,
+                 SM.isInSystemHeader((Def ? Def : RD)->getLocation())};
+    if (Def)
+      addRecord(R.Contents, T, 0);
+    if (Def && !R.System)
+      for (const FieldDecl *F : Def->fields())
+        Add(F->getType());
+    Out.push_back(std::move(R));
+  };
+  if (const auto *FD = dyn_cast<FunctionDecl>(VD)) {
+    Add(FD->getReturnType());
+    for (const ParmVarDecl *P : FD->parameters())
+      Add(P->getType());
+  } else {
+    Add(VD->getType());
+  }
+  return Out;
+}
+
 std::string signature(const ValueDecl *VD) {
   std::string Out;
   const auto *FD = dyn_cast<FunctionDecl>(VD);
