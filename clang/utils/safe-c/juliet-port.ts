@@ -89,6 +89,28 @@ function port(text: string, file: string, caseText: string): string {
       if (!nullSources.has(fn)) return m;
       bump("sourceGuards"); return m + guard(ind, "data"); });
   }
+  // (a) When such a source mallocs the data and the caller later frees it,
+  // ownership goes in and out of the source (Rust: Option<Box<T>> by value):
+  // the parameter and the result are _Owned, and so is the caller's data. The
+  // source frees what it was handed before it overwrites it, as Rust drops
+  // the old value on assignment; Juliet hands it NULL, so this frees nothing.
+  if (!off.has("a") && !off.has("h") && guardOk && /\bfree\(data\)/.test(caseText)) {
+    const owned = new Set([...caseText.matchAll(/^[\w *]*?\b(\w*Source)\([^()]*\bdata\)\n\{\n([\s\S]*?)\n\}/gm)]
+      .filter(m => nullSources.has(m[1]) && /^\s+data = (?:\([^()]*\))?(?:malloc|calloc)\(/m.test(m[2])).map(m => m[1]));
+    if (owned.size) {
+      text = text.replace(new RegExp(`(\\w+ ${P} _Nullable) (\\w*Source)\\(((?:const )?\\w+ ${P} _Nullable) data\\)`, "g"), (m, r, fn, p) =>
+        owned.has(fn) ? `${r} _Owned ${fn}(${p} _Owned data)` : m);
+      text = text.replace(/^(\w[^\n;]*\))\n\{\n([\s\S]*?)\n\}/gm, (fn, head, body) => {
+        const src = head.match(/\b(\w*Source)\(/);
+        if (src && owned.has(src[1])) {
+          bump("ownedSources");
+          return `${head}\n{\n${body.replace(/^(\s+)(data = (?:\([^()]*\))?(?:malloc|calloc)\()/gm, "$1free(data); /* ported: NULL here */\n$1$2")}\n}`;
+        }
+        if (![...owned].some(f => body.includes(`data = ${f}(data);`))) return fn;
+        return `${head}\n{\n${body.replace(/^(\s+)((?:const )?\w+) \* data;$/m, "$1$2 *_Owned _Nullable data;")}\n}`;
+      });
+    }
+  }
   // (i) Variants 45 and 68 carry the data through a file-scope variable. Like
   // (g) it is _Thread_local. A heap buffer moved through one is _Owned, and
   // the sink that frees it takes it out. A stack buffer or interior pointer in
@@ -139,12 +161,15 @@ function port(text: string, file: string, caseText: string): string {
   // see through (a call's result, a loop's first iteration). Declare it
   // initialized; bad() then overwrites it with its buggy value as before. A
   // pointer starts null and is checked after the block that sets it.
-  if (!off.has("l") && /_(08|11|17)\.c$/.test(file)) {
+  // (z) Variant 15 too: it sets the data in one case of a switch on a
+  // constant, and Safe C, like Rust, does not evaluate the constant to see
+  // that the other case never runs.
+  if ((!off.has("l") && /_(08|11|17)\.c$/.test(file)) || (!off.has("z") && /_15\.c$/.test(file))) {
     text = text.replace(/^( {4})((?:const |unsigned )?\w+) (\* ?)?data;$/gm, (m, ind, ty, ptr) => {
       if (ptr && !guardOk) return m;
       bump("initDecls"); return `${ind}${ty} ${ptr ? "* data = NULL" : "data = 0"};`; });
     if (guardOk && /\* data = NULL;/.test(text))
-      text = text.replace(/^ {4}(?:if|for) ?\([^\n]*\n {4}\{\n[\s\S]*?^ {4}\}(?:\n {4}else\n {4}\{\n[\s\S]*?^ {4}\})?/gm, m => {
+      text = text.replace(/^ {4}(?:if|for|switch) ?\([^\n]*\n {4}\{\n[\s\S]*?^ {4}\}(?:\n {4}else\n {4}\{\n[\s\S]*?^ {4}\})?/gm, m => {
         if (!/^ {8,12}data = /m.test(m)) return m;
         bump("initGuards"); return m + guard("    ", "data"); });
   }
@@ -273,6 +298,13 @@ function port(text: string, file: string, caseText: string): string {
     const b = body.replace(/^( {8})(?:\w+) \*_Owned _Nullable dataBuffer = /m, "$1dataBuffer = ");
     return `${head}\n{\n    ${m[1]} dataBuffer = NULL;\n${b}\n    free(dataBuffer); /* ported: Safe C rejects the leak */\n}`;
   });
+  // (31) Variant 31 copies the data into dataCopy and from there into a new
+  // data. When (s) made both data variables owners, the block moves through
+  // dataCopy, so it is an owner too: the same pointer, now with one owner at
+  // a time instead of two.
+  if (!off.has("31") && /_31\.c$/.test(file))
+    text = text.replace(/^(\s+)((?:const )?\w+) \* dataCopy = data;(\n\s+\2 \*_Owned _Nullable data = dataCopy;)/gm,
+      (_m, ind, ty, next) => { bump("ownedCopies"); return `${ind}${ty} *_Owned _Nullable dataCopy = data;${next}`; });
   // (v) In the bounds CWEs, printLine(data) prints a writable buffer, not a
   // string: Safe C rejects checking its terminator at the call, since the
   // callee could change it after the check. Print it as a buffer
