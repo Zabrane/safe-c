@@ -164,6 +164,31 @@ function port(text: string, file: string, caseText: string): string {
       text = text.replace(/^(\s+)[\w ]+\*(?: \*)? ?dataPtr = \([^()]*\)dataVoidPtr;/gm, `$1${pt} dataPtr = dataVoidPtr;`);
     }
   }
+  // (y) Variant 34 writes the data into one member of a union and reads it
+  // back through the other, of the same type. Safe C tracks each member as
+  // its own variable and finds the second never set; a porter reads the
+  // member that was written, which holds the same pointer, so the sink gets
+  // exactly what it got before.
+  if (!off.has("y") && /_34\.c$/.test(file))
+    text = text.replace(/= myUnion\.unionSecond;/g, () => { bump("unionReads"); return "= myUnion.unionFirst;"; });
+  // (x) Variants 63 and 64 hand the sink a pointer to the data pointer. Safe
+  // C has no rule for a pointer to a borrowed pointer as a parameter and
+  // says to pass the struct that holds it: the caller puts data in a _View
+  // and passes its address, and the sink reads data back out of it. The sink
+  // gets the same pointer with the same bounds, so its bad copy still traps.
+  // Only where no one frees data: a _View holds borrows, not owners.
+  if (!off.has("x") && /_6[34][ab]\.c$/.test(file) && /CWE12[124-7]_/.test(file) && !/\bfree\(data\)/.test(caseText)) {
+    const t = text.match(/[(,]\s*((?:const\s+)?\w+) \*__bidi_indexable \* (?:data|dataPtr|dataVoidPtr)\s*[,)]/);
+    if (t) {
+      bump("dataRefs");
+      text = text.replace(/#include "std_testcase.h"\n/, m => `${m}struct _View dataRef { ${t[1]} *__bidi_indexable data; };\n`);
+      text = text.replace(/((?:const\s+)?\w+) \*__bidi_indexable \* (data|dataPtr|dataVoidPtr)\b/g, "struct dataRef * $2");
+      // (A _View is used by name, not through a local pointer: 64's dataPtr.)
+      text = text.replace(/^\s+struct dataRef \* dataPtr = dataVoidPtr;\n/gm, "");
+      text = text.replace(/\(?\*dataPtr\)?;/g, /_64b\.c$/.test(file) ? "dataVoidPtr->data;" : "dataPtr->data;");
+      text = text.replace(/^(\s+)(\w+Sink)\(&data\);/gm, "$1{ struct dataRef dataRef = {data}; $2(&dataRef); }");
+    }
+  }
   // (o) Variant 32 reaches the data through two pointers to it: the pointee
   // carries the buffer's bounds. It may be null until the source sets it when
   // the case starts it at NULL.
