@@ -217,11 +217,24 @@ function port(text: string, file: string, caseText: string): string {
       (_m, ind) => { bump("leakFrees"); return `${ind}free(data); /* ported: Safe C rejects the leak */`; });
     return `${head}\n{\n${b}\n}`;
   });
-  // (u) A buffer from ALLOCA(N*sizeof(T)) at a function's top is a local
-  // array of N: the same stack memory for the same lifetime, but with a block
-  // Safe C knows (alloca's result has none).
-  if (!off.has("u")) text = text.replace(/^(\s+)((?:unsigned )?\w+) \* (\w+) = \(\2 \*\)ALLOCA\((\d+)\*sizeof\(\2\)\);$/gm,
-    (_m, ind, ty, name, n) => { bump("allocaArrays"); return `${ind}${ty} ${name}Storage[${n}];\n${ind}${ty} * ${name} = ${name}Storage;`; });
+  // (u) A buffer from ALLOCA of a constant size is a local array declared at
+  // the function's top: the same stack memory for the same lifetime (alloca's
+  // lasts until the function returns, wherever it is called), but with a
+  // block Safe C knows (alloca's result has none). ALLOCA(N*sizeof(T)) holds
+  // N elements; ALLOCA(N) bytes holds the N/sizeof(T) whole elements that fit,
+  // so an access a byte count too small for allows (the CWE 131 bug) still
+  // goes past the array.
+  if (!off.has("u")) text = text.replace(/^(\w[^\n;]*\))\n\{\n([\s\S]*?)\n\}/gm, (fn, head, body) => {
+    const storage: string[] = [];
+    const b = body.replace(/^(\s+)((?:(?:unsigned )?\w+) \* )?(\w+) = \(((?:unsigned )?\w+) \*\)ALLOCA\((?:(\(?\d+(?:\+\d+)?\)?)\*sizeof\(\4\)|(\d+))\);$/gm,
+      (m, ind, decl, name, ty, n, bytes) => {
+        if (decl && decl !== `${ty} * `) return m;
+        const s = `${name}Storage${storage.length || ""}`;
+        storage.push(`    ${ty} ${s}[${n ?? (ty === "char" ? bytes : `${bytes}/sizeof(${ty})`)}];`);
+        bump("allocaArrays"); return `${ind}${decl ?? ""}${name} = ${s};`;
+      });
+    return storage.length ? `${head}\n{\n${storage.join("\n")}\n${b}\n}` : fn;
+  });
   // (b) strcpy/strcat/wcscpy/wcscat: checked copies that trap (juliet_port.h).
   // The header also holds the constant flags of (f), so every file includes it.
   if (/\b(strcpy|strcat|wcscpy|wcscat|strncat|wcsncat|strncpy|wcsncpy)\s*\(/.test(text)) stats.strfns++;
