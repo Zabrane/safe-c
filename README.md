@@ -78,6 +78,23 @@ file stays C.
   free, out-of-bounds access or data race; it runs or it traps (one known exception: overlapping `memcpy` within one object, which stays inside it, see [later.md](safe-c-docs/later.md)). That clang enforces them is tested, not proved (as
   with Rust and RustBelt). Coverage, rule by rule: the Lean column of [rules.md](safe-c-docs/rules.md).
 
+## Compared to Fil-C
+
+[Fil-C](https://fil-c.org) also makes C memory safe, the other way around: it changes how C runs, not what C you write.
+
+| | Fil-C | Safe C |
+|---|---|---|
+| Existing code | Compiles mostly unchanged | Needs annotations (`_Owned`, `__counted_by`, ...) and some rewrites |
+| When errors are found | At run time: the program panics | At compile time, for ownership, null and races; bounds the compiler cannot prove trap at run time |
+| Use after free | Impossible: a garbage collector (FUGC) owns all memory | Rejected at compile time; `free` stays deterministic, no collector |
+| Speed | Up to about 4x slower on pointer-heavy code, often much less | 0 to 7% slower |
+| Threads | Racing on a pointer cannot break memory safety, but data races on plain data are allowed | Data races rejected at compile time (`_Guarded_by`, `_Atomic`, owned jobs) |
+| Rest of the system | Its own libc and runtime; every C library a program links is built with Fil-C too | Stock libc; one file at a time, and the file stays C for any compiler |
+| Platforms | Linux x86_64 | macOS arm64 (tested), Linux builds |
+
+Fil-C is the better fit for running a large existing C program safely today, without touching it. Safe C is for code you
+maintain: the mistakes are reported where you write them, and the shipped binary runs at C speed.
+
 ## More
 
 - [Overview](safe-c-docs/overview.md): what the code looks like, results on real CVEs and NIST's Juliet suite, the standard
