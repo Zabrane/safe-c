@@ -37,7 +37,8 @@ int deflate(z_streamp strm, int flush);
 int deflateEnd(z_streamp strm);
 
 const char *_Static zlibVersion(void);
-const char *_Static zError(int err);
+/* zError is left out: it indexes its message table with no range check
+   (zlib 1.2.12), so zError(1000) reads past it (memory round 13). */
 uLong compressBound(uLong sourceLen);
 int compress(Bytef *__counted_by(*destLen) dest, uLongf *destLen,
              const Bytef *__counted_by(sourceLen) source, uLong sourceLen);

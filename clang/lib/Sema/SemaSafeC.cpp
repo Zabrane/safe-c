@@ -412,6 +412,10 @@ const SafeCDiagInfo SafeCDiagTable[] = {
     {"atomic-bool", false,
      "an '_Atomic _Bool' is not supported yet; use an '_Atomic int' holding 0 "
      "or 1"},
+    {"unchecked-copy", false,
+     "%0 holds state its library or a '_Trusted' function manages (an "
+     "'_Unchecked' or library-private pointer), so a copy would share it and "
+     "both could free it; pass a pointer to the one you have"},
     {"promise-redecl", false,
      "%0 gains a promise (noreturn, pure, const, malloc, nonnull, alignment) "
      "its earlier declaration does not make; calls checked before here did "
@@ -712,6 +716,13 @@ bool clang::mergeSafeCTypesRecord(Sema &S, RecordDecl *Prev, RecordDecl *New) {
   }
   if (PI != PE || NI != NE)
     return false;
+  // A field the types file marks '_Unchecked' is state the library manages:
+  // the struct is not copied (memory round 13, z_stream t = s).
+  if (llvm::any_of(Pairs, [](auto PN) {
+        QualType T = PN.second->getType();
+        return T->isAnyPointerType() && safec::pointerKind(T) == "unchecked";
+      }))
+    Prev->addAttr(AnnotateAttr::CreateImplicit(Ctx, "safec_nocopy", nullptr, 0));
   FieldRebinder R(S);
   for (auto [P, N] : Pairs)
     R.Map[N] = P;
@@ -1226,6 +1237,9 @@ public:
       markWritten(BO->getLHS());
     if (BO->getOpcode() == BO_Assign && safec::holdsSync(S.Context, BO->getLHS()->getType()))
       S.SafeCDiag(BO->getExprLoc(), "sync-copy") << BO->getLHS()->getType();
+    else if (BO->getOpcode() == BO_Assign &&
+             safec::holdsUnchecked(S.Context, BO->getLHS()->getType()))
+      S.SafeCDiag(BO->getExprLoc(), "unchecked-copy") << BO->getLHS()->getType();
     // (Not the sums bounds safety makes of values it already has.)
     if (BO->isAdditiveOp() && BO->getType()->isAnyPointerType() &&
         !isa<OpaqueValueExpr>(BO->getLHS()->IgnoreParenCasts()) &&
@@ -2596,6 +2610,11 @@ public:
     if (ICE->getCastKind() == CK_LValueToRValue &&
         safec::holdsSync(S.Context, ICE->getType()))
       S.SafeCDiag(ICE->getExprLoc(), "sync-copy") << ICE->getType();
+    // A copy of a library struct shares the state it points to, and both
+    // copies get freed (memory round 13: z_stream, yaml_parser_t).
+    else if (ICE->getCastKind() == CK_LValueToRValue &&
+             safec::holdsUnchecked(S.Context, ICE->getType()))
+      S.SafeCDiag(ICE->getExprLoc(), "unchecked-copy") << ICE->getType();
     if (ICE->getCastKind() == CK_ArrayToPointerDecay) {
       // 'struct node *p = table;' keeps a pointer into a guarded array, as
       // '&table[0]' would (review 2026-11-29: '&table[1]' got past).

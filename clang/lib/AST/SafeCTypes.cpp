@@ -284,6 +284,34 @@ static bool holdsSyncAt(const ASTContext &Ctx, QualType T, unsigned Depth) {
 }
 bool holdsSync(const ASTContext &Ctx, QualType T) { return holdsSyncAt(Ctx, T, 0); }
 
+static bool holdsUncheckedAt(const ASTContext &Ctx, QualType T, unsigned Depth) {
+  T = Ctx.getBaseElementType(T);
+  const RecordDecl *RD = T->getAsRecordDecl();
+  if (!RD || Depth > 8 || !(RD = RD->getDefinition()))
+    return false;
+  for (const TagDecl *R : RD->redecls())
+    for (const auto *A : R->specific_attrs<AnnotateAttr>())
+      if (A->getAnnotation() == "safec_nocopy")
+        return true;
+  // A library struct pointing at a struct only the library defines holds
+  // state the library manages (png_image, jpeg_decompress_struct).
+  if (Ctx.getSourceManager().isInSystemHeader(RD->getLocation()) &&
+      llvm::any_of(RD->fields(), [](const FieldDecl *F) {
+        QualType FT = F->getType();
+        return FT->isPointerType() && FT->getPointeeType()->isRecordType() &&
+               FT->getPointeeType()->isIncompleteType();
+      }))
+    return true;
+  return llvm::any_of(RD->fields(), [&](const FieldDecl *F) {
+    QualType FT = Ctx.getBaseElementType(F->getType());
+    return (FT->isAnyPointerType() && pointerKind(FT) == "unchecked") ||
+           holdsUncheckedAt(Ctx, FT, Depth + 1);
+  });
+}
+bool holdsUnchecked(const ASTContext &Ctx, QualType T) {
+  return holdsUncheckedAt(Ctx, T, 0);
+}
+
 bool sharedGlobal(const VarDecl *VD) {
   // An 'extern' declaration counts too: a library variable declared by hand
   // ('extern int opterr;') was caught only at link time, and never by

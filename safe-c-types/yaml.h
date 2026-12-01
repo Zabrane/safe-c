@@ -6,6 +6,13 @@
      FILE* / handler data and reads it on later calls, and there is no way to
      say a call keeps a borrow of its argument.
    - the emitter and the scanner (yaml_parser_scan): not in the subset. */
+/* The parser, event and document hold buffers libyaml allocates and the
+   _delete functions free: a copy would be freed twice (memory round 13). Declared before
+   libyaml's header: an attribute must precede the definition. */
+struct __attribute__((annotate("safec_nocopy"))) yaml_parser_s;
+struct __attribute__((annotate("safec_nocopy"))) yaml_event_s;
+struct __attribute__((annotate("safec_nocopy"))) yaml_document_s;
+struct __attribute__((annotate("safec_nocopy"))) yaml_token_s;
 #include_next <yaml.h>
 #pragma clang safe_c types
 

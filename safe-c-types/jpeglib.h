@@ -23,7 +23,10 @@ struct jpeg_error_mgr *jpeg_std_error(struct jpeg_error_mgr *err);
 /* :974-980 "you must set up the error-manager BEFORE calling jpeg_create_xxx".
    The struct is the caller's; destroy releases what create allocated for it,
    not the struct. */
-void jpeg_CreateDecompress(j_decompress_ptr cinfo, int version, size_t structsize);
+/* jpeg_CreateDecompress is left out: it needs cinfo.err set first, which no
+   contract here can require, and without it libjpeg follows a null pointer
+   (memory round 13). The small '_Trusted' function that sets err calls it
+   too, so one place promises both. */
 void jpeg_destroy_decompress(j_decompress_ptr cinfo);
 
 /* :990 "Data source and destination managers: memory buffers." cinfo keeps
