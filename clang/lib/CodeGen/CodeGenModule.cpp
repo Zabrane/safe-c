@@ -1229,6 +1229,12 @@ CodeGenModule::StackProtectorAttribute(const Decl *D) const {
 /// shares one, and never given a parent. __safec_struct_union(a, b, rec)
 /// merges the sets holding a and b and calls __safec_panic_at(rec) if both
 /// already hold a different label.
+///
+/// Labels are compared by address, which holds within one image. Across
+/// images (dlopen, two-level namespaces, hidden copies) the same definition
+/// can have two label nodes, and connecting them would panic for nothing;
+/// storing the contents hash in the node and comparing that instead would
+/// fix it.
 static llvm::Function *getSafeCStructUnion(CodeGenModule &CGM,
                                            llvm::StructType *NodeTy) {
   llvm::Module &M = CGM.getModule();
@@ -1368,7 +1374,9 @@ static void emitSafeCOpaqueStructCheck(CodeGenModule &CGM,
       B.CreateCall(Union, {First, B.CreateLoad(CGM.Int8PtrTy, T), Rec});
   }
   B.CreateRetVoid();
-  CGM.AddGlobalCtor(Ctor);
+  // First in this file. A user's constructor could still run earlier from
+  // another file, so Sema allows 'constructor' only in '__unsafe' code.
+  CGM.AddGlobalCtor(Ctor, /*Priority=*/0);
 }
 
 /// Safe C: C links by name, so two files can declare one symbol with

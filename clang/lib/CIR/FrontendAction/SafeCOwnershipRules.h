@@ -150,11 +150,13 @@ public:
   }
   /// An attribute Sema allows only on an '__unsafe' function. Such a
   /// function's '__unsafe' may be there for the attribute alone, so it keeps
-  /// its ownership checks (an audited hot loop, a lock's own acquire).
+  /// its ownership checks (an audited hot loop, a lock's own acquire, code
+  /// that runs before the startup checks).
   static bool needsUnsafeForAttribute(const FunctionDecl *FD) {
     return llvm::any_of(FD->redecls(), [](const FunctionDecl *R) {
       return R->hasAttr<NoSanitizeAttr>() ||
-             R->hasAttr<NoThreadSafetyAnalysisAttr>();
+             R->hasAttr<NoThreadSafetyAnalysisAttr>() ||
+             R->hasAttr<ConstructorAttr>() || R->hasAttr<DestructorAttr>();
     });
   }
   /// The ownership checks skip the body: the function is '__unsafe' and its

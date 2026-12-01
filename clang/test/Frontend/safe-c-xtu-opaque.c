@@ -13,6 +13,8 @@
 // RUN: %clang_cc1 -fsafe-c -include safec.h -triple arm64-apple-macosx13 -emit-llvm %t/impl.c -o - | grep -o '__safec_tag\.handle\.[0-9A-F]*' | sort -u > %t/a
 // RUN: %clang_cc1 -fsafe-c -include safec.h -triple arm64-apple-macosx13 -emit-llvm %t/same.c -o - | grep -o '__safec_tag\.handle\.[0-9A-F]*' | sort -u > %t/same
 // RUN: %clang_cc1 -fsafe-c -include safec.h -triple arm64-apple-macosx13 -emit-llvm %t/other.c -o - | grep -o '__safec_tag\.handle\.[0-9A-F]*' | sort -u > %t/other
+// A constructor could run before the check, so it must be '__unsafe'.
+// RUN: not %clang_cc1 -fsafe-c -include safec.h -triple arm64-apple-macosx13 -fsyntax-only %t/ctor.c 2>&1 | FileCheck %s --check-prefix=CTOR
 // RUN: diff %t/a %t/same
 // RUN: not diff %t/a %t/other
 
@@ -24,7 +26,7 @@
 
 // USER-DAG: @__safec_tagof.handle_new.handle = external constant ptr
 // USER-DAG: @__safec_tagof.evil.handle = external constant ptr
-// USER-DAG: @llvm.global_ctors = appending global {{.*}} @__safec_opaque_struct_check
+// USER-DAG: @llvm.global_ctors = appending global {{.*}} { i32 0, ptr @__safec_opaque_struct_check
 // USER-LABEL: define internal void @__safec_opaque_struct_check()
 // USER: load ptr, ptr @__safec_tagof.handle_new.handle
 // USER: load ptr, ptr @__safec_tagof.evil.handle
@@ -38,6 +40,10 @@
 // FWD-LABEL: define internal void @__safec_opaque_struct_check()
 // FWD: load ptr, ptr @__safec_tagof.fwd.handle
 // FWD: load ptr, ptr @__safec_tagof.evil.handle
+
+// CTOR: ctor.c:3:16: error: a 'constructor' function runs before or after 'main'
+// CTOR: ctor.c:4:16: error: a 'destructor' function runs before or after 'main'
+// CTOR-NOT: error:
 
 // One symbol connects nothing.
 // ONE: @__safec_tagof.count.handle = external constant ptr
@@ -79,3 +85,9 @@ void fwd(struct handle *h) { evil(h); }
 struct handle;
 int count(const struct handle *_Nullable h);
 int run(void) { return count(0); }
+
+//--- ctor.c
+void hello(void);
+__unsafe __attribute__((constructor)) static void ok(void) { hello(); }
+__attribute__((constructor)) static void early(void) { hello(); }
+__attribute__((destructor)) static void late(void) { hello(); }

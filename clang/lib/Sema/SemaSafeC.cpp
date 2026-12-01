@@ -149,6 +149,11 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "%0 is '_No_bounds_checks', which compiles it without run-time bounds "
      "checks; that is a promise only an audited function can make, so mark "
      "it '__unsafe' too (and say in a comment why every access is in bounds)"},
+    {"constructor-needs-unsafe", false,
+     "a '%0' function runs before or after 'main', in an order the linker "
+     "picks, so it can run before the program's startup checks (that every "
+     "struct the files pass between them has one definition); mark it "
+     "'__unsafe', or call it from 'main'"},
     {"outparam-local-type", true,
      "the callee stores a pointer without bounds into %0, but a local "
      "pointer carries them by default; declare it as '%1;'"},

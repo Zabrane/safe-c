@@ -9325,6 +9325,16 @@ ProcessDeclAttribute(Sema &S, Decl *D, const ParsedAttr &AL,
       else // what the '__unsafe' is for
         S.noteSafeCUnsafeRegionUsed(AL.getLoc());
       break;
+    // Run in link order, so possibly before the startup checks Safe C adds
+    // (CodeGenModule::emitSafeCTypeSignatures).
+    case ParsedAttr::AT_Constructor:
+    case ParsedAttr::AT_Destructor:
+      if (!isSafeCUnsafeDeclForAttr(D))
+        S.SafeCDiag(AL.getLoc(), "constructor-needs-unsafe")
+            << AL.getAttrName()->getName();
+      else
+        S.noteSafeCUnsafeRegionUsed(AL.getLoc());
+      break;
     case ParsedAttr::AT_AssertCapability:
     case ParsedAttr::AT_ReturnsNonNull:
     case ParsedAttr::AT_Section:
@@ -9383,8 +9393,6 @@ ProcessDeclAttribute(Sema &S, Decl *D, const ParsedAttr &AL,
     case ParsedAttr::AT_Leaf:
     case ParsedAttr::AT_NoThrow:
     case ParsedAttr::AT_NoDebug:
-    case ParsedAttr::AT_Constructor:
-    case ParsedAttr::AT_Destructor:
     case ParsedAttr::AT_EnumExtensibility:
     case ParsedAttr::AT_FlagEnum:
     case ParsedAttr::AT_Overloadable:

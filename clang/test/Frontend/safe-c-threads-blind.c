@@ -177,8 +177,10 @@ int table(void) { return hcreate(8); } // expected-error {{'hcreate' makes the o
 #include "common.h"
 struct mutex lock = MUTEX_INIT;
 long hits _Guarded_by(lock);
-// No function of the program calls a constructor, as for main (v84).
-[[gnu::constructor]] static void init(void) _Requires(&lock) { hits = 1; } // expected-error {{'init' is called by no function of the program}}
+// No function of the program calls a constructor, as for main (v84). A
+// constructor in checked code is now rejected before that rule runs: it could
+// run before the startup checks (safe-c-xtu-opaque.c).
+[[gnu::constructor]] static void init(void) _Requires(&lock) { hits = 1; } // expected-error {{a 'constructor' function runs before or after 'main'}}
 
 //--- round6.c
 // Round 6 of the blind attack: a count on the parameter or the result wraps
