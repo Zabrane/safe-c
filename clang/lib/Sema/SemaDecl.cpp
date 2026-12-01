@@ -16994,7 +16994,8 @@ static bool lockInitialized(Sema &S, const Expr *E, unsigned Depth = 0) {
   bool Darwin = S.Context.getTargetInfo().getTriple().isOSDarwin();
   for (unsigned I = 0; I != Leaves.size(); ++I) {
     Expr::EvalResult R;
-    if (!Leaves[I]->EvaluateAsInt(R, S.Context))
+    if (Leaves[I]->isValueDependent() ||
+        !Leaves[I]->EvaluateAsInt(R, S.Context))
       return false;
     uint64_t Want = Darwin && I == 0 ? 0x32AAABA7 : 0;
     if (R.Val.getInt().getZExtValue() != Want)

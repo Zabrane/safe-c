@@ -7770,6 +7770,13 @@ void Sema::applyPtrCountedByEndedByAttr(Decl *D, unsigned Level,
   // up being 'int *'. The attribute's Level is 1, but we only have level 0.
   if (D->isInvalidDecl())
     return;
+  // On a struct tag there is no pointer to count; it crashed (blind thread
+  // round 14, 'struct __counted_by(1) job').
+  if (isa<TagDecl>(D)) {
+    if (getLangOpts().SafeC)
+      SafeCDiag(Loc, "not-in-safe-c") << DiagName;
+    return;
+  }
 
   DynamicBoundsAttrInfo Info(D, Level);
 

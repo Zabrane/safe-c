@@ -28,3 +28,6 @@ void bump2(void) _Requires(&stats_lock);
 
 // An atomic bool crashed ClangIR when loaded or stored.
 _Atomic _Bool flag; // expected-error {{an '_Atomic _Bool' is not supported yet}}
+
+// Blind thread round 14: __counted_by on a struct tag crashed.
+struct __counted_by(1) tagged { int x; }; // expected-error {{Safe C has no rules for this}}

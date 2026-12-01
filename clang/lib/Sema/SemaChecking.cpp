@@ -17971,8 +17971,11 @@ void Sema::RefersToMemberWithReducedAlignment(
     if (!FD || FD->isInvalidDecl())
       return;
 
-    AnyIsPacked =
-        AnyIsPacked || (RD->hasAttr<PackedAttr>() || MD->hasAttr<PackedAttr>());
+    // '#pragma pack' packs with MaxFieldAlignmentAttr, no PackedAttr (memory
+    // round 11: Safe C missed '&s.x' in a pragma-packed struct).
+    AnyIsPacked = AnyIsPacked ||
+                  (RD->hasAttr<PackedAttr>() || MD->hasAttr<PackedAttr>() ||
+                   RD->hasAttr<MaxFieldAlignmentAttr>());
     ReverseMemberChain.push_back(FD);
 
     TopME = ME;
@@ -18041,7 +18044,8 @@ void Sema::RefersToMemberWithReducedAlignment(
     CharUnits Alignment;
     for (FieldDecl *FDI : ReverseMemberChain) {
       if (FDI->hasAttr<PackedAttr>() ||
-          FDI->getParent()->hasAttr<PackedAttr>()) {
+          FDI->getParent()->hasAttr<PackedAttr>() ||
+          FDI->getParent()->hasAttr<MaxFieldAlignmentAttr>()) {
         FD = FDI;
         Alignment = std::min(Context.getTypeAlignInChars(FD->getType()),
                              Context.getTypeAlignInChars(

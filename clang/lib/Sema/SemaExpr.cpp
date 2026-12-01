@@ -21651,13 +21651,16 @@ static void TryFixAssigningSingleOpaquePtrToImplicitIndexablePtr(
   // Walk through `AttributedType` to get to the underlying `PointerType`.
   const auto *DstPointerType = DstType->getAs<PointerType>();
   assert(DstPointerType->isIndexable() || DstPointerType->isBidiIndexable());
-  assert(SrcType->isSinglePointerType());
   (void)DstPointerType;
+  // A function designator ('void *p = calloc;') is no single pointer; it
+  // crashed here (blind thread round 14).
+  if (!SrcType->isSinglePointerType())
+    return;
 
   // Check if source is a pointer to an opaque type.
   // Walk through `AttributedType` to get to the underlying `PointerType`.
   const auto *SrcPointerType = SrcType->getAs<PointerType>();
-  if (!SrcPointerType->getPointeeType()->isIncompleteType())
+  if (!SrcPointerType || !SrcPointerType->getPointeeType()->isIncompleteType())
     return;
 
   if (auto *AssignedVar = dyn_cast<VarDecl>(Assignee)) {

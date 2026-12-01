@@ -2383,10 +2383,11 @@ public:
           safeCPointerKind(PT) == "owned" || safeCPointerKind(PT) == "unchecked" ||
           safeCPointerKind(PT) == "static")
         continue;
-      // The first borrowed argument: what a returned borrow comes from
-      // (bsearch's comes from its second, what it searched: round 11, r41).
-      if (F && F->getIdentifier() && F->getName() == "bsearch" && I == 0 &&
-          Call->getNumArgs() > 1)
+      // The first borrowed argument: what a returned borrow comes from, unless
+      // the library contract says the second (bsearch: round 11, r41;
+      // gmtime_r, localtime_r: round 14), the table ownership reads too.
+      if (F && F->getIdentifier() && I == 0 && Call->getNumArgs() > 1 &&
+          safec::libraryContract(F->getName()) == safec::Lib::InsideSecond)
         continue;
       const Expr *A = safec::peelBounds(Call->getArg(I));
       if (const auto *UO = dyn_cast<UnaryOperator>(A); UO && UO->getOpcode() == UO_AddrOf)
