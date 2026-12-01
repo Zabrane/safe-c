@@ -22,7 +22,7 @@ new.
 
 **We can no longer break it.** We have attacked Safe C with blind agent rounds, fuzzing, NIST's Juliet suite and real
 CVEs, and we cannot write a program that gets past the compiler and still has one of these bugs. Every hole we ever found
-is closed and kept as a test. Now we are asking you to try: [find a hole and your name goes in HOLES.md](HOLES.md).
+is closed and kept as a test. Now we are asking you to try: [report a hole](https://github.com/safe-c-project/safe-c/issues/new?template=hole.md).
 
 The evidence:
 
@@ -40,7 +40,8 @@ Code that calls a C library is only as safe as that library's contract: the type
 compiler believes them, the way Rust believes its `-sys` bindings. They are reviewed and attacked like the compiler, but
 a wrong contract is a hole the compiler cannot see.
 
-Found one? [HOLES.md](HOLES.md) says how to check it and file it. That is the most useful
+Found one? [Report it with the hole template](https://github.com/safe-c-project/safe-c/issues/new?template=hole.md). Our own judges are in the repo to check it first:
+`clang/utils/safe-c/holes/blind3/judge.sh` (memory) and `clang/utils/safe-c/races/judge.sh` (races) print `HOLE` for one. That is the most useful
 thing anyone can do for the project.
 
 ## Why
@@ -110,8 +111,6 @@ maintain: the mistakes are reported where you write them, with no collector or r
 
 ## More
 
-- [Holes](HOLES.md): find a program Safe C accepts that has a memory error or a race, and your name goes in
-  the file
 - [Overview](safe-c-docs/overview.md): what the code looks like, results on real CVEs and NIST's Juliet suite, the standard
   library, how to adopt it, and the limits
 - [Rules](safe-c-docs/rules.md),

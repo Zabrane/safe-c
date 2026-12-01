@@ -1,6 +1,6 @@
 ---
 name: Hole
-about: A program -fsafe-c accepts that has a memory error or a data race (see HOLES.md)
+about: A program -fsafe-c accepts that has a memory error or a data race
 labels: hole
 ---
 
@@ -23,7 +23,5 @@ built as plain C with `/usr/bin/clang -fsanitize=address,undefined -include safe
 ```
 ```
 
-**Name for HOLES.md** (optional): how you want to be credited.
-
-Out of scope (see HOLES.md): programs using `__unsafe`, `_Trusted`, `#pragma clang safe_c legacy`, edited `safe-c-types`
-files, or inline assembly; false positives (file those as a normal issue); leaks and logic bugs.
+Out of scope: programs using `__unsafe`, `_Trusted`, `#pragma clang safe_c legacy`, edited `safe-c-types`
+files, or inline assembly; false positives (file those as a normal issue); leaks and logic bugs; a run-time trap (that is Safe C working).
