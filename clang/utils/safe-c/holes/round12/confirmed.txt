@@ -1,0 +1,2 @@
+a05, a07: a _View (by value or const pointer) beside a _Noescape terminated buffer could rewrite its terminator; struct arguments holding writable pointers now count as aliases
+y45, y52: defining _LIBC_BOUNDS_H_ / _LIBC_COUNT before libc headers emptied Apple's bounds annotations; safec.h now includes <_bounds.h> first, so that is a redefinition

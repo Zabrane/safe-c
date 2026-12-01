@@ -5114,6 +5114,13 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
           "strfmon", "strfmon_l", "poll", "vm_deallocate", "mach_vm_deallocate",
           "vm_protect", "mach_vm_protect", "vm_map", "mach_vm_map",
           "vm_remap", "vm_write", "mach_vm_write", "getline", "getdelim", "vsprintf"};
+      // strerror writes the text of an unknown error into one buffer all
+      // threads share, a race inside libc that TSan cannot see (blind thread
+      // round 16, o13).
+      if (FD->getName() == "strerror") {
+        S.SafeCDiag(TheCall->getExprLoc(), "strerror-shared");
+        return;
+      }
       bool Bad = Never.contains(FD->getName());
       // What a system call does with '...' depends on its other arguments.
       if (FD->isVariadic() && !FD->hasAttr<FormatAttr>())

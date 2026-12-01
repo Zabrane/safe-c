@@ -60,6 +60,12 @@
 #include <ptrcheck.h>
 #define __SAFEC_HAVE_PTRCHECK 1
 #endif
+/* Apple libc's bounds macros, defined before the program's code: a program
+   that defines _LIBC_BOUNDS_H_ or _LIBC_COUNT first would empty libc's
+   annotations (memory round 12); now that is a redefinition, an error. */
+#if __has_include(<_bounds.h>)
+#include <_bounds.h>
+#endif
 #endif
 
 /* Some ptrcheck.h versions (Apple clang 21) define only a few macros when bounds

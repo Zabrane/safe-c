@@ -405,6 +405,10 @@ const SafeCDiagInfo SafeCDiagTable[] = {
     {"atomic-member", false,
      "a field of an '_Atomic' struct is accessed without synchronization; load "
      "or store the whole struct"},
+    {"strerror-shared", false,
+     "'strerror' may write its text into one buffer every thread shares, so "
+     "two threads calling it race; use 'perror', or print 'errno' as a "
+     "number"},
     {"atomic-bool", false,
      "an '_Atomic _Bool' is not supported yet; use an '_Atomic int' holding 0 "
      "or 1"},
@@ -2199,6 +2203,56 @@ public:
             FA && J >= F->getNumParams() && !F->getName().contains("scanf"))
           continue;
         QualType OT = O->getType();
+        // A struct passed by value, or behind a pointer even to const, carries
+        // its pointer fields, and a writable one may point into the string
+        // (memory round 12: a '_View' beside a '_Noescape' terminated buffer).
+        {
+          QualType RT = OT->isAnyPointerType() ? OT->getPointeeType() : OT;
+          std::function<bool(const RecordDecl *, unsigned)> Writable =
+              [&](const RecordDecl *RD, unsigned Depth) {
+                if (!RD || Depth > 4 || !(RD = RD->getDefinition()) ||
+                    S.getSourceManager().isInSystemHeader(RD->getLocation()))
+                  return false; // FILE: setvbuf, the way in, is banned
+                return llvm::any_of(RD->fields(), [&](const FieldDecl *FD) {
+                  QualType FT = S.Context.getBaseElementType(FD->getType());
+                  if (FT->isAnyPointerType())
+                    return !FT->getPointeeType().isConstQualified() &&
+                           !FT->getPointeeType()->isFunctionType();
+                  return Writable(FT->getAsRecordDecl(), Depth + 1);
+                });
+              };
+          // Only a _View may hold a borrow of another buffer; any other struct
+          // reaches this one only when it is where the string came from.
+          const RecordDecl *ORD = RT->getAsRecordDecl();
+          bool View = ORD && llvm::any_of(ORD->specific_attrs<AnnotateAttr>(),
+                                          [](const AnnotateAttr *A) {
+                                            return A->getAnnotation() == "safec_view";
+                                          });
+          auto RootVar = [](const Expr *E) -> const VarDecl * {
+            for (;;) {
+              E = E->IgnoreParenImpCasts();
+              if (const auto *M = dyn_cast<MemberExpr>(E))
+                E = M->getBase();
+              else if (const auto *A = dyn_cast<ArraySubscriptExpr>(E))
+                E = A->getBase();
+              else if (const auto *U = dyn_cast<UnaryOperator>(E);
+                       U && (U->getOpcode() == UO_Deref ||
+                             U->getOpcode() == UO_AddrOf))
+                E = U->getSubExpr();
+              else if (const auto *D = dyn_cast<DeclRefExpr>(E))
+                return dyn_cast<VarDecl>(D->getDecl());
+              else
+                return nullptr;
+            }
+          };
+          const VarDecl *Root = RootVar(O),
+                        *StrRoot = RootVar(T->getPointer());
+          if (Writable(ORD, 0) &&
+              (View || (Root && Root == StrRoot))) {
+            S.SafeCDiag(O->getExprLoc(), "string-alias") << "this argument";
+            continue;
+          }
+        }
         QualType To = OT->isAnyPointerType() ? OT->getPointeeType() : QualType();
         if (F && J < F->getNumParams() && F->getParamDecl(J)->getType()->isAnyPointerType())
           To = F->getParamDecl(J)->getType()->getPointeeType();

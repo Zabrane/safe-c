@@ -90,7 +90,8 @@ const int limit = 10;
 static const char *const fixed[] = {"a", "b"};
 struct mutex glock = MUTEX_INIT;
 int guarded _Guarded_by(glock);
-extern int elsewhere;                           // checked where it is defined
+extern int elsewhere; // expected-error {{'elsewhere' can be changed by any thread}}
+extern _Atomic int elsewhere_ok;                 // a declaration says what its definition is
 __unsafe static int set_before_threads;
 int f(void) { return per_thread + limit + (int)sizeof fixed + set_before_threads; }
 

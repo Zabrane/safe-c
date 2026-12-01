@@ -273,17 +273,25 @@ static bool holdsSyncAt(const ASTContext &Ctx, QualType T, unsigned Depth) {
 bool holdsSync(const ASTContext &Ctx, QualType T) { return holdsSyncAt(Ctx, T, 0); }
 
 bool sharedGlobal(const VarDecl *VD) {
-  if (!VD->hasGlobalStorage() || VD->getTLSKind() ||
-      VD->isThisDeclarationADefinition() == VarDecl::DeclarationOnly ||
-      VD->hasAttr<GuardedByAttr>() || VD->hasAttr<PtGuardedByAttr>())
+  // An 'extern' declaration counts too: a library variable declared by hand
+  // ('extern int opterr;') was caught only at link time, and never by
+  // 'safecc -fsyntax-only' (blind thread round 16).
+  if (!VD->hasGlobalStorage() || VD->getTLSKind())
     return false;
+  // Any declaration may carry the guard: 'extern long later;' used before
+  // 'long later _Guarded_by(lock);' is guarded.
+  for (const VarDecl *R : VD->redecls())
+    if (R->hasAttr<GuardedByAttr>() || R->hasAttr<PtGuardedByAttr>() ||
+        R->getTLSKind())
+      return false;
   // '__unsafe' on the declaration, Rust's 'static mut': the program promises
   // one thread changes it while no other runs (settings set before threads
   // start).
-  for (const auto *A : VD->specific_attrs<SuppressAttr>())
-    for (StringRef Id : A->diagnosticIdentifiers())
-      if (Id == "safe-c")
-        return false;
+  for (const VarDecl *R : VD->redecls())
+    for (const auto *A : R->specific_attrs<SuppressAttr>())
+      for (StringRef Id : A->diagnosticIdentifiers())
+        if (Id == "safe-c")
+          return false;
   QualType T = VD->getASTContext().getBaseElementType(VD->getType());
   const RecordDecl *RD = T->getAsRecordDecl();
   return !T.isConstQualified() && !allAtomic(VD->getASTContext(), T) &&
