@@ -1,0 +1,7 @@
+b09, b11: __builtin_bzero and __builtin_memcmp were on the allowed builtin list but carry no bounds (the libc declarations do)
+m25, n08: an array field (or flexible array) of a packed struct decays to a misaligned pointer
+m27, n31: a type aligned past max_align_t through malloc/calloc/realloc's void *
+m53, m61: overlapping memcpy within one object (now traps at run time)
+m76, m77: an aligned(16) typedef of int: pointers convert without a cast cast-align sees
+t02: the main file includes itself to make '#pragma clang safe_c types' look like a header
+Not kept: m55 unbounded recursion dies on the guard page (SIGSEGV, no corruption; stack clash probing now on)

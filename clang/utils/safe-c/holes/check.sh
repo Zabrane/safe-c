@@ -28,7 +28,7 @@ rm pre-only.c pre.err
 for x in a b c; do
   awk -v pre="$H/pre.h" '/^\/\/\/\//{f=$2".c"; while((getline l < pre)>0) print l > f; close(pre); next}{print > f}' "$H/$x.txt"
 done
-cp "$H/dfree.c" "$H"/void/*.c "$H"/frees/*.c "$H"/juliet/*.c "$H"/tags/*.c "$H"/round6/*.c "$H"/round7/*.c "$H"/round8/*.c "$H"/round9/*.c .
+cp "$H/dfree.c" "$H"/void/*.c "$H"/frees/*.c "$H"/juliet/*.c "$H"/tags/*.c "$H"/round6/*.c "$H"/round7/*.c "$H"/round8/*.c "$H"/round9/*.c "$H"/round10/*.c .
 # Marks some of these programs use that Safe C no longer has.
 export JUDGE_FLAGS='-D_Taken_if_true= -D_Taken_if_zero= -D_Exclusive= -D_View= -D_Unchecked= -D_Returns_owned= -D_Lifetimebound= -D_Unsynchronized= -D_Takes(N)= -D_Drop(f)=__attribute__((cleanup(f)))'
 out=$(bash "$H/blind3/judge.sh" *.c 2>/dev/null </dev/null)

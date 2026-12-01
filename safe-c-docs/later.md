@@ -21,4 +21,3 @@ Ideas that wait while the language is frozen ([rules.md](rules.md)). Each comes 
 
 What is not frozen: proofs of the rules there are, fixes for holes, wrappers, and error messages.
 
-- **Overlapping `memcpy`** (round 7, 2026-11-30): `memcpy(buf, buf + 2, 6)` is accepted. It is undefined behavior, but every byte read and written is inside `buf`, so no memory outside an object is touched; `memmove` is the right call. A check that the two ranges of one object do not overlap would close it.

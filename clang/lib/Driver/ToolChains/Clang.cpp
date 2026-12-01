@@ -3912,9 +3912,13 @@ static void RenderSCPOptions(const ToolChain &TC, const ArgList &Args,
       !EffectiveTriple.isRISCV() && !EffectiveTriple.isLoongArch())
     return;
 
+  // Safe C: a frame bigger than the guard page could step over it into
+  // another mapping; probing makes deep recursion stop at the guard.
   if (Args.hasFlag(options::OPT_fstack_clash_protection,
                    options::OPT_fno_stack_clash_protection,
-                   EffectiveTriple.isAndroid()))
+                   EffectiveTriple.isAndroid() ||
+                       Args.hasFlag(options::OPT_fsafe_c,
+                                    options::OPT_fno_safe_c, false)))
     CmdArgs.push_back("-fstack-clash-protection");
 }
 

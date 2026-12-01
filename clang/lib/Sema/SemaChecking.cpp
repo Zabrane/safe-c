@@ -5217,8 +5217,10 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
         (B.starts_with("__builtin_") && B.ends_with("_overflow")) ||
         B.starts_with("__builtin_nan") ||
         llvm::is_contained(
+            // Not __builtin_memcmp or __builtin_bzero: the builtins carry no
+            // bounds, unlike the libc declarations (memory round 10).
             {"__builtin_memcpy", "__builtin_memmove", "__builtin_memset",
-             "__builtin_memcmp", "__builtin_bzero", "__builtin___memcpy_chk",
+             "__builtin___memcpy_chk",
              "__builtin___memmove_chk", "__builtin___memset_chk",
              "__builtin___snprintf_chk", "__builtin___vsnprintf_chk",
              "__builtin___strlcpy_chk", "__builtin___strlcat_chk",

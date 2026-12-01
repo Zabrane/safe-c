@@ -75,7 +75,7 @@ file stays C.
 - **No generics, traits or shared ownership** (`Rc`). A graph uses handles ([pool.h](safe-c-std/pool.h)), which
   know when they are stale, or `_Unchecked` pointers and `_Trusted` functions.
 - **Proved in Lean.** All 46 rules are proved sound in small Lean 4 models (what each model leaves out is listed in [safe-c-lean](safe-c-lean)): a program that follows them has no use after free, double
-  free, out-of-bounds access or data race; it runs or it traps (one known exception: overlapping `memcpy` within one object, which stays inside it, see [later.md](safe-c-docs/later.md)). That clang enforces them is tested, not proved (as
+  free, out-of-bounds access or data race; it runs or it traps. That clang enforces them is tested, not proved (as
   with Rust and RustBelt). Coverage, rule by rule: the Lean column of [rules.md](safe-c-docs/rules.md).
 
 ## Compared to Fil-C

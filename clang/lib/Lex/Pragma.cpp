@@ -2065,16 +2065,22 @@ struct PragmaSafeCHandler : public PragmaHandler {
     // Outside Safe C the header is plain C anyway.
     if (!PP.getLangOpts().SafeC)
       return;
+    // The main file included by itself is still the main file (memory round
+    // 10): compare the file, not the FileID.
+    SourceManager &SM = PP.getSourceManager();
+    OptionalFileEntryRef Here = SM.getFileEntryRefForID(SM.getFileID(Tok.getLocation()));
+    bool Main = PP.isInPrimaryFile() ||
+                (Here && Here == SM.getFileEntryRefForID(SM.getMainFileID()));
     // "types": the header's declarations of library functions and structs are
     // contracts Safe C believes (types.md); its own code is still checked.
     if (Mode->isStr("types")) {
-      if (PP.isInPrimaryFile())
+      if (Main)
         PP.Diag(Tok.getLocation(), diag::err_pp_safe_c_types_in_main_file);
       else
         PP.markSafeCTypesFile(PP.getSourceManager().getFileID(Tok.getLocation()));
       return;
     }
-    if (PP.isInPrimaryFile()) {
+    if (Main) {
       PP.Diag(Tok.getLocation(), diag::err_pp_safe_c_legacy_in_main_file);
       return;
     }

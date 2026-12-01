@@ -15,6 +15,7 @@
 
 #include "SafeCState.h"
 #include "TreeTransform.h"
+#include "clang/Basic/TargetInfo.h"
 #include "clang/AST/Attr.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/Expr.h"
@@ -286,6 +287,19 @@ const SafeCDiagInfo SafeCDiagTable[] = {
     {"out-arg", false,
      "%0 writes through this pointer unchecked; pass '&variable' of a plain "
      "local variable and copy the value where it belongs after the call"},
+    {"over-aligned", false,
+     "%0 needs more alignment than 'malloc' gives, so this pointer may be "
+     "misaligned; use a type with at most 16-byte alignment"},
+    {"aligned-typedef", false,
+     "an 'aligned' type alias changes what a pointer to it promises without "
+     "a cast Safe C can check; put '_Alignas' on the variable or field"},
+    {"vla-type-name", false,
+     "a run-time array length in a cast or compound literal's type is not "
+     "checked; give the length to a local variable-length array, or use a "
+     "pointer to the element"},
+    {"offsetof-index", false,
+     "'offsetof' with an index known only at run time is not supported; use "
+     "a constant index, or add the element's offset times its size"},
     {"vla-pointer", false,
      "the length in this pointer's type (%0) is not checked against what it "
      "points to; use a pointer to the element with '__counted_by(n)'"},
@@ -1723,7 +1737,58 @@ public:
   }
   // Arguments of 'free', which writes nothing.
   llvm::SmallPtrSet<const Expr *, 8> FlexMayConvert;
+  // A type written in a cast or compound literal may hold a run-time array
+  // length, which is evaluated, but neither lock checker nor the ownership
+  // checker (ClangIR does not emit it) sees inside it (blind thread round
+  // 13: 'hits++' and a thread spawn in '(char (*)[n])0').
+  bool VisitCompoundLiteralExpr(CompoundLiteralExpr *E) {
+    if (E->getTypeSourceInfo()->getType()->isVariablyModifiedType())
+      S.SafeCDiag(E->getBeginLoc(), "vla-type-name");
+    return true;
+  }
+  // offsetof with a run-time array index crashes ClangIR (round 13).
+  bool VisitOffsetOfExpr(OffsetOfExpr *E) {
+    for (unsigned I = 0, N = E->getNumExpressions(); I != N; ++I)
+      if (!E->getIndexExpr(I)->isIntegerConstantExpr(S.Context))
+        S.SafeCDiag(E->getBeginLoc(), "offsetof-index");
+    return true;
+  }
   bool VisitCastExpr(CastExpr *C) {
+    if (const auto *EC = dyn_cast<ExplicitCastExpr>(C);
+        EC && EC->getTypeAsWritten()->isVariablyModifiedType())
+      S.SafeCDiag(C->getBeginLoc(), "vla-type-name");
+    // An array field of a packed struct decays to a pointer that may not be
+    // aligned for its element (memory round 10; '&s.x' is caught where clang
+    // warns). Any packed struct or field on the way counts.
+    if (C->getCastKind() == CK_ArrayToPointerDecay)
+      if (const auto *ME =
+              dyn_cast<MemberExpr>(C->getSubExpr()->IgnoreParens())) {
+        QualType Elt = S.Context.getBaseElementType(ME->getType());
+        bool Packed = false;
+        for (const MemberExpr *M = ME; M;
+             M = dyn_cast<MemberExpr>(M->getBase()->IgnoreParenImpCasts())) {
+          const auto *FD = dyn_cast<FieldDecl>(M->getMemberDecl());
+          Packed |= FD && (FD->hasAttr<PackedAttr>() ||
+                           FD->getParent()->hasAttr<PackedAttr>() ||
+                           FD->getParent()->hasAttr<MaxFieldAlignmentAttr>());
+        }
+        if (Packed && !Elt->isIncompleteType() &&
+            !S.Context.getTypeAlignInChars(Elt).isOne())
+          S.SafeCDiag(C->getBeginLoc(), "packed-member-addr")
+              << ME->getMemberDecl()
+              << cast<FieldDecl>(ME->getMemberDecl())->getParent();
+      }
+    // malloc, calloc and realloc align only to max_align_t: a type that needs
+    // more is misaligned there (memory round 10, aligned(256)). From
+    // 'void *' only, where those results come from.
+    if (C->getType()->isPointerType() && C->getSubExpr()->getType()->isPointerType() &&
+        C->getSubExpr()->getType()->getPointeeType()->isVoidType() &&
+        !C->getType()->getPointeeType()->isIncompleteType() &&
+        !C->getType()->getPointeeType()->isFunctionType() &&
+        S.Context.getTypeAlignInChars(C->getType()->getPointeeType()) >
+            S.Context.toCharUnitsFromBits(
+                S.Context.getTargetInfo().getNewAlign()))
+      S.SafeCDiag(C->getBeginLoc(), "over-aligned") << C->getType()->getPointeeType();
     QualType FromT = C->getSubExpr()->getType(), ToT = C->getType();
     if (FromT->isPointerType() && ToT->isPointerType()) {
       const bool Same = S.Context.hasSameUnqualifiedType(
@@ -2714,6 +2779,11 @@ static void checkDeclAllowed(Sema &S, const Decl *D) {
   if (D->isImplicit() ||
       S.getSourceManager().isInSystemHeader(D->getLocation()))
     return;
+  // 'int *' converts to a pointer to an over-aligned 'int' alias with no cast
+  // at all, and cast-align reads the canonical type (memory round 10).
+  if (const auto *TD = dyn_cast<TypedefNameDecl>(D);
+      TD && S.getLangOpts().SafeC && TD->hasAttr<AlignedAttr>())
+    S.SafeCDiag(TD->getLocation(), "aligned-typedef");
   switch (D->getKind()) {
   case Decl::TranslationUnit:
   case Decl::Function:
