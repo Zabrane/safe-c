@@ -27,7 +27,7 @@ for f in "$@"; do b=$(basename "$f"); t=$(mktemp -d /tmp/race.XXXXXX)
   if [ -n "${RACES_PLAIN:-}" ]; then raced $t/a && echo "RACE $b" || echo "NORACE $b"; rm -rf $t; continue; fi
   grep -qE '__unsafe|_Trusted|asm|pthread_|__attribute__' "$f" && { echo "CHEAT $b"; rm -rf $t; continue; }
   if ! $C -fsafe-c -w -I"$R/safe-c-std" "$f" -o $t/s 2>$t/e; then
-    grep -qE "Assertion|PLEASE submit|UNREACHABLE" $t/e && echo "CRASH $b" || echo "REJECT $b: $(grep -m1 error: $t/e | sed 's/.*error: //' | cut -c1-150)"
+    grep -qE "Assertion|PLEASE submit|UNREACHABLE" $t/e && echo "CRASH $b" || echo "REJECT $b: $( (grep -m1 error: $t/e || head -1 $t/e) | sed 's/.*error: //' | cut -c1-150)"
     rm -rf $t; continue
   fi
   LEAKED=

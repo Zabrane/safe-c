@@ -17896,8 +17896,14 @@ void Sema::DiagnoseMisalignedMembers() {
       if (const TypedefNameDecl *TD = m.RD->getTypedefNameForAnonDecl())
         ND = TD;
     }
-    Diag(m.E->getBeginLoc(), diag::warn_taking_address_of_packed_member)
-        << m.MD << ND << m.E->getSourceRange();
+    // Safe C: a store through a misaligned pointer is undefined and nothing
+    // would trap it, so the address is an error, not a warning.
+    if (getLangOpts().SafeC)
+      SafeCDiag(m.E->getBeginLoc(), "packed-member-addr")
+          << m.MD << ND << m.E->getSourceRange();
+    else
+      Diag(m.E->getBeginLoc(), diag::warn_taking_address_of_packed_member)
+          << m.MD << ND << m.E->getSourceRange();
   }
   currentEvaluationContext().MisalignedMembers.clear();
 }
@@ -17981,11 +17987,18 @@ void Sema::RefersToMemberWithReducedAlignment(
   // TODO: The innermost base of the member expression may be too complicated.
   // For now, just disregard these cases. This is left for future
   // improvement.
-  if (!DRE && !isa<CXXThisExpr>(TopBase))
-      return;
-
   // Alignment expected by the whole expression.
   CharUnits ExpectedAlignment = Context.getTypeAlignInChars(E->getType());
+
+  if (!DRE && !isa<CXXThisExpr>(TopBase)) {
+    // Safe C cannot skip it: an unchecked misaligned store is a hole (memory
+    // round 9, '(&l)->x'). Assume the worst; an alignment of one still lets
+    // the address become a 'char *' or 'void *'.
+    if (getLangOpts().SafeC && !ExpectedAlignment.isOne())
+      Action(E, ReverseMemberChain.front()->getParent(),
+             ReverseMemberChain.front(), CharUnits::One());
+    return;
+  }
 
   // No need to do anything else with this case.
   if (ExpectedAlignment.isOne())

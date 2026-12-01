@@ -16968,13 +16968,39 @@ static bool lockInitialized(Sema &S, const Expr *E, unsigned Depth = 0) {
     });
   }
   SourceManager &SM = S.getSourceManager();
-  for (SourceLocation L = E->getBeginLoc(); L.isMacroID();
+  bool Named = false;
+  for (SourceLocation L = E->getBeginLoc(); L.isMacroID() && !Named;
        L = SM.getImmediateMacroCallerLoc(L)) {
     StringRef Name = Lexer::getImmediateMacroName(L, SM, S.getLangOpts());
-    if (Name == "MUTEX_INIT" || Name == "PTHREAD_MUTEX_INITIALIZER")
-      return true;
+    Named = Name == "MUTEX_INIT" || Name == "PTHREAD_MUTEX_INITIALIZER";
   }
-  return false;
+  if (!Named)
+    return false;
+  // The name alone is not enough: a redefined macro spells any bytes (blind
+  // thread round 12, '{{0}}' locks nothing on macOS). The value must be the
+  // system's: Darwin's signature then zeros, elsewhere all zeros.
+  SmallVector<const Expr *, 8> Leaves;
+  std::function<void(const Expr *)> Walk = [&](const Expr *X) {
+    X = X->IgnoreParenImpCasts();
+    if (const auto *IL = dyn_cast<InitListExpr>(X)) {
+      for (const Expr *I : IL->inits())
+        Walk(I);
+      return;
+    }
+    if (!isa<ImplicitValueInitExpr>(X))
+      Leaves.push_back(X);
+  };
+  Walk(E);
+  bool Darwin = S.Context.getTargetInfo().getTriple().isOSDarwin();
+  for (unsigned I = 0; I != Leaves.size(); ++I) {
+    Expr::EvalResult R;
+    if (!Leaves[I]->EvaluateAsInt(R, S.Context))
+      return false;
+    uint64_t Want = Darwin && I == 0 ? 0x32AAABA7 : 0;
+    if (R.Val.getInt().getZExtValue() != Want)
+      return false;
+  }
+  return !Darwin || !Leaves.empty();
 }
 
 void Sema::FinalizeDeclaration(Decl *ThisDecl) {

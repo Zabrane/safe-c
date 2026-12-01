@@ -121,7 +121,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 
 **Type attributes** (24): `PtrBidiIndexable`, `PtrIndexable`, `PtrSingle`, `PtrUnsafeIndexable`, `PtrTerminatedBy`, `PtrEndedBy`, `CountedBy`, `CountedByOrNull`, `SizedBy`, `SizedByOrNull`, `TypeNonNull`, `TypeNullable`, `TypeNullableResult`, `TypeNullUnspecified`, `AnnotateType`, `LifetimeBound`, `NoEscape`, `VectorSize`, `ExtVectorType`, `NoReturn`, `MayAlias`, `Mode`, `CDecl`, `NoThrow`
 
-**Errors** (96; the bounds, null and lifetime errors of Clang itself are not listed):
+**Errors** (100; the bounds, null and lifetime errors of Clang itself are not listed):
 
 | Rule | Message |
 |---|---|
@@ -130,6 +130,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `alloc-size-differs` | an earlier declaration of %0 gives 'alloc_size' different sizes, and its callers took their bounds from it; give every declaration the same 'alloc_size' |
 | `alloc-size-redecl` | %0 is already defined, and its body was checked against the 'alloc_size' written there; put 'alloc_size' on the definition |
 | `alloca` | 'alloca' is checked only with a constant size and in a function with no variable-length array; use a fixed-size array, or 'malloc' and 'free' |
+| `atomic-bool` | an '_Atomic _Bool' is not supported yet; use an '_Atomic int' holding 0 or 1 |
 | `atomic-cast` | a pointer to an '_Atomic' object used as a plain pointer makes unsynchronized accesses; keep the '_Atomic' type |
 | `atomic-init` | 'atomic_init' is not an atomic operation, so another thread's atomic access races with it; assign it ('x = 0;' is atomic) or use 'atomic_store' |
 | `atomic-member` | a field of an '_Atomic' struct is accessed without synchronization; load or store the whole struct |
@@ -163,8 +164,10 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `library-global` | %0 is a variable of the C library that any thread may change, so two threads could race on it; use it only inside '__unsafe' while one thread runs (as 'getopt' and 'optind' are used before threads start) |
 | `library-unchecked` | nothing says how much memory %0 accesses or keeps, so this call cannot be checked; use a checked function ('snprintf', 'fread', 'strtol'), or write one wrapper for it that checks its sizes, with the call itself in '__unsafe' |
 | `library-unchecked-ncmp` | %0 is checked only with strings ('__null_terminated'), and this argument is a buffer; to compare a prefix of a buffer use 'memcmp', which checks the length against both buffers |
+| `lock-annot-redecl` | %0 gains a lock annotation its earlier declaration does not have; a pointer to it taken before here would skip the lock; put the annotation on the first declaration |
 | `lock-field` | a lock's fields are used only by its lock and unlock functions (marked '__unsafe'); a write here races with every thread that takes the lock |
 | `lock-init` | %0 is a lock, and a lock that is not initialized may lock nothing; initialize it, as in '= MUTEX_INIT' |
+| `macro-protected` | %select{redefining\|undefining}0 %1 changes what %select{the system header\|Safe C}2 defined, and nothing checks the new meaning; use a name of your own |
 | `main-args-const` | the strings in %0 are read only, since any thread may be handed one; declare them 'const char', as in 'const char *__null_terminated _Static const *__counted_by(argc) argv', or write 'char **argv' |
 | `main-count` | the only count 'main' is given is 'argc' |
 | `nested-count` | %0 holds the count of another field, so replacing it whole would change that count unseen; assign its fields one by one |
@@ -173,6 +176,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `order` | C does not say which side of this runs first, and one reads a pointer from memory that the other may change or free; do it in two statements |
 | `out-arg` | %0 writes through this pointer unchecked; pass '&variable' of a plain local variable and copy the value where it belongs after the call |
 | `owned-in-union` | %0 is an '_Owned' member of a union, so another member could read and free the same pointer (a tag does not make a union of pointers checked); use a struct with one field per member and leave the others null |
+| `packed-member-addr` | the address of %0 in packed %1 may not be aligned for its type; copy the field into a local, or take it as a 'char *' or 'void *' |
 | `partial-pointer` | %0 holds pointers, so it is copied or cleared only whole: the size must be 'n * sizeof' of it |
 | `pragma-not-in-safe-c` | Safe C has no rules for '#pragma %0', which may change what names or memory mean; remove it |
 | `printf-format` | the format is a string literal, so that what it prints can be checked; write it in the call ('"%%s"' prints a string) |

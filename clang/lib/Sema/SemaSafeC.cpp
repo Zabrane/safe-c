@@ -391,6 +391,20 @@ const SafeCDiagInfo SafeCDiagTable[] = {
     {"atomic-member", false,
      "a field of an '_Atomic' struct is accessed without synchronization; load "
      "or store the whole struct"},
+    {"atomic-bool", false,
+     "an '_Atomic _Bool' is not supported yet; use an '_Atomic int' holding 0 "
+     "or 1"},
+    {"lock-annot-redecl", false,
+     "%0 gains a lock annotation its earlier declaration does not have; a "
+     "pointer to it taken before here would skip the lock; put the "
+     "annotation on the first declaration"},
+    {"macro-protected", false,
+     "%select{redefining|undefining}0 %1 changes what %select{the system "
+     "header|Safe C}2 defined, and nothing checks the new meaning; use a name "
+     "of your own"},
+    {"packed-member-addr", false,
+     "the address of %0 in packed %1 may not be aligned for its type; copy "
+     "the field into a local, or take it as a 'char *' or 'void *'"},
     {"cast-align", false,
      "%0 needs stricter alignment than %1 has, and the address may not have "
      "it; 'memcpy' the bytes into a variable of type %0"},
@@ -2603,6 +2617,35 @@ static void checkDeclAllowed(Sema &S, const Decl *D) {
           (!Same(Own->getElemSizeParam(), Old->getElemSizeParam()) ||
            !Same(Own->getNumElemsParam(), Old->getNumElemsParam())))
         S.SafeCDiag(FD->getLocation(), "alloc-size-differs") << FD;
+    }
+  // ClangIR cannot yet load or store an atomic bool (it asserts; blind
+  // thread round 12): reject the type instead of crashing on its use.
+  if (const auto *VD = dyn_cast<ValueDecl>(D);
+      VD && S.getLangOpts().SafeC &&
+      !S.getSourceManager().isInSystemHeader(VD->getLocation())) {
+    QualType T = S.Context.getBaseElementType(VD->getType());
+    if (const auto *AT = T->getAs<AtomicType>();
+        AT && AT->getValueType()->isBooleanType())
+      S.SafeCDiag(VD->getLocation(), "atomic-bool");
+  }
+  // A lock annotation must be on the first declaration: the address taken
+  // between the two keeps the earlier, unannotated type, so calls through it
+  // (or a thread started on it) run without the lock (blind thread round 12).
+  if (const auto *FD = dyn_cast<FunctionDecl>(D); FD && S.getLangOpts().SafeC)
+    if (const FunctionDecl *Prev = FD->getPreviousDecl()) {
+      auto Locks = [](const Attr *A) {
+        return isa<RequiresCapabilityAttr, AcquireCapabilityAttr,
+                   ReleaseCapabilityAttr, TryAcquireCapabilityAttr,
+                   LocksExcludedAttr, AssertCapabilityAttr>(A);
+      };
+      for (const Attr *A : FD->attrs())
+        if (Locks(A) && !A->isInherited() &&
+            llvm::none_of(Prev->attrs(), [&](const Attr *P) {
+              return P->getKind() == A->getKind();
+            })) {
+          S.SafeCDiag(FD->getLocation(), "lock-annot-redecl") << FD;
+          break;
+        }
     }
   if (const auto *FD = dyn_cast<FunctionDecl>(D);
       FD && !FD->isThisDeclarationADefinition() && S.getLangOpts().SafeC)
