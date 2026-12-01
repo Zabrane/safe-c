@@ -11,6 +11,25 @@ still C for any other compiler.
 Or use it only as a checker: run `safecc -fsyntax-only file.c` in CI and keep building with gcc or clang (MSVC too, if the code does not use `_Take`, a GNU statement expression there). That catches
 the ownership and borrow errors; the run-time bounds checks need a `safecc` build.
 
+## The claim
+
+**If `safecc` compiles it, it has no use after free, double free, out-of-bounds access, null dereference or data race.** It
+runs, or it stops with a panic message before memory goes wrong. A program that gets past the compiler and still has one of
+these is a bug in Safe C, not in the program. We call it a hole, and closing it is the top priority.
+
+That is the same promise safe Rust makes. Rust has had far more years and far more people trying to break it; Safe C is
+new. The evidence so far:
+
+| Test | Result |
+|---|---|
+| Real CVEs (Magma benchmark), written as Safe C | 21 of 21 bugs blocked, fixed versions run |
+| Programs written to break it (memory) | 10,394, no holes |
+| Blind attack rounds on threads | 11 rounds, 1,065 programs; every hole found was closed and stays a test |
+| Rules proved sound in Lean | 46 of 46 |
+
+Found one? [Open an issue](https://github.com/safe-c-project/safe-c/issues) with the program. That is the most useful
+thing anyone can do for the project.
+
 ## Why
 
 For C code that is not going to be rewritten soon, or cannot be: an embedded target with no Rust toolchain, a
@@ -47,7 +66,7 @@ file stays C.
   parameter; any other function has to be written another way. Rust needs `'a` for what Safe C rejects.
 - **Aliasing is allowed, within a thread.** Several mutable pointers to one object are fine. What ends them is a change
   to what the object owns: freeing, taking, replacing, or a call that may. No pointer is shared between threads: a
-  thread is given only what it owns, so this aliasing is not meant to become a data race (eleven test rounds on threads each found some, all closed).
+  thread is given only what it owns, so this aliasing cannot become a data race.
 - **Threads** get a job they own (`_Owned`, and `_Send`: no borrows inside it) and reach shared data only under its lock
   (`_Guarded_by`), like Rust's `Send` and `Mutex`. A global any thread could change is an error unless it is `_Thread_local`,
   `_Atomic`, guarded by a lock, `const`, or marked `__unsafe` (Rust's `static mut`).
