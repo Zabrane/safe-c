@@ -71,7 +71,20 @@ Speed, `test/run.sh bench` (the 109 valid images, 20 decodes each, best of 7, al
 | all, against the original with its NEON kernels | 0.62x |
 | the port's sources built without Safe C (`CONFIG=system`) | 0.97x |
 
-So the restructuring costs about 3% and the checks the rest. In JPEG the checks are spread over the Huffman decoder, the
+Hot functions without run-time checks (`__unsafe _No_bounds_checks`, the escape Safe C has for an audited hot loop,
+like Rust's `get_unchecked`), same bench, output still identical on all 109 images. Not applied in the port; measured on
+a copy:
+
+| Functions unchecked | Speed |
+|---|---|
+| none (the port) | 0.67x |
+| 3: `idct_block`, `YCbCr_to_RGB_row`, `resample_row_hv_2` | 0.77x |
+| 7: also `jpeg_decode_block`, `jpeg_huff_decode`, `zhuffman_decode`, `create_png_image_raw` | 0.81x |
+| 13: also `get8`, `grow_buffer_unsafe`, `extend_receive`, `zget8`, `fill_bits`, `parse_huffman_block` | 0.85x |
+
+So the restructuring costs about 3% and the checks the rest. Constant offsets (`o[0]` to `o[7]`) carry `nuw` since
+6cc0ad01, which folds the checks they imply (the IDCT went from 102 to 57 branches), but the time is in loops with
+variable indices, so the bench barely moved (0.66x to 0.67x). In JPEG the checks are spread over the Huffman decoder, the
 IDCT and the color conversion; checking the color conversion's rows and the 2x2 resampler's rows once (`_Slice`) instead of
 per byte took JPEG from 0.61x to 0.65x. BMP and GIF spend their time in byte-at-a-time reads (`stbi__get8`), each checked.
 The images are small (up to 320x240), so per-image costs (the zeroed allocations) count too.
