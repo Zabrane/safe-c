@@ -5,7 +5,7 @@
    The decoders and encoders hand back a 'uint8_t *_Owned', and a typed owner
    cannot be passed to WebPFree's 'void *' (only the C library's own free()
    converts), so a program frees them through a small wrapper:
-       _Trusted void drop(uint8_t *_Owned _Nullable p) { if (p) WebPFree(p); }
+       __unsafe void drop(uint8_t *_Owned _Nullable p) { if (p) WebPFree(p); }
    Calling drop(p) is then what ends the owner; free() on it is rejected. */
 #include_next <webp/types.h>
 #pragma clang safe_c types

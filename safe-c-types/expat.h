@@ -3,7 +3,7 @@
    rest) because they store a callback and a void* that expat passes back
    later, which no annotation here can say; XML_GetBuffer/XML_ParseBuffer,
    which hand out a buffer inside the parser. A program that needs handlers
-   declares them in a '_Trusted' function. */
+   declares them in an '__unsafe' function. */
 #include_next <expat.h>
 #pragma clang safe_c types
 

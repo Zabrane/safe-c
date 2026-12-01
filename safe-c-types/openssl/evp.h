@@ -90,7 +90,7 @@ int EVP_DecryptInit_ex(
    EVP_EncryptUpdate and EVP_DecryptUpdate are left out: EVP_EncryptInit(3)
    "If out and in point to different locations, the two buffers must be
    disjoint, otherwise the outcome might be undefined", and two counted
-   buffers may overlap (contract review 2026-11-30). A '_Trusted' wrapper
+   buffers may overlap (contract review 2026-11-30). An '__unsafe' wrapper
    that takes one buffer to encrypt in place, or two it owns, can promise it. */
 /* "out which should have sufficient space for one cipher block". */
 int EVP_EncryptFinal_ex(EVP_CIPHER_CTX *ctx,

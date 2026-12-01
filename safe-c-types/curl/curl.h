@@ -3,7 +3,7 @@
 //
 // curl_easy_setopt and curl_easy_getinfo are left out: what each reads or
 // writes through '...' depends on the option, so passing a number where an
-// option takes a pointer would compile. Set options in a '_Trusted' wrapper
+// option takes a pointer would compile. Set options in an '__unsafe' wrapper
 // of your own, one per option, with the lifetime that option's page gives
 // (CURLOPT_URL copies its string; CURLOPT_HTTPHEADER keeps the list).
 // curl_easy_duphandle is left out for the same reason: its man page says the

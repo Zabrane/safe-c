@@ -118,6 +118,7 @@ void Sema::emitSafeCUnusedUnsafeWarnings() {
   for (const SafeCState::Region &R : SafeC->Regions) {
     SourceLocation B = R.Range.getBegin();
     if (R.Used || B.isInvalid() || SourceMgr.isInSystemHeader(B) ||
+        (R.IsFunction && SafeCOwnershipReportsUnusedUnsafe) ||
         (B.isMacroID() && SourceMgr.getImmediateMacroCallerLoc(B).isMacroID()))
       continue;
     Diag(B, diag::warn_safe_c_unused_unsafe) << R.IsFunction;
@@ -413,7 +414,7 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "an '_Atomic _Bool' is not supported yet; use an '_Atomic int' holding 0 "
      "or 1"},
     {"unchecked-copy", false,
-     "%0 holds state its library or a '_Trusted' function manages (an "
+     "%0 holds state its library or an '__unsafe' function manages (an "
      "'_Unchecked' or library-private pointer), so a copy would share it and "
      "both could free it; pass a pointer to the one you have"},
     {"promise-redecl", false,
@@ -460,8 +461,9 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "a pointer to an '_Atomic' object used as a plain pointer makes "
      "unsynchronized accesses; keep the '_Atomic' type"},
     {"private-field", false,
-     "%0 is a field of %1, which is '_Private': only its own '_Trusted' functions "
-     "use its fields; call them instead"},
+     "%0 is a field of %1, which is '_Private': its fields are used only "
+     "inside '__unsafe', by the functions that keep its promises; call them "
+     "instead"},
     {"main-args-const", false,
      "the strings in %0 are read only, since any thread may be handed one; "
      "declare them 'const char', as in 'const char *__null_terminated _Static "
@@ -1010,15 +1012,6 @@ class PointerKindChecker : public RecursiveASTVisitor<PointerKindChecker> {
                           return A->getAnnotation() == "safec_private";
                         });
   }
-  bool inTrustedFunction() const {
-    const FunctionDecl *Cur = S.getCurFunctionDecl();
-    return Cur && llvm::any_of(Cur->redecls(), [](const FunctionDecl *D) {
-             return llvm::any_of(D->specific_attrs<AnnotateAttr>(),
-                                 [](const AnnotateAttr *A) {
-                                   return A->getAnnotation() == "safec_trusted";
-                                 });
-           });
-  }
 
 public:
   // The function body being checked, if any (null for global initializers).
@@ -1232,7 +1225,7 @@ public:
     // literal ('{ .run = fake }'), with no member expression (Fable review
     // 2026-12-01, t3c). Fields the list leaves out are zeroed, as by '= {}'.
     if (const RecordDecl *RD = L->getType()->getAsRecordDecl();
-        RD && isPrivateRecord(RD) && !inTrustedFunction())
+        RD && isPrivateRecord(RD))
       for (const FieldDecl *F : RD->fields()) {
         const Expr *I = F->getFieldIndex() < L->getNumInits()
                             ? L->getInit(F->getFieldIndex())
@@ -1644,11 +1637,11 @@ public:
     if (const auto *F = dyn_cast<FieldDecl>(E->getMemberDecl());
         F && F->getParent()->hasAttr<CapabilityAttr>())
       S.SafeCDiag(E->getExprLoc(), "lock-field");
-    // A '_Private' struct's fields: only its '_Trusted' functions (blind
-    // attack 2026-11-29, g79-g81, g91: the spawner read and freed the running
-    // thread's data through its handle).
+    // A '_Private' struct's fields: only inside '__unsafe' (blind attack
+    // 2026-11-29, g79-g81, g91: the spawner read and freed the running
+    // thread's data through its handle). SafeCDiag is what lets them there.
     if (const auto *F = dyn_cast<FieldDecl>(E->getMemberDecl());
-        F && isPrivateRecord(F->getParent()) && !inTrustedFunction())
+        F && isPrivateRecord(F->getParent()))
       S.SafeCDiag(E->getExprLoc(), "private-field") << F << F->getParent();
     if (!E->isArrow() &&
         E->getBase()->IgnoreParenImpCasts()->getType()->isAtomicType())

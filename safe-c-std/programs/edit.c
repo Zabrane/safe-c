@@ -43,7 +43,7 @@ enum key { KEY_END = -1, KEY_UP = 1000, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_HOME,
 
 /* ---- the terminal (the system calls are the program's only unsafe code) ---- */
 
-_Trusted __unsafe static int terminal_raw(struct termios *before) {
+__unsafe static int terminal_raw(struct termios *before) {
   if (!isatty(0) || tcgetattr(0, before) != 0)
     return 0;
   struct termios raw = *before;
@@ -53,8 +53,8 @@ _Trusted __unsafe static int terminal_raw(struct termios *before) {
   raw.c_lflag &= ~(tcflag_t)(ECHO | ICANON | IEXTEN | ISIG);
   return tcsetattr(0, TCSAFLUSH, &raw) == 0;
 }
-_Trusted __unsafe static void terminal_restore(const struct termios *before) { tcsetattr(0, TCSAFLUSH, before); }
-_Trusted __unsafe static int terminal_size(int *rows, int *columns) {
+__unsafe static void terminal_restore(const struct termios *before) { tcsetattr(0, TCSAFLUSH, before); }
+__unsafe static int terminal_size(int *rows, int *columns) {
   struct winsize w = {0, 0, 0, 0};
   if (ioctl(1, TIOCGWINSZ, &w) != 0 || w.ws_row < 3 || w.ws_col < 8)
     return 0;

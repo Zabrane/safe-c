@@ -849,7 +849,7 @@ struct puff_result puff_n(unsigned char *_Nullable __counted_by_or_null(destlen)
 /* Safe C: the original interface, for C callers. The counts behind pointers are
    the only thing unchecked: the caller vouches that dest and source hold
    *destlen and *sourcelen bytes, as with the original. */
-_Trusted __unsafe int puff(unsigned char *_Nullable __unsafe_indexable dest,
+__unsafe int puff(unsigned char *_Nullable __unsafe_indexable dest,
                            unsigned long *destlen,
                            const unsigned char *__unsafe_indexable source,
                            unsigned long *sourcelen)

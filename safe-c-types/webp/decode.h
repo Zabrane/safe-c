@@ -1,7 +1,7 @@
 /* libwebp's decoder, the simple API. Line numbers are libwebp 1.5's
    decode.h. The pixel buffers a decode returns are not annotated with a size
    (it is width * height * channels, from two out parameters), so code that
-   reads them goes in a '_Trusted' function. Left out: the WebPDecode*Into
+   reads them goes in an '__unsafe' function. Left out: the WebPDecode*Into
    variants (they return their output_buffer argument, not a borrow of the
    first pointer), WebPDecodeYUV (u and v are borrows of the Y buffer that
    WebPFree must not be given), and the advanced WebPDecoderConfig API. */

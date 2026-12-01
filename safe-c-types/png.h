@@ -8,7 +8,7 @@
      png_read_row's row size is png_get_rowbytes(), not a parameter, png_init_io
      and png_set_read_fn keep the FILE* / io pointer inside the png struct, and
      errors longjmp through png_jmpbuf. A program that needs it goes in a
-     '_Trusted' function. */
+     '__unsafe' function. */
 #include_next <png.h>
 #pragma clang safe_c types
 

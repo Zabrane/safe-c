@@ -1,4 +1,4 @@
--- A `_Private` struct's fields are used only by `_Trusted` functions (rules.md section 7): `thread.h`'s
+-- A `_Private` struct's fields are used only inside `__unsafe` (rules.md section 7): `thread.h`'s
 -- `thread_t` keeps a thread id and a "not yet joined" flag, and `thread_join` trusts the flag (joining a
 -- thread twice is UB, POSIX `pthread_join`). The trusted functions keep "a set flag names a thread not
 -- yet joined, and no other set flag names it"; a field write from outside breaks it.

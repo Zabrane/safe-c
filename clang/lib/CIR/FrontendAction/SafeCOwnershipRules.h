@@ -132,12 +132,45 @@ public:
   }
   std::optional<llvm::DenseMap<const FunctionDecl *, unsigned>> Deallocs;
 
-  bool trusted(const FunctionDecl *FD) const {
-    for (const FunctionDecl *R : FD->redecls())
-      for (const auto *A : R->specific_attrs<AnnotateAttr>())
-        if (A->getAnnotation() == "safec_trusted")
-          return true;
-    return false;
+  /// '__unsafe' functions some other check relied on being '__unsafe' (a
+  /// signal handler that calls more than 'write' and '_exit').
+  llvm::SmallPtrSet<const FunctionDecl *, 4> ReliesOnUnsafe;
+  /// While set, errors are counted here instead of reported: the trial run
+  /// that decides whether an '__unsafe' function needed ownership turned off.
+  unsigned *Counting = nullptr;
+
+  /// Marked '__unsafe' ([[clang::suppress("safe-c")]]) on the function.
+  static bool unsafeFunction(const FunctionDecl *FD) {
+    return llvm::any_of(FD->redecls(), [](const FunctionDecl *R) {
+      return llvm::any_of(
+          R->specific_attrs<SuppressAttr>(), [](const SuppressAttr *A) {
+            return llvm::is_contained(A->diagnosticIdentifiers(), "safe-c");
+          });
+    });
+  }
+  /// An attribute Sema allows only on an '__unsafe' function. Such a
+  /// function's '__unsafe' may be there for the attribute alone, so it keeps
+  /// its ownership checks (an audited hot loop, a lock's own acquire).
+  static bool needsUnsafeForAttribute(const FunctionDecl *FD) {
+    return llvm::any_of(FD->redecls(), [](const FunctionDecl *R) {
+      return R->hasAttr<NoSanitizeAttr>() ||
+             R->hasAttr<NoThreadSafetyAnalysisAttr>();
+    });
+  }
+  /// The ownership checks skip the body: the function is '__unsafe' and its
+  /// callers are held to its signature.
+  static bool trusted(const FunctionDecl *FD) {
+    return unsafeFunction(FD) && !needsUnsafeForAttribute(FD);
+  }
+  /// What only an '__unsafe' function's signature can promise, whatever its
+  /// body: arguments to '...' are neither freed nor kept, and an '_Empties'
+  /// owner out parameter is left null.
+  static bool signatureNeedsUnsafe(const FunctionDecl *FD) {
+    return FD->isVariadic() ||
+           llvm::any_of(FD->parameters(), [](const ParmVarDecl *P) {
+             return ownerOut(P->getType()) &&
+                    pointerKind(P->getType()) == "empties";
+           });
   }
   bool mine(const Decl *D) const {
     SourceManager &SM = Ctx.getSourceManager();
@@ -185,10 +218,16 @@ public:
            });
   }
   void error(SourceLocation L, const Twine &Msg) {
+    if (Counting) {
+      ++*Counting;
+      return;
+    }
     DiagnosticsEngine &D = Ctx.getDiagnostics();
     D.Report(L, D.getCustomDiagID(DiagnosticsEngine::Error, "%0")) << Msg.str();
   }
   void note(SourceLocation L, const Twine &Msg) {
+    if (Counting)
+      return;
     DiagnosticsEngine &D = Ctx.getDiagnostics();
     D.Report(L, D.getCustomDiagID(DiagnosticsEngine::Note, "%0")) << Msg.str();
   }
@@ -542,12 +581,12 @@ public:
                   "uses it; make it '_Owned' (or '_Static' for constant data)");
       }
       // The checker does not yet prove a body leaves '*p' null, so only a
-      // declaration (a library's contract) or a '_Trusted' function says it.
+      // declaration (a library's contract) or an '__unsafe' function says it.
       if (ownerOut(T) && pointerKind(T) == "empties" && FD->hasBody() &&
           !trusted(FD))
         Bad(P->getLocation(),
             "an '_Empties' owner out parameter is not yet checked in a "
-            "function body; mark the function '_Trusted', or free '*" +
+            "function body; mark the function '__unsafe', or free '*" +
                 P->getName() + "' and set it to NULL in the caller");
       if (T->isFunctionPointerType()) {
         if (!marks(pointedProto(T)))
@@ -729,7 +768,7 @@ public:
           R.error(C->getExprLoc(),
                   "a pointer cast has no ownership rule; declare "
                   "the pointer with the type it has, or cast in a "
-                  "small function marked '_Trusted'");
+                  "small function marked '__unsafe'");
         return true;
       }
     } W(*this);

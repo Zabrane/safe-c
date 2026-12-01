@@ -26,7 +26,7 @@ struct _View luma {
    planar formats accepted here the luma plane is `height` such lines. A
    negative linesize (a flipped image, frame.h "data[] pointers can point to
    the end of image data") is refused rather than described. */
-_Trusted static struct luma frame_luma(const AVFrame *f) {
+__unsafe static struct luma frame_luma(const AVFrame *f) {
   struct luma l = {NULL, 0, 0, 0, 0};
   int fmt = f->format;
   if (fmt != AV_PIX_FMT_YUV420P && fmt != AV_PIX_FMT_YUVJ420P &&
@@ -159,7 +159,7 @@ static int decode_all(AVFormatContext *ic, int stream, AVCodecContext *dec,
 /* streams[] has nb_streams entries (avformat.h), and av_find_best_stream
    returned stream < nb_streams; the struct does not say so to a type, so
    the index is checked here and believed. */
-_Trusted static const AVCodecParameters *stream_params(const AVFormatContext *ic,
+__unsafe static const AVCodecParameters *stream_params(const AVFormatContext *ic,
                                                        int stream) {
   const AVCodecParameters *par;
   __unsafe {

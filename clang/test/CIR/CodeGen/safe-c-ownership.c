@@ -5,7 +5,7 @@
 // RUN: %clang_cc1 -emit-llvm -O2 -o /dev/null -fsafe-c -fbounds-safety -fnullability-safety -fnullability-default=nonnull -triple arm64-apple-macosx13 \
 // RUN: -mllvm -safe-c-ownership=true -mllvm -safe-c-redeclared=false -verify %s
 #define _Owned [[clang::annotate_type("safec_owned")]]
-#define _Trusted __attribute__((annotate("safec_trusted")))
+#define __unsafe [[clang::suppress("safe-c")]]
 #define _Take(p) __builtin_safec_take(p)
 void *_Nullable calloc(unsigned long, unsigned long) __attribute__((alloc_size(1, 2)));
 void free(void *_Nullable);
@@ -49,7 +49,7 @@ void use(struct node *p, struct node *_Owned n) {
   struct node *_Owned _Nullable back = add(p, n);
   node_free(back);
 }
-_Trusted void swap(struct node *a, struct node *b) {
+__unsafe void swap(struct node *a, struct node *b) {
   struct node *_Nullable t = a->next;
   a->next = b->next;
   b->next = t;

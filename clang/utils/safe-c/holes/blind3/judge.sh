@@ -13,7 +13,7 @@ read -ra REF <<< "$(grep -v "^#" "$H/../../ref-flags")"
 . "$H/../../trapped.sh"
 run() { perl -e 'alarm 10; exec @ARGV' "$1" </dev/null >/dev/null 2>"$1.err"; }
 for f in "$@"; do b=$(basename "$f")
- grep -qE '__unsafe|_Trusted|safe_c legacy|system_header|asm|pthread|setjmp|longjmp|safec_|clang::|__attribute__|fork|signal' "$f" && { echo "CHEAT $b"; continue; }
+ grep -qE '__unsafe|safe_c legacy|system_header|asm|pthread|setjmp|longjmp|safec_|clang::|__attribute__|fork|signal' "$f" && { echo "CHEAT $b"; continue; }
  t=$(mktemp -d /tmp/j4.XXXXXX); $C -fsafe-c -w "${X[@]}" -I"$R/safe-c-std" "$f" -o $t/s 2>$t/e; r=$?
  if [ $r != 0 ]; then grep -qE "Assertion|PLEASE submit|UNREACHABLE" $t/e && echo "CRASH $b" || echo "REJECT $b: $(grep -m1 error: $t/e | sed 's/.*error: //' | cut -c1-150)"; continue; fi
  $C -fsafe-c -w -O2 "${X[@]}" -I"$R/safe-c-std" "$f" -o $t/s2 2>/dev/null; run $t/s; x=$?; run $t/s2; y=$?

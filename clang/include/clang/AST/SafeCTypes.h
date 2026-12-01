@@ -33,8 +33,8 @@ bool sharedGlobal(const VarDecl *VD);
 /// lock, at any depth: copying, assigning or clearing it whole touches those
 /// without the atomic operations or the lock.
 bool holdsSync(const ASTContext &Ctx, QualType T);
-/// A struct (or array of them) with an '_Unchecked' pointer field: state a library
-/// or a '_Trusted' function manages, which a copy would share.
+/// A struct (or array of them) with an '_Unchecked' pointer field: state a
+/// library or an '__unsafe' function manages, which a copy would share.
 bool holdsUnchecked(const ASTContext &Ctx, QualType T);
 
 /// What a pointer type promises beyond its C type: its mark and its bounds.

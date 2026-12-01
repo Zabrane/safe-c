@@ -5,7 +5,7 @@
      the header, so the buffer size cannot be said.
    - subwin, derwin, newpad, subpad: the child is a view into its parent's
      memory, and delwin on the parent first leaves it dangling.
-   - ncurses is variadic in printw and friends: declared '_Trusted' so they
+   - ncurses is variadic in printw and friends: declared '__unsafe' so they
      can be called, with the printf attribute so the compiler holds the
      format to a literal and '%s' to a terminated string, as for printf. */
 #pragma once
@@ -64,8 +64,8 @@ int waddnstr(WINDOW *win, const char *str, int n) _Requires(&curses_lock);
 /* printw(3X): "the printw routines are analogous to printf". The header
    carries the printf attribute only under GCC_PRINTF, so it is added here: a
    format with %s then needs a terminated string. */
-_Trusted int printw(const char *fmt, ...) __attribute__((format(printf, 1, 2))) _Requires(&curses_lock);
-_Trusted int wprintw(WINDOW *win, const char *fmt, ...) __attribute__((format(printf, 2, 3))) _Requires(&curses_lock);
-_Trusted int mvprintw(int y, int x, const char *fmt, ...) __attribute__((format(printf, 3, 4))) _Requires(&curses_lock);
-_Trusted int mvwprintw(WINDOW *win, int y, int x, const char *fmt, ...)
+__unsafe int printw(const char *fmt, ...) __attribute__((format(printf, 1, 2))) _Requires(&curses_lock);
+__unsafe int wprintw(WINDOW *win, const char *fmt, ...) __attribute__((format(printf, 2, 3))) _Requires(&curses_lock);
+__unsafe int mvprintw(int y, int x, const char *fmt, ...) __attribute__((format(printf, 3, 4))) _Requires(&curses_lock);
+__unsafe int mvwprintw(WINDOW *win, int y, int x, const char *fmt, ...)
     __attribute__((format(printf, 4, 5))) _Requires(&curses_lock);

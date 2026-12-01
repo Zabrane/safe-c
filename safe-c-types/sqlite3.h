@@ -60,7 +60,7 @@ int sqlite3_data_count(sqlite3_stmt *pStmt);
    left out: :5488 "If the SQL statement does not currently point to a valid
    row, or if the column index is out of range, the result is undefined", and
    no contract can require that the last sqlite3_step returned SQLITE_ROW
-   (contract review 2026-11-30). A '_Trusted' function that steps and reads
+   (contract review 2026-11-30). An '__unsafe' function that steps and reads
    the row in one place can. */
 
 /* :5215 valid until the statement is finalized or reprepared by

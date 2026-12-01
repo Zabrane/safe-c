@@ -1,4 +1,4 @@
-// A '_Private' struct's fields are set only by its '_Trusted' functions, also
+// A '_Private' struct's fields are set only inside '__unsafe', also
 // through a braced list or compound literal (Fable review 2026-12-01: a list
 // handed a thread handle a forged run).
 // RUN: %clang_cc1 -mllvm -safe-c-redeclared=false -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
@@ -8,7 +8,7 @@ struct run { int x; };
 struct _Private handle { struct run *_Nullable run; int result; };
 struct outer { int k; struct handle h; };
 
-_Trusted void handle_init(struct handle *h, struct run *_Nullable r) {
+__unsafe void handle_init(struct handle *h, struct run *_Nullable r) {
   *h = (struct handle){ .run = r, .result = 0 };
 }
 

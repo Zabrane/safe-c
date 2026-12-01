@@ -52,7 +52,7 @@ struct _Private THREAD_NAME {
   int result; /* when the job ran on this thread */
 };
 
-static inline void *_Nullable THREAD_(start)(void *_Nullable arg) _Trusted {
+__unsafe static inline void *_Nullable THREAD_(start)(void *_Nullable arg) {
   __unsafe {
     struct THREAD_(run) *r = (struct THREAD_(run) *)arg;
     r->result = r->fn(_Take(r->job));
@@ -61,9 +61,9 @@ static inline void *_Nullable THREAD_(start)(void *_Nullable arg) _Trusted {
 }
 
 /* Moves job into a new thread running fn(job). */
-static inline void THREAD_(spawn)(struct THREAD_NAME *t,
-                                  int (*fn)(THREAD_JOB *_Owned),
-                                  THREAD_JOB *_Owned _Send job) _Trusted {
+__unsafe static inline void THREAD_(spawn)(struct THREAD_NAME *t,
+                                           int (*fn)(THREAD_JOB *_Owned),
+                                           THREAD_JOB *_Owned _Send job) {
   t->run = NULL;
   t->id = NULL;
   struct THREAD_(run) *_Owned _Nullable r = calloc(1, sizeof *r);
@@ -86,7 +86,7 @@ static inline void THREAD_(spawn)(struct THREAD_NAME *t,
 }
 
 /* Waits for the thread to end and returns what fn returned. */
-static inline int THREAD_(join)(struct THREAD_NAME *_Empties t) _Trusted {
+__unsafe static inline int THREAD_(join)(struct THREAD_NAME *_Empties t) {
   struct THREAD_(run) *_Owned _Nullable r = _Take(t->run);
   if (!r)
     return t->result;

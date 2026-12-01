@@ -1460,6 +1460,13 @@ public:
   /// first Safe C error would hide every later one.
   unsigned NumSafeCSafetyErrors = 0;
 
+  /// Set by the ClangIR ownership pass when it will check this TU. It runs
+  /// after the end of the TU, and an `__unsafe` block may be needed only by it
+  /// (to follow an `_Unchecked` pointer), so it reports unused `__unsafe`
+  /// itself. It judges each function-level `__unsafe` on its own (needed to
+  /// turn ownership off, or rejected), so that report leaves functions alone.
+  bool SafeCOwnershipReportsUnusedUnsafe = false;
+
   /// Safe C (-fsafe-c) state, kept in its own type (lib/Sema/SafeCState.h)
   /// so Safe C can grow without editing this header. Regions are `__unsafe`
   /// statements and functions ([[clang::suppress("safe-c")]]); Safe C's own

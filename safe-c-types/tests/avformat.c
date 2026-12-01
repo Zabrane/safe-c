@@ -6,7 +6,7 @@
 
 /* av_frame_get_buffer has no contract (it needs the fields set first, and
    only once): this function promises both. */
-static int frame_buffers(AVFrame *frame, int format, int w, int h) _Trusted {
+__unsafe static int frame_buffers(AVFrame *frame, int format, int w, int h) {
   frame->format = format;
   frame->width = w;
   frame->height = h;

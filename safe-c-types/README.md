@@ -38,14 +38,14 @@ To add a library or override a bundled file, put your own under `~/.safe-c/types
 
 Each file annotates the commonly used part of a library, not its whole API. A function a file leaves out is not let
 through unchecked: calling it is a compile error ("has no ownership contract") until someone writes its declaration,
-or you call it from a `_Trusted` function.
+or you call it from an `__unsafe` function.
 
 | Library | Include | Covers |
 |---|---|---|
 | zlib | `<zlib.h>` | `compress`/`uncompress`, `z_stream` inflate/deflate, checksums |
 | FFmpeg | `<libavcodec/avcodec.h>`, `<libavformat/avformat.h>`, `<libavutil/frame.h>` | contexts, packets, frames, demuxing |
 | OpenSSL | `<openssl/evp.h>`, `bio.h`, `err.h`, `rand.h`, `ssl.h` | EVP digests, AES CBC/CTR, `RAND_bytes`, errors, BIO, SSL basics |
-| libcurl | `<curl/curl.h>` | easy init/perform/cleanup, `curl_slist` (options go through a `_Trusted` wrapper: `curl_easy_setopt` is variadic) |
+| libcurl | `<curl/curl.h>` | easy init/perform/cleanup, `curl_slist` (options go through an `__unsafe` wrapper: `curl_easy_setopt` is variadic) |
 | SQLite | `<sqlite3.h>` | open/close_v2, prepare/step/finalize, bind, column getters |
 | PCRE2 | `<pcre2.h>` (8-bit) | compile, match data, match, ovector, error messages |
 | libuv | `<uv.h>` | errors, default loop, `uv_buf_t`, cwd/env, system queries (no handles yet) |

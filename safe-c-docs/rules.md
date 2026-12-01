@@ -16,6 +16,20 @@ or in a directory passed with `-isystem`. All of that is trusted, and so is a [t
 redeclarations of library functions and restatements of library structs are believed as their contracts. Nowhere else
 are they.
 
+`__unsafe` marks a block or a function:
+
+- **A block**, `__unsafe { ... }`: the rules Sema checks (casts, pointer arithmetic, library calls, `_Private` fields,
+  and the rest) are lifted inside it, and it may follow an `_Unchecked` pointer. Ownership is still checked there: a
+  double free inside an `__unsafe { }` block is an error.
+- **A function**, `__unsafe int f(...) { ... }`: the same for the whole body, and its ownership is not checked either;
+  its callers are held to its signature. Only such a function may be called with arguments to `...`, have an
+  `_Empties` owner out parameter with a body, or be a signal handler that calls more than `write` and `_exit`.
+  A function marked `__unsafe` whose body would pass the ownership checks is an error: put only the lines that need
+  it in an `__unsafe { }` block, so later edits to the function stay checked.
+- **Except:** a function whose `__unsafe` allows an attribute that needs it (`no_sanitize`, as in
+  `_No_bounds_checks`, or `no_thread_safety_analysis`) keeps its ownership checks, and the error above does not apply
+  to it.
+
 ## 0. What is in the language
 
 Every kind of statement, expression, cast, attribute and pragma is on a list below. One
@@ -75,7 +89,7 @@ shows what they access.
 | A pointer to a local does not outlive its block | Own |
 | A `_View` is as if each of its pointers were a variable; behind a pointer it changes as `x = f(x)` | Core, CoreView (shape only) |
 | A call through a function pointer is a call to any function with its annotations | CoreIndirect (lemma) |
-| An `_Unchecked` pointer is followed only in a `_Trusted` function | Own |
+| An `_Unchecked` pointer is followed only inside `__unsafe` (a block or a function) | Own |
 | A pointer a library returns until the next call (`getenv`) ends at that call | NextCall |
 
 ## 6. Files agree
@@ -97,7 +111,7 @@ shows what they access.
 | A struct or union holding an `_Atomic` or a lock is not copied, assigned or cleared whole | Atomic |
 | Guarded data is not passed to a function that gives back its lock (`_Releases`) | Lock |
 | A variable of the C library that any thread may change (`optind`, `timezone`, `h_errno`) is used only in `__unsafe` | LibVar |
-| A `_Private` struct's fields are used only by `_Trusted` functions (`thread.h`'s handles) | Private |
+| A `_Private` struct's fields are used only inside `__unsafe` (`thread.h`'s handles) | Private |
 | A signal handler calls nothing but `write` and `_exit` | Signal |
 | A thread is given an owner, which moves into it: the spawning thread cannot use it after | [THREADS.md](../safe-c-lean/THREADS.md) |
 | What a thread is given owns everything it reaches (`_Send`): every pointer in it is `_Owned` or `_Static` (a `_Thread_local` address is neither) | [THREADS.md](../safe-c-lean/THREADS.md), owners only: `_Static` is not modeled |
@@ -187,7 +201,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `printf-n` | '%%n' stores through a pointer nothing checks; use the value 'printf' returns |
 | `printf-single` | '%%s' reads until a zero byte, and nothing says this pointer has one; declare it '__null_terminated' (a 'const char *' already is) |
 | `printf-star` | nothing checks that this buffer holds as many characters as '%%.*s' is told to print; print it with 'fwrite(p, 1, n, file)', or pass a terminated string ('__null_terminated') |
-| `private-field` | %0 is a field of %1, which is '_Private': only its own '_Trusted' functions use its fields; call them instead |
+| `private-field` | %0 is a field of %1, which is '_Private': its fields are used only inside '__unsafe', by the functions that keep its promises; call them instead |
 | `promise-redecl` | %0 gains a promise (noreturn, pure, const, malloc, nonnull, alignment) its earlier declaration does not make; calls checked before here did not rely on it; put it on the first declaration |
 | `range-designator` | '[a ... b] = x' runs 'x' once and copies the result into every element, so an owner or a call there would be shared by all of them; use a constant, or set the elements in a loop |
 | `realloc-pointers` | %0 holds pointers, and the memory 'realloc' adds is not zeroed, so its pointers would be garbage; 'calloc' the larger array and move the elements over ('_Take' each owned pointer) |
@@ -216,7 +230,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `terminator-step` | this may overwrite the terminator of a string; assign a character instead |
 | `type-not-in-safe-c` | Safe C has no rules for this kind of type ('%0') |
 | `types-file` | %0 here is believed as the library's contract, and nothing checks it; put it in a types file, a header that starts with '#pragma clang safe_c types' (types.md) |
-| `unchecked-copy` | %0 holds state its library or a '_Trusted' function manages (an '_Unchecked' or library-private pointer), so a copy would share it and both could free it; pass a pointer to the one you have |
+| `unchecked-copy` | %0 holds state its library or an '__unsafe' function manages (an '_Unchecked' or library-private pointer), so a copy would share it and both could free it; pass a pointer to the one you have |
 | `union-init-mismatch` | this initializer sets the tag to %0 but fills %1, which is not live for that tag; initialize the member the tag names |
 | `union-member-unchecked` | %select{reading\|writing}0 %1 needs the tag '%2' known to be %3 here, or the union's bytes could be another member's; check it first (as in %select{'if (x.%2 == %3)' or 'case %3:'\|'if (x.%2)'\|'if (!x.%2)'}4)%select{\|, or set it ('x.%2 = %3;') before writing}0 |
 | `union-member-untracked` | %0 is reached through something whose tag cannot be followed here (an array element or a call result); take a pointer to the struct first ('struct T *e = &a[i];') and check 'e''s tag before using 'e->...' |

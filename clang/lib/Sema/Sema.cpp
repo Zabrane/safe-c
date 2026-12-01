@@ -2099,7 +2099,8 @@ void Sema::ActOnEndOfTranslationUnit() {
   if (!PP.isIncrementalProcessingEnabled())
     TUScope = nullptr;
 
-  emitSafeCUnusedUnsafeWarnings();
+  if (!SafeCOwnershipReportsUnusedUnsafe)
+    emitSafeCUnusedUnsafeWarnings();
 
   checkExposure(Context.getTranslationUnitDecl());
 }

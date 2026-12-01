@@ -1,6 +1,6 @@
 /* FFmpeg's frames: made by av_frame_alloc, freed by av_frame_free(&f), which
    leaves f null. The data planes (data[i], linesize[i] bytes per row) are not
-   annotated, so code that reads them goes in a '_Trusted' function. */
+   annotated, so code that reads them goes in an '__unsafe' function. */
 #include_next <libavutil/frame.h>
 #pragma clang safe_c types
 
@@ -16,4 +16,4 @@ void av_frame_unref(AVFrame *frame);
    set first, and :910 "if frame already has been allocated, calling this
    function will leak memory. In addition, undefined behavior can occur",
    neither of which a contract can require (contract review 2026-11-30). A
-   small '_Trusted' function that sets the fields and calls it once does. */
+   small '__unsafe' function that sets the fields and calls it once does. */

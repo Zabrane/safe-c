@@ -4503,7 +4503,7 @@ DiagnosticBuilder CIRGenModule::errorNYI(SourceLocation loc,
         DiagnosticsEngine::Error,
         "Safe C cannot check this yet: its ownership check runs on ClangIR, "
         "which does not support it (%0); write it another way, or move it "
-        "into a small function marked '_Trusted __unsafe'");
+        "into a small function marked '__unsafe'");
     return diags.Report(loc, diagID) << feature;
   }
   unsigned diagID = diags.getCustomDiagID(

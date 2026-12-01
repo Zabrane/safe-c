@@ -25,6 +25,7 @@
 #include "clang/Frontend/FrontendAction.h"
 #include "clang/Frontend/MultiplexConsumer.h"
 #include "clang/Sema/Sema.h"
+#include "clang/Sema/SemaConsumer.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSwitch.h"
@@ -187,6 +188,8 @@ struct Rejected {
   SmallVector<std::pair<mlir::LocationAttr, std::string>, 3> Notes = {};
 };
 
+SourceLocation sourceOf(ASTContext &Ctx, mlir::Location L,
+                        const FunctionDecl *In);
 
 //===----------------------------------------------------------------------===//
 // One function
@@ -199,6 +202,9 @@ class FunctionCheck {
   const FunctionDecl *FD;
   llvm::StringMap<SmallVector<FileRules::Local, 1>> Locals;
   llvm::StringMap<const RecordDecl *> &Records;
+  // The '__unsafe { }' statements of the body, where an '_Unchecked' pointer
+  // may be followed (ownership is still checked there).
+  SmallVector<SourceRange, 2> UnsafeBlocks;
 
   llvm::DenseMap<Value, Val> Vals;
   struct Var {
@@ -877,7 +883,9 @@ private:
     case Val::Local:
       return X->Of;
     case Val::Raw:
-      fail("an '_Unchecked' pointer is followed only inside a '_Trusted' function");
+      if (inUnsafe())
+        return Value();
+      fail("an '_Unchecked' pointer is followed only inside '__unsafe'");
       return std::nullopt;
     case Val::View:
     case Val::ViewAt:
@@ -939,8 +947,6 @@ private:
     const FunctionDecl *Def = F ? F->getDefinition() : nullptr;
     if (!Def)
       return fail("a signal handler is named, and defined in this file");
-    if (R.trusted(Def))
-      return;
     struct Calls : RecursiveASTVisitor<Calls> {
       const CallExpr *Bad = nullptr;
       bool VisitCallExpr(CallExpr *C) {
@@ -952,7 +958,10 @@ private:
       }
     } W;
     W.TraverseStmt(Def->getBody());
-    if (W.Bad)
+    // An '__unsafe' handler is believed; its '__unsafe' was needed for this.
+    if (W.Bad && R.trusted(Def))
+      R.ReliesOnUnsafe.insert(Def);
+    else if (W.Bad)
       fail("a signal may arrive in the middle of 'malloc' or 'printf', so a handler "
            "calls nothing but 'write' and '_exit'; set a 'volatile sig_atomic_t' and "
            "act on it later");
@@ -1082,6 +1091,37 @@ private:
     }
     const FieldDecl *F = fieldOf(Addr);
     return F && pointerKind(F->getType()) == "unchecked";
+  }
+  /// The op being run is in an '__unsafe' region: the function is '__unsafe'
+  /// or the op lies in one of its '__unsafe { }' statements. CIR keeps no link
+  /// back to the AST, so this goes by the op's source location. A block found
+  /// here is needed, which Sema could not see.
+  bool inUnsafe() {
+    if (FileRules::unsafeFunction(FD))
+      return true;
+    if (!Cur || UnsafeBlocks.empty())
+      return false;
+    // A member access is where its field is declared: look around it, as
+    // fail() does.
+    SourceLocation L = sourceOf(R.Ctx, Cur->getLoc(), FD);
+    for (Value V : Cur->getResults())
+      for (mlir::Operation *U : V.getUsers())
+        if (L.isInvalid())
+          L = sourceOf(R.Ctx, U->getLoc(), FD);
+    for (Value V : Cur->getOperands())
+      if (mlir::Operation *D = V.getDefiningOp(); D && L.isInvalid())
+        L = sourceOf(R.Ctx, D->getLoc(), FD);
+    if (L.isInvalid())
+      return false;
+    SourceManager &SM = R.Ctx.getSourceManager();
+    L = SM.getExpansionLoc(L);
+    bool In = llvm::any_of(UnsafeBlocks, [&](SourceRange B) {
+      return SM.isPointWithin(L, SM.getExpansionLoc(B.getBegin()),
+                              SM.getExpansionLoc(B.getEnd()));
+    });
+    if (In)
+      R.S.noteSafeCUnsafeRegionUsed(L);
+    return In;
   }
   /// Any pointer may become '_Unchecked' but an owner, which would be lost.
   void toUnchecked(Value V) {
@@ -2090,7 +2130,7 @@ void FunctionCheck::cast(cir::CastOp Op) {
     Vals[Res] = V;
     return;
   }
-  // Nothing turns a 'void *' back into a struct but a '_Trusted' function.
+  // Nothing turns a 'void *' back into a struct but an '__unsafe' function.
   bool Bytes = !mlir::isa<cir::RecordType>(F) || (ToVoid && !libraryRecord(F));
   if (!ownersIn(F) && !ownersIn(T) && Bytes && !mlir::isa<cir::RecordType>(T) &&
       V.K != Val::Owner) {
@@ -2108,7 +2148,7 @@ void FunctionCheck::cast(cir::CastOp Op) {
     return;
   }
   fail("a pointer conversion between different types has no ownership rule; "
-       "convert it in a small function marked '_Trusted'");
+       "convert it in a small function marked '__unsafe'");
 }
 
 void FunctionCheck::load(cir::LoadOp Op) {
@@ -2772,9 +2812,10 @@ void FunctionCheck::call(cir::CallOp Op) {
         llvm::none_of(Args, [](Value A) { return isPtr(A.getType()); }))
       K = Lib::Reads;
     if (K == Lib::None)
-      return fail("'" + Name + "' has no ownership contract; call it from a small "
-                               "function marked '_Trusted' whose parameters say "
-                               "what it frees");
+      return fail("'" + Name +
+                  "' has no ownership contract; call it from a small "
+                  "function marked '__unsafe' whose parameters say "
+                  "what it frees");
     if (K == Lib::Static) {
       Vals[Res] = mk(Val::Static);
       // errno is each thread's own: its address is not '_Static' (round 11:
@@ -2924,11 +2965,12 @@ void FunctionCheck::call(cir::CallOp Op) {
       return;
     }
   }
-  // '...' is read by a '_Trusted' body, which frees and keeps none of it.
+  // '...' is read by an '__unsafe' function's body, which frees and keeps none
+  // of it.
   for (unsigned I = NumParams(); I < Args.size(); ++I) {
     if (Through || !R.trusted(Callee))
       return fail("a function with '...' has no ownership rule unless it is "
-                  "'_Trusted'");
+                  "'__unsafe'");
     Value A = Args[I];
     if (!isPtr(A.getType())) {
       if (ownersIn(A.getType()))
@@ -3668,6 +3710,18 @@ void FunctionCheck::block(mlir::Block *B) {
 
 std::optional<Rejected> FunctionCheck::run() {
   Locals = R.body(FD);
+  struct Blocks : RecursiveASTVisitor<Blocks> {
+    SmallVectorImpl<SourceRange> &Out;
+    explicit Blocks(SmallVectorImpl<SourceRange> &O) : Out(O) {}
+    bool VisitAttributedStmt(AttributedStmt *S) {
+      for (const Attr *A : S->getAttrs())
+        if (const auto *Sup = dyn_cast<SuppressAttr>(A);
+            Sup && llvm::is_contained(Sup->diagnosticIdentifiers(), "safe-c"))
+          Out.push_back(S->getSourceRange());
+      return true;
+    }
+  } B(UnsafeBlocks);
+  B.TraverseStmt(FD->getBody());
   // Name every pointer of every view, used or not.
   SmallVector<cir::AllocaOp, 4> Views;
   Fn.walk([&](cir::AllocaOp A) {
@@ -3826,7 +3880,7 @@ std::optional<Rejected> FunctionCheck::run() {
 // The whole file
 //===----------------------------------------------------------------------===//
 
-class Consumer : public ASTConsumer {
+class Consumer : public SemaConsumer {
   CompilerInstance &CI;
   SmallVector<DeclGroupRef, 64> Groups;
   SmallVector<VarDecl *, 8> Tentative;
@@ -3838,6 +3892,9 @@ public:
     return true;
   }
   void CompleteTentativeDefinition(VarDecl *D) override { Tentative.push_back(D); }
+  void InitializeSema(Sema &S) override {
+    S.SafeCOwnershipReportsUnusedUnsafe = true;
+  }
   void HandleTranslationUnit(ASTContext &Ctx) override;
 };
 
@@ -3878,6 +3935,9 @@ void Consumer::HandleTranslationUnit(ASTContext &Ctx) {
   llvm::StringMap<const RecordDecl *> Records;
   SmallVector<const RecordDecl *, 32> Defs;
   SmallVector<const FunctionDecl *, 32> Functions;
+  // '__unsafe' functions: not checked, but each is run through the checks once
+  // to see whether it needed them off.
+  SmallVector<const FunctionDecl *, 32> UnsafeFunctions;
   // Structs declared but defined nowhere in this file. One from a library
   // (glibc's 'struct _IO_FILE', which is FILE) holds the library's pointers;
   // one of the program's own may hold owners, defined in another file.
@@ -3917,8 +3977,8 @@ void Consumer::HandleTranslationUnit(ASTContext &Ctx) {
       if (auto *FD = dyn_cast<FunctionDecl>(D)) {
         if (!FD->isImplicit())
           R.function(FD);
-        if (FD->isThisDeclarationADefinition() && !R.trusted(FD))
-          Functions.push_back(FD);
+        if (FD->isThisDeclarationADefinition())
+          (R.trusted(FD) ? UnsafeFunctions : Functions).push_back(FD);
       } else if (auto *VD = dyn_cast<VarDecl>(D)) {
         R.global(VD);
       }
@@ -3943,6 +4003,7 @@ void Consumer::HandleTranslationUnit(ASTContext &Ctx) {
     Gen.CompleteTentativeDefinition(VD);
   // Nothing calls an unused static function, but it is checked all the same.
   Gen.emitEvenIfUnused(Functions);
+  Gen.emitEvenIfUnused(UnsafeFunctions);
   Gen.HandleTranslationUnit(Ctx);
   if (Diags.hasErrorOccurred() || !Gen.getModule())
     return;
@@ -3967,6 +4028,7 @@ void Consumer::HandleTranslationUnit(ASTContext &Ctx) {
   }
   llvm::DenseSet<const FunctionDecl *> Seen;
   SmallVector<cir::FuncOp, 32> Fns;
+  SmallVector<std::pair<cir::FuncOp, const FunctionDecl *>, 8> Trials;
   // '_When' and other 'annotate' attributes name a place; they do nothing to it.
   Gen.getModule().walk([](mlir::Operation *Op) {
     if (auto P = mlir::dyn_cast<cir::PtrAnnotationOp>(Op)) {
@@ -4039,6 +4101,8 @@ void Consumer::HandleTranslationUnit(ASTContext &Ctx) {
     const auto *FD =
         dyn_cast_or_null<FunctionDecl>(Gen.getDeclForMangledName(F.getSymName()));
     const FunctionDecl *Def = FD ? FD->getDefinition() : nullptr;
+    if (Def && llvm::is_contained(UnsafeFunctions, Def))
+      Trials.push_back({F, Def});
     if (!Def || !llvm::is_contained(Functions, Def))
       continue;
     Seen.insert(Def);
@@ -4061,6 +4125,35 @@ void Consumer::HandleTranslationUnit(ASTContext &Ctx) {
     if (!Seen.contains(FD))
       R.error(FD->getLocation(), "'" + FD->getNameAsString() +
                                      "' was not checked: it has no CIR");
+
+  // A function's '__unsafe' turns its ownership checks off. One whose body
+  // would pass them anyway is rejected, so a function that only needed a cast
+  // does not silently lose them for every later edit. The trials run after
+  // every checked function, which may rely on an '__unsafe' callee.
+  SmallVector<std::pair<const FunctionDecl *, bool>, 8> Passed;
+  for (auto [F, Def] : Trials) {
+    unsigned Errors = 0;
+    R.Counting = &Errors;
+    FunctionCheck Check(R, Gen, F, Def, Records);
+    bool Failed = Check.run().has_value();
+    R.Counting = nullptr;
+    Passed.push_back({Def, !Failed && Errors == 0});
+  }
+  // (This also stands in for Sema's unused-'__unsafe' warning on functions.)
+  for (auto [Def, Clean] : Passed) {
+    if (!Clean || FileRules::signatureNeedsUnsafe(Def) ||
+        R.ReliesOnUnsafe.contains(Def))
+      continue;
+    R.error(Def->getLocation(),
+            "'" + Def->getNameAsString() +
+                "' is '__unsafe', which turns off its ownership checks, but "
+                "its body passes them; keep them on: remove '__unsafe' from "
+                "the function and put only the lines that need it in an "
+                "'__unsafe { }' block");
+  }
+  // Sema left this report to now (see InitializeSema): the blocks that only
+  // follow '_Unchecked' pointers have just been marked used.
+  CI.getSema().emitSafeCUnusedUnsafeWarnings();
 }
 
 class Action : public WrapperFrontendAction {

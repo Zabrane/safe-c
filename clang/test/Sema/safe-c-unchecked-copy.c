@@ -10,9 +10,9 @@ void use(struct stream *s);
 void usep(struct parser *p);
 
 void f(struct stream *a, struct parser *p) {
-  struct stream t = *a; // expected-error {{'struct stream' holds state its library or a '_Trusted' function manages}}
+  struct stream t = *a; // expected-error {{'struct stream' holds state its library or an '__unsafe' function manages}}
   use(&t);
-  struct parser q = *p; // expected-error {{'struct parser' holds state its library or a '_Trusted' function manages}}
+  struct parser q = *p; // expected-error {{'struct parser' holds state its library or an '__unsafe' function manages}}
   usep(&q);
   *a = t; // expected-error 2 {{'struct stream' holds state}}
   int n = a->avail; // ok: a field, not the struct

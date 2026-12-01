@@ -13,7 +13,7 @@
    Setting cinfo.err = jpeg_std_error(&jerr) stores a pointer in libjpeg's own
    struct, which Safe C reads as handing over an owner, and restating the struct
    with 'err' as '_Unchecked' does not lift that, so a program does that one
-   assignment in a small '_Trusted' function. */
+   assignment in a small '__unsafe' function. */
 #include_next <jpeglib.h>
 #pragma clang safe_c types
 
@@ -25,11 +25,11 @@ struct jpeg_error_mgr *jpeg_std_error(struct jpeg_error_mgr *err);
    not the struct. */
 /* jpeg_CreateDecompress is left out: it needs cinfo.err set first, which no
    contract here can require, and without it libjpeg follows a null pointer
-   (memory round 13). The small '_Trusted' function that sets err calls it
+   (memory round 13). The small '__unsafe' function that sets err calls it
    too, so one place promises both. */
 /* Every call that takes the decompressor is left out too: each needs one
    jpeg_CreateDecompress made first, and libjpeg follows a null pointer in a
    struct that was never created (contract review 2026-11-30, a zeroed cinfo
-   passed to jpeg_mem_src). The '_Trusted' function that creates it drives it:
+   passed to jpeg_mem_src). The '__unsafe' function that creates it drives it:
    jpeg_mem_src, jpeg_read_header, jpeg_start_decompress,
    jpeg_finish_decompress and jpeg_destroy_decompress. */

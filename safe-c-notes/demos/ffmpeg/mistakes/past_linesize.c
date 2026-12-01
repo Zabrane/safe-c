@@ -14,7 +14,7 @@ struct _View luma {
 };
 
 /* Same as thumbs.c: the plane is `height` lines of linesize[0] bytes. */
-_Trusted static struct luma frame_luma(const AVFrame *f) {
+__unsafe static struct luma frame_luma(const AVFrame *f) {
   struct luma l = {NULL, 0, 0, 0, 0};
   if (f->format != AV_PIX_FMT_YUV420P || f->linesize[0] < f->width)
     return l;
@@ -39,7 +39,7 @@ static unsigned long long sum_rows(struct luma l) {
 
 /* av_frame_get_buffer has no contract (it needs the fields set first, and
    only once): this function promises both. */
-static int frame_buffers(AVFrame *frame, int format, int w, int h) _Trusted {
+__unsafe static int frame_buffers(AVFrame *frame, int format, int w, int h) {
   frame->format = format;
   frame->width = w;
   frame->height = h;

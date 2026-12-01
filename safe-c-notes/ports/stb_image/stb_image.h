@@ -1450,10 +1450,10 @@ STBIDEF stbi_uc *_Owned _Nullable __unsafe_indexable stbi_load_from_memory(stbi_
 }
 
 #ifndef STBI_NO_GIF
-// Safe C port: _Trusted, to hand the delays array to the caller through its
+// Safe C port: __unsafe, to hand the delays array to the caller through its
 // int **: Safe C has no way to give an owner away through an _Unchecked slot.
 // stbi__load_gif_main, which makes it, is checked.
-STBIDEF _Trusted stbi_uc *_Owned _Nullable __unsafe_indexable stbi_load_gif_from_memory(stbi_uc const *__counted_by(len) buffer, int len, int *_Unchecked _Nullable __unsafe_indexable *_Nullable delays, int *x, int *y, int *z, int *comp, int req_comp)
+__unsafe STBIDEF stbi_uc *_Owned _Nullable __unsafe_indexable stbi_load_gif_from_memory(stbi_uc const *__counted_by(len) buffer, int len, int *_Unchecked _Nullable __unsafe_indexable *_Nullable delays, int *x, int *y, int *z, int *comp, int req_comp)
 {
    stbi__context s = stbi__start_mem(buffer,len);
    int *_Owned _Nullable __indexable d = NULL;

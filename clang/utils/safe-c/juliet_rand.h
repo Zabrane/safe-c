@@ -6,7 +6,7 @@
 #define rand juliet_rand
 #define srand juliet_srand
 /* The support functions take pointers, so Safe C wants their ownership
- * contract. As its error says, each is called through a small '_Trusted'
+ * contract. As its error says, each is called through a small '__unsafe'
  * function whose parameters say it frees nothing and keeps nothing. */
 #include <safec.h>
 #include <std_testcase.h>
@@ -30,18 +30,18 @@ static inline char *juliet_strncat(char *_Nonnull __bidi_indexable d, const char
 static inline wchar_t *juliet_wcsncat(wchar_t *_Nonnull __bidi_indexable d, const wchar_t *_Nonnull __bidi_indexable s, size_t n);
 static inline char *juliet_strncpy(char *_Nonnull __bidi_indexable d, const char *_Nonnull __bidi_indexable s, size_t n);
 static inline wchar_t *juliet_wcsncpy(wchar_t *_Nonnull __bidi_indexable d, const wchar_t *_Nonnull __bidi_indexable s, size_t n);
-static inline _Trusted void juliet_printLine(const char *__null_terminated s __attribute__((noescape))) { printLine(s); }
-static inline _Trusted void juliet_printWLine(const wchar_t *__null_terminated s __attribute__((noescape))) { printWLine(s); }
-static inline _Trusted void juliet_printStructLine(const twoIntsStruct *s) { printStructLine(s); }
-static inline _Trusted void juliet_printBytesLine(const unsigned char *__counted_by(n) b __attribute__((noescape)), size_t n) { printBytesLine(b, n); }
-static inline _Trusted size_t juliet_decodeHexChars(unsigned char *__counted_by(n) b __attribute__((noescape)), size_t n, const char *__null_terminated h __attribute__((noescape))) { return decodeHexChars(b, n, h); }
-static inline _Trusted size_t juliet_decodeHexWChars(unsigned char *__counted_by(n) b __attribute__((noescape)), size_t n, const wchar_t *__null_terminated h __attribute__((noescape))) { return decodeHexWChars(b, n, h); }
+__unsafe static inline void juliet_printLine(const char *__null_terminated s __attribute__((noescape))) { printLine(s); }
+__unsafe static inline void juliet_printWLine(const wchar_t *__null_terminated s __attribute__((noescape))) { printWLine(s); }
+__unsafe static inline void juliet_printStructLine(const twoIntsStruct *s) { printStructLine(s); }
+__unsafe static inline void juliet_printBytesLine(const unsigned char *__counted_by(n) b __attribute__((noescape)), size_t n) { printBytesLine(b, n); }
+__unsafe static inline size_t juliet_decodeHexChars(unsigned char *__counted_by(n) b __attribute__((noescape)), size_t n, const char *__null_terminated h __attribute__((noescape))) { return decodeHexChars(b, n, h); }
+__unsafe static inline size_t juliet_decodeHexWChars(unsigned char *__counted_by(n) b __attribute__((noescape)), size_t n, const wchar_t *__null_terminated h __attribute__((noescape))) { return decodeHexWChars(b, n, h); }
 /* For a buffer rather than a string (juliet-port.ts rule v): the conversion
  * to a string, with its search for the terminator inside the buffer's bounds,
  * happens in this call, so nothing can change the buffer between the check
  * and the print. No terminator in bounds traps here, as it did at the call. */
-static inline _Trusted void juliet_printBufLine(const char *__bidi_indexable s __attribute__((noescape))) { printLine(s); }
-static inline _Trusted void juliet_printWBufLine(const wchar_t *__bidi_indexable s __attribute__((noescape))) { printWLine(s); }
+__unsafe static inline void juliet_printBufLine(const char *__bidi_indexable s __attribute__((noescape))) { printLine(s); }
+__unsafe static inline void juliet_printWBufLine(const wchar_t *__bidi_indexable s __attribute__((noescape))) { printWLine(s); }
 #define printLine juliet_printLine
 #define printWLine juliet_printWLine
 #define printBufLine juliet_printBufLine
