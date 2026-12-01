@@ -134,7 +134,7 @@ function port(text: string, file: string, caseText: string): string {
     return o || n ? `${fn}(${p}${n ? " _Nullable" : ""}${o ? " _Owned" : ""} data)` : m;
   });
   text = text.replace(new RegExp(`\\(\\*funcPtr\\) \\(((?:const )?\\w+ ${P})\\) = (\\w+);`, "g"), (_m, p, fn) =>
-    `(*funcPtr) (${p}${checks.has(fn) && !off.has("k") ? " _Nullable" : ""})${owns.has(fn) && !off.has("j") ? " _Takes(1)" : ""} = ${fn};`);
+    `(*funcPtr) (${p}${checks.has(fn) && !off.has("k") ? " _Nullable" : ""}${owns.has(fn) && !off.has("j") ? " _Owned" : ""}) = ${fn};`);
   // (l) Variants 08, 11 and 17 set the data under a condition no compiler can
   // see through (a call's result, a loop's first iteration). Declare it
   // initialized; bad() then overwrites it with its buggy value as before. A
