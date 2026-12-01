@@ -5695,6 +5695,58 @@ static const Expr *isSimpleArrayDecayOperand(const Expr *E) {
   return SubExpr;
 }
 
+// Safe C: a subscript GEP whose byte offset is a constant in [0, 2^32) gets
+// 'nuw'. It is emitted before its bounds checks, so 'inbounds' would be
+// wrong (an out-of-bounds index would make the checks compare poison), but
+// it cannot wrap: no object a Safe C pointer can point into is within 4 GiB
+// of the top of the address space (user space ends far below 2^63, and
+// integer-to-pointer casts need '__unsafe'). With 'nuw', ConstraintElimination
+// sees that o[7] passing its checks implies o[1] through o[6] pass theirs.
+static llvm::GEPNoWrapFlags safeCConstantGEPFlags(CodeGenFunction &CGF,
+                                                  llvm::Type *elemType,
+                                                  ArrayRef<llvm::Value *> indices) {
+  if (!CGF.getLangOpts().SafeC)
+    return llvm::GEPNoWrapFlags::none();
+  const llvm::DataLayout &DL = CGF.CGM.getDataLayout();
+  llvm::SmallVector<llvm::Value *, 4> Idx(indices);
+  for (llvm::Value *V : Idx) {
+    auto *C = dyn_cast<llvm::ConstantInt>(V);
+    if (!C || C->isNegative() || C->getValue().getActiveBits() > 32)
+      return llvm::GEPNoWrapFlags::none();
+  }
+  llvm::APInt Off(DL.getIndexTypeSizeInBits(CGF.Builder.getPtrTy()), 0);
+  if (!elemType->isSized())
+    return llvm::GEPNoWrapFlags::none();
+  // Sum the offset by hand: the first index scales the element type, the
+  // rest step into it (arrays and structs).
+  llvm::Type *Ty = elemType;
+  for (unsigned I = 0; I != Idx.size(); ++I) {
+    uint64_t K = cast<llvm::ConstantInt>(Idx[I])->getZExtValue();
+    if (I == 0) {
+      Off += llvm::APInt(Off.getBitWidth(), K) *
+             DL.getTypeAllocSize(Ty).getFixedValue();
+      continue;
+    }
+    if (auto *ST = dyn_cast<llvm::StructType>(Ty)) {
+      if (K >= ST->getNumElements())
+        return llvm::GEPNoWrapFlags::none();
+      Off += DL.getStructLayout(ST)->getElementOffset(K).getFixedValue();
+      Ty = ST->getElementType(K);
+    } else if (auto *AT = dyn_cast<llvm::ArrayType>(Ty)) {
+      Ty = AT->getElementType();
+      Off += llvm::APInt(Off.getBitWidth(), K) *
+             DL.getTypeAllocSize(Ty).getFixedValue();
+    } else {
+      return llvm::GEPNoWrapFlags::none();
+    }
+    if (Off.getActiveBits() > 32)
+      return llvm::GEPNoWrapFlags::none();
+  }
+  if (Off.getActiveBits() > 32)
+    return llvm::GEPNoWrapFlags::none();
+  return llvm::GEPNoWrapFlags::noUnsignedWrap();
+}
+
 static llvm::Value *emitArraySubscriptGEP(CodeGenFunction &CGF,
                                           llvm::Type *elemType,
                                           llvm::Value *ptr,
@@ -5711,7 +5763,8 @@ static llvm::Value *emitArraySubscriptGEP(CodeGenFunction &CGF,
                                       CodeGenFunction::NotSubtraction, loc,
                                       name);
   } else {
-    return CGF.Builder.CreateGEP(elemType, ptr, indices, name);
+    return CGF.Builder.CreateGEP(elemType, ptr, indices, name,
+                                 safeCConstantGEPFlags(CGF, elemType, indices));
   }
 }
 
@@ -5733,7 +5786,9 @@ static Address emitArraySubscriptGEP(CodeGenFunction &CGF, Address addr,
                                       CodeGenFunction::NotSubtraction, loc,
                                       align, name);
   } else {
-    return CGF.Builder.CreateGEP(addr, indices, elementType, align, name);
+    return CGF.Builder.CreateGEP(
+        addr, indices, elementType, align, name,
+        safeCConstantGEPFlags(CGF, addr.getElementType(), indices));
   }
 }
 
