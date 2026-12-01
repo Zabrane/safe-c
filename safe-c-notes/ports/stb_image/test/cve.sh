@@ -16,7 +16,7 @@ asan="/usr/bin/clang -fsanitize=address -fno-omit-frame-pointer -O1 -g -w -Wno-n
 export ASAN_OPTIONS=detect_leaks=0
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
-fail=0
+fail=0; repro=0; asan_n=0; traps=0; rejects=0; mutants=0
 
 # build NAME HEADER: the cve driver around HEADER's stb_image, with ASan
 build_orig() { $asan -DSTB_H="\"$2\"" -c test/impl.c -o "$out/$1.o" && $asan test/cve.c "$out/$1.o" -o "$out/$1"; }
@@ -48,6 +48,7 @@ while read -r cve file mode args; do
   p=$(outcome "$out/port" $mode "test/cve/$file" $args)
   printf '%-15s original: %-35s port: %s\n' "$cve" "$o" "$p"
   if [ "$o" != "$p" ] || echo "$o" | grep -q 'ASan\|trap\|exit'; then echo "  FAIL: $cve"; fail=1; fi
+  repro=$((repro + 1))
 done <<'EOF'
 CVE-2021-28021 cve-2021-28021.jpg load 0
 CVE-2022-28041 cve-2022-28041.jpg load 0
@@ -82,6 +83,10 @@ check() {
     p="does not compile: $(grep -m1 'error:' "$out/p$cve.bin.log" | sed 's/.*error: //' | cut -c1-90)"
   fi
   printf '%-15s %s\n   original: %s\n   port:     %s\n' "$cve" "$what" "$o" "$p"
+  mutants=$((mutants + 1))
+  echo "$o" | grep -q '^ASan' && asan_n=$((asan_n + 1))
+  echo "$p" | grep -q '^Safe C trap' && traps=$((traps + 1))
+  echo "$p" | grep -q '^does not compile' && rejects=$((rejects + 1))
   # trap-blind: the write stays inside one struct, where ASan cannot see it
   [ "$expect" = trap-blind ] || echo "$o" | grep -q '^ASan' || { echo "  FAIL: ASan finds nothing in the original"; fail=1; }
   case $expect in
@@ -111,4 +116,4 @@ check CVE-2023-45664 "the decode buffer freed twice (45664 and 45666 are double 
   's/   \/\/ free temp decode buffer\n   STBI_FREE\(_Take\(g->out\)\);/   STBI_FREE(g->out); STBI_FREE(g->out);/' \
   reject gif test/images/gif-static.gif 4
 
-[ $fail = 0 ] && echo "CVEs: as above" || { echo "CVEs: FAILED"; exit 1; }
+[ $fail = 0 ] && echo "CVEs: $repro reproducers decode or fail the same in both, with no memory error; $mutants bugs put back: ASan sees $asan_n in the original, Safe C traps on $traps and rejects $rejects at compile time" || { echo "CVEs: FAILED"; exit 1; }

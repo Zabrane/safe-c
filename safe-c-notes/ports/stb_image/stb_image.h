@@ -3495,10 +3495,14 @@ static void stbi__resample_row_h_2(stbi_uc *__indexable out, const stbi_uc *__in
 
 #define stbi__div16(x) ((stbi_uc) ((x) >> 4))
 
-static void stbi__resample_row_hv_2(stbi_uc *__indexable out, const stbi_uc *__indexable in_near, const stbi_uc *__indexable in_far, int w, int hs)
+static void stbi__resample_row_hv_2(stbi_uc *__indexable out_row, const stbi_uc *__indexable near_row, const stbi_uc *__indexable far_row, int w, int hs)
 {
    // need to generate 2x2 samples for every one in input
    int i,t0,t1;
+   // (Safe C port: the rows, checked once, so the loop needs no checks)
+   _Slice(stbi_uc, out, out_row, 0, 2*w);
+   _Slice(const stbi_uc, in_near, near_row, 0, w);
+   _Slice(const stbi_uc, in_far, far_row, 0, w);
    if (w == 1) {
       out[0] = out[1] = stbi__div4(3*in_near[0] + in_far[0] + 2);
       return;
@@ -3650,10 +3654,15 @@ static void stbi__resample_row_generic(stbi_uc *__indexable out, const stbi_uc *
 // this is a reduced-precision calculation of YCbCr-to-RGB introduced
 // to make sure the code produces the same results in both SIMD and scalar
 #define stbi__float2fixed(x)  (((int) ((x) * 4096.0f + 0.5f)) << 8)
-static void stbi__YCbCr_to_RGB_row(stbi_uc *__indexable out, const stbi_uc *__indexable y, const stbi_uc *__indexable pcb, const stbi_uc *__indexable pcr, int count, int step)
+static void stbi__YCbCr_to_RGB_row(stbi_uc *__indexable out_row, const stbi_uc *__indexable y_row, const stbi_uc *__indexable pcb_row, const stbi_uc *__indexable pcr_row, int count, int step)
 {
    int i;
+   // (Safe C port: the input rows are checked once, and each pixel's 4 bytes once)
+   _Slice(const stbi_uc, y, y_row, 0, count);
+   _Slice(const stbi_uc, pcb, pcb_row, 0, count);
+   _Slice(const stbi_uc, pcr, pcr_row, 0, count);
    for (i=0; i < count; ++i) {
+      _Slice(stbi_uc, out, out_row, i*step, 4);
       int y_fixed = (y[i] << 20) + (1<<19); // rounding
       int r,g,b;
       int cr = pcr[i] - 128;
@@ -3671,7 +3680,6 @@ static void stbi__YCbCr_to_RGB_row(stbi_uc *__indexable out, const stbi_uc *__in
       out[1] = (stbi_uc)g;
       out[2] = (stbi_uc)b;
       out[3] = 255;
-      out += step;
    }
 }
 

@@ -20,6 +20,7 @@ ulimit -s 65520
 # cJSON.c under ownership (its tests include a test framework, so they run without).
 "$safec" -fsafe-c -w -isysroot "$sdk" -fsyntax-only "$here/cjson/cJSON.c" || { echo "cJSON.c: ownership errors"; fail=1; }
 "$safec" -fsafe-c -w -isysroot "$sdk" -fsyntax-only "$here/parson/parson.c" || { echo "parson.c: ownership errors"; fail=1; }
+"$safec" -fsafe-c -w -isysroot "$sdk" -fsyntax-only "$here/stb_image/stb_image.c" || { echo "stb_image.c: ownership errors"; fail=1; }
 for t in "$here"/../../safe-c-std/tests/*.c "$here"/../../safe-c-std/programs/*.c; do
   "$safec" -fsafe-c -w -isysroot "$sdk" -fsyntax-only "$t" || { echo "$t: ownership errors"; fail=1; }
 done
@@ -129,5 +130,13 @@ for spec in "${configs[@]}"; do
   name=${spec%%|*}
   r=$(CONFIG=$name SAFEC="$safec" bash "$here/zlib/test/run.sh" 5000 2>&1) &&
     echo "$r" | sed "s/^/zlib $name: /" || { echo "zlib $name: FAILED"; echo "$r" | tail -5; fail=1; }
+done
+# stb_image: PNG, JPEG, BMP and GIF decoding against the pristine copy in
+# orig/: valid images, mutated ones (a trap must be where ASan finds a memory
+# error in the original), and the CVEs (test/cve.sh). Once per configuration.
+for spec in "${configs[@]}"; do
+  name=${spec%%|*}
+  r=$(CONFIG=$name SAFEC="$safec" bash "$here/stb_image/test/run.sh" 3000 2>&1) &&
+    echo "$r" | grep -v "^CVE-\|^   " | sed "s/^/stb_image $name: /" || { echo "stb_image $name: FAILED"; echo "$r" | tail -5; fail=1; }
 done
 exit $fail
