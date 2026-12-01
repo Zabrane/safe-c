@@ -27,20 +27,9 @@ struct jpeg_error_mgr *jpeg_std_error(struct jpeg_error_mgr *err);
    contract here can require, and without it libjpeg follows a null pointer
    (memory round 13). The small '_Trusted' function that sets err calls it
    too, so one place promises both. */
-void jpeg_destroy_decompress(j_decompress_ptr cinfo);
-
-/* :990 "Data source and destination managers: memory buffers." cinfo keeps
-   inbuffer and reads it again in jpeg_read_header and later calls, so only
-   storage that lasts the whole program (a global array, a string literal)
-   is accepted. */
-void jpeg_mem_src(j_decompress_ptr cinfo,
-                  const unsigned char *_Static __sized_by(insize) inbuffer,
-                  unsigned long insize);
-
-/* :1063 "read start of JPEG datastream to see what's there"; fills cinfo's
-   image_width, image_height, num_components. Returns JPEG_HEADER_OK etc. */
-int jpeg_read_header(j_decompress_ptr cinfo, boolean require_image);
-
-/* :1075 :1093 start and end of decompression: numbers and cinfo's own state. */
-boolean jpeg_start_decompress(j_decompress_ptr cinfo);
-boolean jpeg_finish_decompress(j_decompress_ptr cinfo);
+/* Every call that takes the decompressor is left out too: each needs one
+   jpeg_CreateDecompress made first, and libjpeg follows a null pointer in a
+   struct that was never created (contract review 2026-11-30, a zeroed cinfo
+   passed to jpeg_mem_src). The '_Trusted' function that creates it drives it:
+   jpeg_mem_src, jpeg_read_header, jpeg_start_decompress,
+   jpeg_finish_decompress and jpeg_destroy_decompress. */

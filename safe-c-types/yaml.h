@@ -52,7 +52,9 @@ int yaml_parser_load(yaml_parser_t *parser, yaml_document_t *document);
 void yaml_document_delete(yaml_document_t *document);
 
 /* :862 :881 nodes belong to the document ("valid until any of the functions
-   modifying the documents are called"), so a result is a borrow of the
-   document; NULL "if node_id is out of range" / "if the document is empty". */
-yaml_node_t *_Nullable yaml_document_get_node(yaml_document_t *document, int index);
-yaml_node_t *_Nullable yaml_document_get_root_node(yaml_document_t *document);
+   modifying the documents are called"), and yaml_document_delete frees them
+   through a plain pointer, so a borrow of the document outlived it (contract
+   review 2026-11-30): a result lasts until the next call. NULL "if node_id is
+   out of range" / "if the document is empty". */
+yaml_node_t *_Until_next_call _Nullable yaml_document_get_node(yaml_document_t *document, int index);
+yaml_node_t *_Until_next_call _Nullable yaml_document_get_root_node(yaml_document_t *document);
