@@ -235,6 +235,30 @@ function port(text: string, file: string, caseText: string): string {
       });
     return storage.length ? `${head}\n{\n${storage.join("\n")}\n${b}\n}` : fn;
   });
+  // (w) CWE 124/127's heap cases malloc dataBuffer in an inner block, point
+  // data into it, and leak it ("data may not point to location returned by
+  // malloc() so can't safely call free() on it"). Safe C rejects the leak, so
+  // the buffer is declared at the function's top and freed by its own name
+  // when the function ends, after every use of data. The bad read or write
+  // through data happens before that, unchanged.
+  if (!off.has("w") && /CWE12[47]_/.test(file)) text = text.replace(/^(\w[^\n;]*\))\n\{\n([\s\S]*?)\n\}/gm, (fn, head, body) => {
+    const m = body.match(/^ {8}((?:\w+) \*_Owned _Nullable) dataBuffer = /m);
+    if (!m || /\bfree\(dataBuffer\)/.test(body)) return fn;
+    bump("bufferFrees");
+    const b = body.replace(/^( {8})(?:\w+) \*_Owned _Nullable dataBuffer = /m, "$1dataBuffer = ");
+    return `${head}\n{\n    ${m[1]} dataBuffer = NULL;\n${b}\n    free(dataBuffer); /* ported: Safe C rejects the leak */\n}`;
+  });
+  // (v) In the bounds CWEs, printLine(data) prints a writable buffer, not a
+  // string: Safe C rejects checking its terminator at the call, since the
+  // callee could change it after the check. Print it as a buffer
+  // (juliet_rand.h), which checks inside the call, against the same bounds.
+  // A buffer with no terminator in bounds (the over-read bugs) still traps.
+  if (!off.has("v") && /CWE12[124-7]_/.test(file))
+    text = text.replace(/\bprint(W?)Line\(((?:\((?:char|wchar_t) \*\))?([\w.>-]+))\)/g, (m, w, arg, name) => {
+      const v = name.replace(/^.*(?:\.|->)/, "");
+      if (new RegExp(`const (?:char|wchar_t) \\*[^;(]*\\b${v}\\b`).test(text) && !/charFirst/.test(v)) return m;
+      bump("bufPrints"); return `print${w}BufLine(${arg})`;
+    });
   // (b) strcpy/strcat/wcscpy/wcscat: checked copies that trap (juliet_port.h).
   // The header also holds the constant flags of (f), so every file includes it.
   if (/\b(strcpy|strcat|wcscpy|wcscat|strncat|wcsncat|strncpy|wcsncpy)\s*\(/.test(text)) stats.strfns++;

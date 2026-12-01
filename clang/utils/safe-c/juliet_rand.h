@@ -36,8 +36,16 @@ static inline _Trusted void juliet_printStructLine(const twoIntsStruct *s) { pri
 static inline _Trusted void juliet_printBytesLine(const unsigned char *__counted_by(n) b __attribute__((noescape)), size_t n) { printBytesLine(b, n); }
 static inline _Trusted size_t juliet_decodeHexChars(unsigned char *__counted_by(n) b __attribute__((noescape)), size_t n, const char *__null_terminated h __attribute__((noescape))) { return decodeHexChars(b, n, h); }
 static inline _Trusted size_t juliet_decodeHexWChars(unsigned char *__counted_by(n) b __attribute__((noescape)), size_t n, const wchar_t *__null_terminated h __attribute__((noescape))) { return decodeHexWChars(b, n, h); }
+/* For a buffer rather than a string (juliet-port.ts rule v): the conversion
+ * to a string, with its search for the terminator inside the buffer's bounds,
+ * happens in this call, so nothing can change the buffer between the check
+ * and the print. No terminator in bounds traps here, as it did at the call. */
+static inline _Trusted void juliet_printBufLine(const char *__bidi_indexable s __attribute__((noescape))) { printLine(s); }
+static inline _Trusted void juliet_printWBufLine(const wchar_t *__bidi_indexable s __attribute__((noescape))) { printWLine(s); }
 #define printLine juliet_printLine
 #define printWLine juliet_printWLine
+#define printBufLine juliet_printBufLine
+#define printWBufLine juliet_printWBufLine
 #define printStructLine juliet_printStructLine
 #define printBytesLine juliet_printBytesLine
 #define decodeHexChars juliet_decodeHexChars
