@@ -74,6 +74,11 @@ the fixed version must run clean and the buggy one must still be caught:
 - The heap cases of 124 and 127 leak their buffer on purpose; it is freed by its own name
   when the function ends, after every use. Variant 15 (a switch on a constant) starts the
   data set, as 08, 11 and 17 do.
+- Variant 45 carries data in a global between functions. In the buffer classes (121, 122, 124, 126,
+  127, 369) that global is `_Thread_local` and `_Unchecked`, and it is read into a local inside
+  `__unsafe` (720 files). The `__unsafe` lifts only the rule on globals that hold pointers; the
+  pointer keeps its bounds, so the overflow is still checked where it happens. This is the one
+  escape hatch in case code.
 - `atoi` becomes `strtol` (1,932 calls): `atoi` is undefined for a number out of range, so
   Safe C rejects it.
 - In the fixed versions of 415 and 416, the data Juliet leaves allocated ("Possible memory
