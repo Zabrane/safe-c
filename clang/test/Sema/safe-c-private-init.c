@@ -1,0 +1,25 @@
+// A '_Private' struct's fields are set only by its '_Trusted' functions, also
+// through a braced list or compound literal (Fable review 2026-12-01: a list
+// handed a thread handle a forged run).
+// RUN: %clang_cc1 -mllvm -safe-c-redeclared=false -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
+// RUN:   -fnullability-default=nonnull -include safec.h -verify %s
+
+struct run { int x; };
+struct _Private handle { struct run *_Nullable run; int result; };
+struct outer { int k; struct handle h; };
+
+_Trusted void handle_init(struct handle *h, struct run *_Nullable r) {
+  *h = (struct handle){ .run = r, .result = 0 };
+}
+
+void lists(struct run *r) {
+  struct handle a = { .run = r };          // expected-error {{'run' is a field of 'handle', which is '_Private'}}
+  struct handle b = { .result = 3 };       // expected-error {{'result' is a field of 'handle', which is '_Private'}}
+  struct outer o = { 1, r, 3 };            // expected-error {{'run' is a field of 'handle', which is '_Private'}}
+  struct handle c;
+  c = (struct handle){ .result = 1 };      // expected-error {{'result' is a field of 'handle', which is '_Private'}}
+  struct handle z = {};
+  struct outer p = { .k = 2 };
+  handle_init(&z, r);
+  (void)a; (void)b; (void)o; (void)c; (void)p;
+}

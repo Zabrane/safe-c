@@ -1004,6 +1004,21 @@ namespace {
 class PointerKindChecker : public RecursiveASTVisitor<PointerKindChecker> {
   Sema &S;
 
+  static bool isPrivateRecord(const RecordDecl *RD) {
+    return llvm::any_of(RD->specific_attrs<AnnotateAttr>(),
+                        [](const AnnotateAttr *A) {
+                          return A->getAnnotation() == "safec_private";
+                        });
+  }
+  bool inTrustedFunction() const {
+    const FunctionDecl *Cur = S.getCurFunctionDecl();
+    return Cur && llvm::any_of(Cur->redecls(), [](const FunctionDecl *D) {
+             return llvm::any_of(D->specific_attrs<AnnotateAttr>(),
+                                 [](const AnnotateAttr *A) {
+                                   return A->getAnnotation() == "safec_trusted";
+                                 });
+           });
+  }
 
 public:
   // The function body being checked, if any (null for global initializers).
@@ -1213,6 +1228,20 @@ public:
   void checkListCopies(const InitListExpr *L, unsigned Depth = 0) {
     if (!L || Depth > 16)
       return;
+    // A '_Private' struct's fields are also set by a braced list or compound
+    // literal ('{ .run = fake }'), with no member expression (Fable review
+    // 2026-12-01, t3c). Fields the list leaves out are zeroed, as by '= {}'.
+    if (const RecordDecl *RD = L->getType()->getAsRecordDecl();
+        RD && isPrivateRecord(RD) && !inTrustedFunction())
+      for (const FieldDecl *F : RD->fields()) {
+        const Expr *I = F->getFieldIndex() < L->getNumInits()
+                            ? L->getInit(F->getFieldIndex())
+                            : nullptr;
+        if (I && !isa<ImplicitValueInitExpr>(I)) {
+          S.SafeCDiag(I->getBeginLoc(), "private-field") << F << RD;
+          break;
+        }
+      }
     for (const Expr *I : L->inits()) {
       if (!I)
         continue;
@@ -1619,20 +1648,8 @@ public:
     // attack 2026-11-29, g79-g81, g91: the spawner read and freed the running
     // thread's data through its handle).
     if (const auto *F = dyn_cast<FieldDecl>(E->getMemberDecl());
-        F && llvm::any_of(F->getParent()->specific_attrs<AnnotateAttr>(),
-                          [](const AnnotateAttr *A) {
-                            return A->getAnnotation() == "safec_private";
-                          })) {
-      const FunctionDecl *Cur = S.getCurFunctionDecl();
-      bool Trusted = Cur && llvm::any_of(Cur->redecls(), [](const FunctionDecl *D) {
-                       return llvm::any_of(D->specific_attrs<AnnotateAttr>(),
-                                           [](const AnnotateAttr *A) {
-                                             return A->getAnnotation() == "safec_trusted";
-                                           });
-                     });
-      if (!Trusted)
-        S.SafeCDiag(E->getExprLoc(), "private-field") << F << F->getParent();
-    }
+        F && isPrivateRecord(F->getParent()) && !inTrustedFunction())
+      S.SafeCDiag(E->getExprLoc(), "private-field") << F << F->getParent();
     if (!E->isArrow() &&
         E->getBase()->IgnoreParenImpCasts()->getType()->isAtomicType())
       S.SafeCDiag(E->getExprLoc(), "atomic-member");
