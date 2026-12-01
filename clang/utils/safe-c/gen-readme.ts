@@ -38,7 +38,7 @@ function annotations(): string {
 
 // The saved run the docs report, and whether it is of the suite as written or
 // after clang/utils/safe-c/juliet-port.ts (listed in results.md).
-const RUN_FILE = "juliet-port8-2026-11-30.json";
+const RUN_FILE = "juliet-port9-2026-12-01.json";
 const PORTED = true;
 
 // How Rust catches each bug class, and which saved run holds Safe C's result.
@@ -90,7 +90,7 @@ function summary(): string {
     `| Null, double free, use after free | **${n(ct.c)} of ${n(ct.n)}** | compile time, as in Rust |`,
     `| Out of bounds, divide by zero, that the harness can make happen | **${n(caught)} of ${n(runnable)}** | at the bad access |`,
     ``,
-    `Not counted: ${n(rt.inputMiss)} need an input the harness does not give (a random value, a file, a socket), and ${n(rt.excused)} are not bugs on this target (32-bit-only overflows, floating-point division, buffers that stay terminated). ${n(ct.all + rt.all - ct.n - rt.n)} cases do not build after porting: the porter has not caught up with rules added since 2026-11-24, when 6,773 cases built. Every trap counted is one of Safe C's own checks (the harness tells them from the platform's).`,
+    `Not counted: ${n(rt.inputMiss)} need an input the harness does not give (a random value, a file, a socket), and ${n(rt.excused)} are not bugs on this target (32-bit-only overflows, floating-point division, buffers that stay terminated). ${n(ct.all + rt.all - ct.n - rt.n)} cases do not build after porting: they use idioms Safe C has no rule for yet (an array of borrowed pointers, a pointer to a borrowed pointer that the callee frees, a library struct copied as bytes, wide-format printing), or set data only on one path. Every trap counted is one of Safe C's own checks (the harness tells them from the platform's).`,
     ``,
     `A case counts only when Safe C gives a compile error or traps at the bug. [Full table, the port and the exclusions](safe-c-docs/results.md).`,
   ].join("\n");

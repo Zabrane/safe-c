@@ -214,14 +214,14 @@ Ported libraries: jsmn, inih, parson, puff (zlib's reference inflate) and cJSON 
 ## Juliet
 
 <!-- generated:summary -->
-**None missed** among the cases that build after porting. On a ported copy of NIST's Juliet suite, 6,045 of 11,522 cases in 10 bug classes (those whose fixed version builds after porting):
+**None missed** among the cases that build after porting. On a ported copy of NIST's Juliet suite, 8,330 of 11,522 cases in 10 bug classes (those whose fixed version builds after porting):
 
 | Bugs | Caught | When |
 |---|---|---|
-| Null, double free, use after free | **600 of 600** | compile time, as in Rust |
-| Out of bounds, divide by zero, that the harness can make happen | **5,145 of 5,145** | at the bad access |
+| Null, double free, use after free | **645 of 645** | compile time, as in Rust |
+| Out of bounds, divide by zero, that the harness can make happen | **7,371 of 7,371** | at the bad access |
 
-Not counted: 120 need an input the harness does not give (a random value, a file, a socket), and 180 are not bugs on this target (32-bit-only overflows, floating-point division, buffers that stay terminated). 5,477 cases do not build after porting: the porter has not caught up with rules added since 2026-11-24, when 6,773 cases built. Every trap counted is one of Safe C's own checks (the harness tells them from the platform's).
+Not counted: 120 need an input the harness does not give (a random value, a file, a socket), and 194 are not bugs on this target (32-bit-only overflows, floating-point division, buffers that stay terminated). 3,192 cases do not build after porting: they use idioms Safe C has no rule for yet (an array of borrowed pointers, a pointer to a borrowed pointer that the callee frees, a library struct copied as bytes, wide-format printing), or set data only on one path. Every trap counted is one of Safe C's own checks (the harness tells them from the platform's).
 
 A case counts only when Safe C gives a compile error or traps at the bug. [Full table, the port and the exclusions](safe-c-docs/results.md).
 <!-- end generated:summary -->
