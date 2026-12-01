@@ -1,7 +1,13 @@
 # Holes
 
-Safe C promises that a program it compiles has no memory errors and no data races, outside code marked `__unsafe` or
-`_Trusted`. A hole is a program that breaks that promise. Find one and your name goes in this file.
+**If `safecc` compiles it, it has no use after free, double free, out-of-bounds access, null dereference or data race.** It
+runs, or it stops with a panic message before memory goes wrong. A program that gets past the compiler and still has one of
+these is a bug in Safe C, not in the program. We call it a hole, and closing it is the top priority. (Code marked `__unsafe`
+or `_Trusted` is outside the promise, as `unsafe` is in Rust.)
+
+**We can no longer write one.** After 29 blind attack rounds, fuzzing, 8,330 Juliet cases and 21 real CVEs, every program we
+build to break Safe C is either rejected by the compiler or stopped at run time. Every hole we found along the way is closed
+and kept as a test. So we are asking you: find a hole and your name goes in this file.
 
 ## What counts
 

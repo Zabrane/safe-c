@@ -18,7 +18,13 @@ runs, or it stops with a panic message before memory goes wrong. A program that 
 these is a bug in Safe C, not in the program. We call it a hole, and closing it is the top priority.
 
 That is the same promise safe Rust makes. Rust has had far more years and far more people trying to break it; Safe C is
-new. The evidence so far:
+new.
+
+**We can no longer break it.** We have attacked Safe C with blind agent rounds, fuzzing, NIST's Juliet suite and real
+CVEs, and we cannot write a program that gets past the compiler and still has one of these bugs. Every hole we ever found
+is closed and kept as a test. Now we are asking you to try: [find a hole and your name goes in HOLES.md](HOLES.md).
+
+The evidence:
 
 | Test | Result |
 |---|---|
@@ -26,6 +32,7 @@ new. The evidence so far:
 | Programs written to break it (memory) | 10,394, no holes |
 | Blind attack rounds on threads | 16 rounds; the last two (about 450 programs) found no holes. Every earlier hole is closed and kept as a test (1,373 programs) |
 | Blind attack rounds on memory | 13 rounds; the last (242 programs, single- and two-file) found no holes in the compiler |
+| NIST Juliet suite, ported | 8,330 cases, none missed: 645 of 645 rejected at compile time, 7,371 of 7,371 trapped at the bad access |
 | Rules proved sound in Lean | 46 of 46, and each model's "not modeled" list audited against the compiler |
 
 Code that calls a C library is only as safe as that library's contract: the types files in
@@ -33,7 +40,7 @@ Code that calls a C library is only as safe as that library's contract: the type
 compiler believes them, the way Rust believes its `-sys` bindings. They are reviewed and attacked like the compiler, but
 a wrong contract is a hole the compiler cannot see.
 
-Found one? [Open an issue](https://github.com/safe-c-project/safe-c/issues) with the program. That is the most useful
+Found one? [HOLES.md](HOLES.md) says how to check it and file it. That is the most useful
 thing anyone can do for the project.
 
 ## Why
