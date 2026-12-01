@@ -3241,17 +3241,8 @@ void CodeGenFunction::EmitAggregateCopy(LValue Dest, LValue Src, QualType Ty,
                                     SanitizerHandler::InvalidBuiltin);
     llvm::Value *DP = DestPtr.emitRawPointer(*this);
     llvm::Value *SP = SrcPtr.emitRawPointer(*this);
-    llvm::Value *D = Builder.CreatePtrToInt(DP, IntPtrTy);
-    llvm::Value *S = Builder.CreatePtrToInt(SP, IntPtrTy);
-    llvm::Value *N = Builder.CreateZExtOrTrunc(SizeVal, IntPtrTy);
-    llvm::Value *Ok = Builder.CreateOr(
-        Builder.CreateOr(Builder.CreateICmpULE(Builder.CreateAdd(D, N), S),
-                         Builder.CreateICmpULE(Builder.CreateAdd(S, N), D)),
-        Builder.CreateICmpEQ(D, S));
-    // Whether a local's address escapes is known only once the whole
-    // function is emitted: foldSafeCOverlapChecks() decides then.
-    if (auto *OkI = dyn_cast<llvm::Instruction>(Ok))
-      SafeCOverlapChecks.push_back({OkI, D, S, DP, SP});
+    llvm::Value *Ok = Builder.CreateOr(EmitSafeCRangesApart(DP, SP, SizeVal),
+                                       Builder.CreateICmpEQ(DP, SP));
     EmitTrapCheck(Ok, SanitizerHandler::InvalidBuiltin);
   }
   auto *Inst = Builder.CreateMemCpy(DestPtr, SrcPtr, SizeVal, isVolatile);

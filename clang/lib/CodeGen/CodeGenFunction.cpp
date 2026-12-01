@@ -40,8 +40,6 @@
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/StringExtras.h"
-#include "llvm/Analysis/CaptureTracking.h"
-#include "llvm/Analysis/ValueTracking.h"
 #include "llvm/Frontend/OpenMP/OMPIRBuilder.h"
 #include "llvm/IR/DataLayout.h"
 #include "llvm/IR/Dominators.h"
@@ -56,7 +54,6 @@
 #include "llvm/Support/SipHash.h"
 #include "llvm/Support/xxhash.h"
 #include "llvm/Transforms/Scalar/LowerExpectIntrinsic.h"
-#include "llvm/Transforms/Utils/Local.h"
 #include "llvm/Transforms/Utils/PromoteMemToReg.h"
 #include <optional>
 
@@ -360,62 +357,6 @@ static void EmitIfUsed(CodeGenFunction &CGF, llvm::BasicBlock *BB) {
   delete BB;
 }
 
-// A local whose address never escapes the function (is never stored, passed
-// to a call that may keep it, or turned into an integer other than by these
-// checks) can only be reached through pointers computed from it. So a copy
-// whose other side is not computed from that local cannot overlap it, and
-// its check is dropped. This matters for speed, not only size: the check
-// compares the local's address as an integer, which keeps the local in
-// memory instead of registers (zstd's bitstream state: about half its
-// decode speed, from copies of wide-pointer fields into temporaries).
-void CodeGenFunction::foldSafeCOverlapChecks() {
-  if (SafeCOverlapChecks.empty())
-    return;
-  llvm::SmallPtrSet<const llvm::Value *, 16> Own;
-  for (const SafeCOverlapCheck &C : SafeCOverlapChecks) {
-    Own.insert(C.DestInt);
-    Own.insert(C.SrcInt);
-  }
-  struct Tracker : llvm::CaptureTracker {
-    const llvm::SmallPtrSetImpl<const llvm::Value *> &Own;
-    bool Captured = false;
-    Tracker(const llvm::SmallPtrSetImpl<const llvm::Value *> &Own) : Own(Own) {}
-    void tooManyUses() override { Captured = true; }
-    Action captured(const llvm::Use *U, llvm::UseCaptureInfo) override {
-      if (Own.contains(U->getUser()))
-        return ContinueIgnoringReturn;
-      Captured = true;
-      return Stop;
-    }
-  };
-  llvm::DenseMap<const llvm::AllocaInst *, bool> Escapes;
-  auto Escaped = [&](const llvm::AllocaInst *A) {
-    auto [It, New] = Escapes.try_emplace(A, true);
-    if (New) {
-      Tracker T(Own);
-      llvm::PointerMayBeCaptured(A, &T);
-      It->second = T.Captured;
-    }
-    return It->second;
-  };
-  auto Apart = [&](llvm::Value *P, llvm::Value *Other) {
-    const auto *A = dyn_cast<llvm::AllocaInst>(llvm::getUnderlyingObject(P));
-    if (!A || Escaped(A))
-      return false;
-    // No lookup limit: stopping early would return a pointer computed from
-    // A that is not A itself, and wrongly call the two apart.
-    llvm::SmallVector<const llvm::Value *, 4> Objs;
-    llvm::getUnderlyingObjects(Other, Objs, /*LI=*/nullptr, /*MaxLookup=*/0);
-    return !llvm::is_contained(Objs, A);
-  };
-  for (const SafeCOverlapCheck &C : SafeCOverlapChecks)
-    if (Apart(C.Dest, C.Src) || Apart(C.Src, C.Dest)) {
-      C.Ok->replaceAllUsesWith(Builder.getTrue());
-      llvm::RecursivelyDeleteTriviallyDeadInstructions(C.Ok);
-    }
-  SafeCOverlapChecks.clear();
-}
-
 void CodeGenFunction::FinishFunction(SourceLocation EndLoc) {
   assert(BreakContinueStack.empty() &&
          "mismatched push/pop in break/continue stack!");
@@ -523,8 +464,6 @@ void CodeGenFunction::FinishFunction(SourceLocation EndLoc) {
         &CGM.getModule(), llvm::Intrinsic::localescape);
     CGBuilderTy(CGM, AllocaInsertPt).CreateCall(FrameEscapeFn, EscapeArgs);
   }
-
-  foldSafeCOverlapChecks();
 
   // Remove the AllocaInsertPt instruction, which is just a convenience for us.
   llvm::Instruction *Ptr = AllocaInsertPt;

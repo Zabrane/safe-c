@@ -61,6 +61,7 @@
 #include "llvm/Support/Path.h"
 #include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/xxhash.h"
+#include "llvm/Transforms/Scalar/SafeCOverlapFold.h"
 #include "llvm/Transforms/Utils/SanitizerStats.h"
 
 #include <numeric>
@@ -5318,6 +5319,27 @@ llvm::Function *CodeGenModule::getSafeCPanicAt() {
   B.CreateCall(CGM.getIntrinsic(llvm::Intrinsic::trap))->setDoesNotReturn();
   B.CreateUnreachable();
   return F;
+}
+
+llvm::Value *CodeGenFunction::EmitSafeCRangesApart(llvm::Value *Dest,
+                                                   llvm::Value *Src,
+                                                   llvm::Value *Size) {
+  llvm::Value *D = Builder.CreatePtrToInt(Dest, IntPtrTy);
+  llvm::Value *S = Builder.CreatePtrToInt(Src, IntPtrTy);
+  llvm::Value *N = Builder.CreateZExtOrTrunc(Size, IntPtrTy);
+  llvm::Value *Apart =
+      Builder.CreateOr(Builder.CreateICmpULE(Builder.CreateAdd(D, N), S),
+                       Builder.CreateICmpULE(Builder.CreateAdd(S, N), D));
+  // The ptrtoints keep a local in memory (SROA gives up on them), and whether
+  // the local's address escapes is known only after inlining.
+  // SafeCOverlapFoldPass finds these by the tag and drops the ones that cannot
+  // fail. The tag goes on this 'or' and not on the caller's: once inlining
+  // makes N a constant, the caller's 'N == 0' term folds and its 'or' is
+  // replaced, which would drop the tag. A check that loses it is kept.
+  if (auto *I = dyn_cast<llvm::Instruction>(Apart))
+    I->setMetadata(llvm::SafeCOverlapMDName,
+                   llvm::MDNode::get(getLLVMContext(), {}));
+  return Apart;
 }
 
 void CodeGenFunction::EmitTrapCheck(llvm::Value *Checked,

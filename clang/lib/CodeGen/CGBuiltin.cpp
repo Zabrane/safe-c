@@ -4952,14 +4952,11 @@ RValue CodeGenFunction::EmitBuiltinExpr(const GlobalDecl GD, unsigned BuiltinID,
     if (getLangOpts().SafeC) {
       SanitizerDebugLocation SanScope(this, {SanitizerKind::SO_Builtin},
                                       SanitizerHandler::InvalidBuiltin);
-      Value *D = Builder.CreatePtrToInt(Dest.emitRawPointer(*this), IntPtrTy);
-      Value *S = Builder.CreatePtrToInt(Src.emitRawPointer(*this), IntPtrTy);
-      Value *N = Builder.CreateZExtOrTrunc(SizeVal, IntPtrTy);
-      Value *Apart = Builder.CreateOr(
-          Builder.CreateICmpULE(Builder.CreateAdd(D, N), S),
-          Builder.CreateICmpULE(Builder.CreateAdd(S, N), D));
-      EmitTrapCheck(Builder.CreateOr(Apart, Builder.CreateIsNull(N)),
-                    SanitizerHandler::InvalidBuiltin);
+      Value *Ok = Builder.CreateOr(
+          EmitSafeCRangesApart(Dest.emitRawPointer(*this),
+                               Src.emitRawPointer(*this), SizeVal),
+          Builder.CreateIsNull(SizeVal));
+      EmitTrapCheck(Ok, SanitizerHandler::InvalidBuiltin);
     }
     auto *I = Builder.CreateMemCpy(Dest, Src, SizeVal, false);
     addInstToNewSourceAtom(I, nullptr);

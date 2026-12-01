@@ -2286,14 +2286,11 @@ private:
   /// that says which check failed (its location record).
   llvm::BasicBlock *SafeCPanicBB = nullptr;
   llvm::PHINode *SafeCPanicPhi = nullptr;
-  /// Safe C: the overlap checks on struct copies (EmitAggregateCopy), kept
-  /// so foldSafeCOverlapChecks() can drop the ones that cannot fail.
-  struct SafeCOverlapCheck {
-    llvm::Instruction *Ok;
-    llvm::Value *DestInt, *SrcInt, *Dest, *Src;
-  };
-  llvm::SmallVector<SafeCOverlapCheck, 0> SafeCOverlapChecks;
-  void foldSafeCOverlapChecks();
+  /// Safe C: emits 'D + N <= S || S + N <= D' on the integer addresses of a
+  /// copy's two ranges, tagged for SafeCOverlapFoldPass. The caller ors in
+  /// its own escape ('D == S' or 'N == 0').
+  llvm::Value *EmitSafeCRangesApart(llvm::Value *Dest, llvm::Value *Src,
+                                    llvm::Value *Size);
 
   /// Terminate funclets keyed by parent funclet pad.
   llvm::MapVector<llvm::Value *, llvm::BasicBlock *> TerminateFunclets;
