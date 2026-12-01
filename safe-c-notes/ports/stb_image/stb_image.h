@@ -5243,8 +5243,8 @@ static int stbi__parse_png_file(stbi__context *s, stbi__png *z, int scan, int re
                z->idata_len = idata_limit;
             }
             idata = z->idata;
-            if (!idata) return stbi__err("outofmem", "Out of memory"); // (never: made above)
-            if (!stbi__getn(s, idata+ioff,c.length)) return stbi__err("outofdata","Corrupt PNG");
+            // (Safe C port: an empty IDAT before any data leaves idata null, and reads nothing)
+            if (idata && !stbi__getn(s, idata+ioff,c.length)) return stbi__err("outofdata","Corrupt PNG");
             ioff += c.length;
             break;
          }
@@ -6828,6 +6828,19 @@ static stbi_uc *_Owned _Nullable __indexable stbi__load_gif_main(stbi__context *
       STBI_FREE(g);
       *z = layers;
       return NULL;
+   }
+
+   // trim to the frames, so their bounds are the image's: a write past the
+   // last frame stops the program instead of landing in the spare room
+   if (capacity > totalbytes) {
+      stbi_uc *_Owned _Nullable __indexable fit = STBI_REALLOC_SIZED(_Take(frames), capacity, totalbytes);
+      if (!fit) {
+         STBI_FREE(delay_buf);
+         STBI_FREE(g);
+         *z = layers;
+         return stbi__errpuc("outofmem", "Out of memory");
+      }
+      frames = fit;
    }
 
    if (stbi__vertically_flip_on_load) {
