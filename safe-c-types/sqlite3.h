@@ -56,21 +56,12 @@ int sqlite3_bind_parameter_index(sqlite3_stmt *pStmt,
 
 int sqlite3_column_count(sqlite3_stmt *pStmt);
 int sqlite3_data_count(sqlite3_stmt *pStmt);
-int sqlite3_column_type(sqlite3_stmt *pStmt, int iCol);
-int sqlite3_column_int(sqlite3_stmt *pStmt, int iCol);
-sqlite3_int64 sqlite3_column_int64(sqlite3_stmt *pStmt, int iCol);
-double sqlite3_column_double(sqlite3_stmt *pStmt, int iCol);
-int sqlite3_column_bytes(sqlite3_stmt *pStmt, int iCol);
-
-/* :5638 "valid until a type conversion occurs ..., or until sqlite3_step()
-   or sqlite3_reset() or sqlite3_finalize() is called"; :5548 "always
-   zero-terminated"; NULL for an SQL NULL. To Safe C the result is one byte:
-   a types file cannot add '__null_terminated' to a result the header
-   declares without it (it does for 'const char *', not 'unsigned char *').
-   sqlite3_column_blob is left out: its length comes from another call,
-   which no annotation here can name. */
-const unsigned char *_Nullable
-sqlite3_column_text(sqlite3_stmt *pStmt, int iCol) _Until_next_call;
+/* sqlite3_column_type, _int, _int64, _double, _bytes, _text and _blob are
+   left out: :5488 "If the SQL statement does not currently point to a valid
+   row, or if the column index is out of range, the result is undefined", and
+   no contract can require that the last sqlite3_step returned SQLITE_ROW
+   (contract review 2026-11-30). A '_Trusted' function that steps and reads
+   the row in one place can. */
 
 /* :5215 valid until the statement is finalized or reprepared by
    sqlite3_step, or the next sqlite3_column_name on that column; :5222

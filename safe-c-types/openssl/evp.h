@@ -86,15 +86,12 @@ int EVP_DecryptInit_ex(
    block length for all ciphers". Wrap modes, which write up to a block
    more, need EVP_CIPHER_CTX_FLAG_WRAP_ALLOW set with EVP_CIPHER_CTX_set_flags,
    which is left out. Decryption has "parameters and restrictions ...
-   identical to the encryption operations". */
-int EVP_EncryptUpdate(
-    EVP_CIPHER_CTX *ctx,
-    unsigned char *__counted_by(inl + EVP_MAX_BLOCK_LENGTH) out, int *outl,
-    const unsigned char *__counted_by(inl) in, int inl);
-int EVP_DecryptUpdate(
-    EVP_CIPHER_CTX *ctx,
-    unsigned char *__counted_by(inl + EVP_MAX_BLOCK_LENGTH) out, int *outl,
-    const unsigned char *__counted_by(inl) in, int inl);
+   identical to the encryption operations".
+   EVP_EncryptUpdate and EVP_DecryptUpdate are left out: EVP_EncryptInit(3)
+   "If out and in point to different locations, the two buffers must be
+   disjoint, otherwise the outcome might be undefined", and two counted
+   buffers may overlap (contract review 2026-11-30). A '_Trusted' wrapper
+   that takes one buffer to encrypt in place, or two it owns, can promise it. */
 /* "out which should have sufficient space for one cipher block". */
 int EVP_EncryptFinal_ex(EVP_CIPHER_CTX *ctx,
                         unsigned char *__counted_by(EVP_MAX_BLOCK_LENGTH) out,

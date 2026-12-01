@@ -11,6 +11,14 @@
 #pragma once
 #include_next <curses.h>
 #pragma clang safe_c types
+/* curs_threads(3X): the SDK's ncurses is not built for threads, and wrefresh,
+   wgetch and endwin act on the whole screen, so two threads calling it race
+   inside the library (contract review 2026-11-30). Every call here needs
+   curses_lock, which the program defines once:
+     struct mutex curses_lock = MUTEX_INIT;
+   and takes around its curses calls (a single-threaded program too). */
+#include "mutex.h"
+extern struct mutex curses_lock;
 
 /* initscr(3X): "If errors occur, initscr writes an appropriate error message
    to standard error and exits", else returns stdscr, which lives until the
@@ -21,43 +29,43 @@
    (addstr, refresh, getch ...) name it, so a program keeps the result of
    initscr in a local and calls the window forms (wrefresh, wgetch,
    mvwaddstr ...) on it. */
-WINDOW *_Static initscr(void);
+WINDOW *_Static initscr(void) _Requires(&curses_lock);
 
-int endwin(void);
+int endwin(void) _Requires(&curses_lock);
 
 /* newwin(3X): "Upon successful completion, newwin returns a pointer to the
    new window; otherwise a null pointer". delwin(3X): "deletes the named
    window, freeing all memory associated with it". The caller owns the
    window until then. */
-int delwin(WINDOW *_Owned win);
+int delwin(WINDOW *_Owned win) _Requires(&curses_lock);
 WINDOW *_Owned _Nullable newwin(int nlines, int ncols, int begin_y, int begin_x)
-    __attribute__((malloc(delwin, 1)));
+    __attribute__((malloc(delwin, 1))) _Requires(&curses_lock);
 
 /* Plain int results, the window is only used during the call. */
-int wrefresh(WINDOW *win);
-int wmove(WINDOW *win, int y, int x);
-int cbreak(void);
-int noecho(void);
-int curs_set(int visibility);
-int keypad(WINDOW *win, bool bf);
-int start_color(void);
-int wgetch(WINDOW *win);
+int wrefresh(WINDOW *win) _Requires(&curses_lock);
+int wmove(WINDOW *win, int y, int x) _Requires(&curses_lock);
+int cbreak(void) _Requires(&curses_lock);
+int noecho(void) _Requires(&curses_lock);
+int curs_set(int visibility) _Requires(&curses_lock);
+int keypad(WINDOW *win, bool bf) _Requires(&curses_lock);
+int start_color(void) _Requires(&curses_lock);
+int wgetch(WINDOW *win) _Requires(&curses_lock);
 
-int wclear(WINDOW *win);
-int werase(WINDOW *win);
+int wclear(WINDOW *win) _Requires(&curses_lock);
+int werase(WINDOW *win) _Requires(&curses_lock);
 
 /* addstr(3X): the string is copied to the window; it need not outlive the
    call. The header turns addstr, mvaddstr, waddstr, mvwaddstr, refresh, clear,
    erase, move and getch into macros over the functions here (waddnstr with -1,
    wmove, wrefresh, wclear, werase, wgetch on stdscr), so those are what is
    declared. A 'const char *' is already null-terminated for Safe C. */
-int waddnstr(WINDOW *win, const char *str, int n);
+int waddnstr(WINDOW *win, const char *str, int n) _Requires(&curses_lock);
 
 /* printw(3X): "the printw routines are analogous to printf". The header
    carries the printf attribute only under GCC_PRINTF, so it is added here: a
    format with %s then needs a terminated string. */
-_Trusted int printw(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
-_Trusted int wprintw(WINDOW *win, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
-_Trusted int mvprintw(int y, int x, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
+_Trusted int printw(const char *fmt, ...) __attribute__((format(printf, 1, 2))) _Requires(&curses_lock);
+_Trusted int wprintw(WINDOW *win, const char *fmt, ...) __attribute__((format(printf, 2, 3))) _Requires(&curses_lock);
+_Trusted int mvprintw(int y, int x, const char *fmt, ...) __attribute__((format(printf, 3, 4))) _Requires(&curses_lock);
 _Trusted int mvwprintw(WINDOW *win, int y, int x, const char *fmt, ...)
-    __attribute__((format(printf, 4, 5)));
+    __attribute__((format(printf, 4, 5))) _Requires(&curses_lock);

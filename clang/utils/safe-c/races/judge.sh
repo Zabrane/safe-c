@@ -10,7 +10,7 @@
 # show the oracle sees the races the controls have).
 export SDKROOT=$(xcrun --show-sdk-path) TSAN_OPTIONS=halt_on_error=1:report_signal_unsafe=0
 H=$(cd "$(dirname "$0")" && pwd); R=$(cd "$H/../../../.." && pwd)
-C=${CC_SAFEC:-$R/build.noindex/bin/clang}; RUNS=${RUNS:-3}
+C=${CC_SAFEC:-${SAFEC:-$R/build.noindex/bin/clang}}; RUNS=${RUNS:-3}
 raced() { # binary: 0 if any of RUNS runs reports a race (or use of freed memory)
   for _ in $(seq "$RUNS"); do
     perl -e 'alarm 30; exec @ARGV' "$1" </dev/null >/dev/null 2>"$1.tsan"

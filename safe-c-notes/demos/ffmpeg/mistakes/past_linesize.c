@@ -37,15 +37,21 @@ static unsigned long long sum_rows(struct luma l) {
   return sum;
 }
 
+/* av_frame_get_buffer has no contract (it needs the fields set first, and
+   only once): this function promises both. */
+static int frame_buffers(AVFrame *frame, int format, int w, int h) _Trusted {
+  frame->format = format;
+  frame->width = w;
+  frame->height = h;
+  return av_frame_get_buffer(frame, 0);
+}
+
 int main(void) {
   AVFrame *__single _Owned _Nullable frame = av_frame_alloc();
   if (!frame)
     return 1;
-  frame->format = AV_PIX_FMT_YUV420P;
-  frame->width = 64;
-  frame->height = 48;
   int r = 1;
-  if (av_frame_get_buffer(frame, 0) == 0) {
+  if (frame_buffers(frame, AV_PIX_FMT_YUV420P, 64, 48) == 0) {
     struct luma l = frame_luma(frame);
     printf("sum %llu\n", sum_rows(l));
     r = 0;

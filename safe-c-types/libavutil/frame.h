@@ -12,7 +12,8 @@ AVFrame *_Owned _Nullable av_frame_alloc(void)
    frame fields." The frame itself stays the caller's. */
 void av_frame_unref(AVFrame *frame);
 
-/* frame.h:900 "Allocate new buffer(s) for audio or video data." with format,
-   width and height set first. The buffers belong to the frame (freed by
-   av_frame_unref or av_frame_free); keeps no pointer of the caller's. */
-int av_frame_get_buffer(AVFrame *frame, int align);
+/* av_frame_get_buffer is left out: frame.h:902 needs format, width and height
+   set first, and :910 "if frame already has been allocated, calling this
+   function will leak memory. In addition, undefined behavior can occur",
+   neither of which a contract can require (contract review 2026-11-30). A
+   small '_Trusted' function that sets the fields and calls it once does. */

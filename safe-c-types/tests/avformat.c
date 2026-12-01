@@ -4,6 +4,15 @@
 #include <libavformat/avformat.h>
 #include <stdio.h>
 
+/* av_frame_get_buffer has no contract (it needs the fields set first, and
+   only once): this function promises both. */
+static int frame_buffers(AVFrame *frame, int format, int w, int h) _Trusted {
+  frame->format = format;
+  frame->width = w;
+  frame->height = h;
+  return av_frame_get_buffer(frame, 0);
+}
+
 int main(void) {
   AVFormatContext *__single _Owned _Nullable ic = NULL;
   int r = avformat_open_input(&ic, "/nonexistent/safe-c-test.mp4", NULL, NULL);
@@ -13,10 +22,7 @@ int main(void) {
   AVFrame *__single _Owned _Nullable frame = av_frame_alloc();
   if (!frame)
     return 1;
-  frame->format = AV_PIX_FMT_YUV420P;
-  frame->width = 64;
-  frame->height = 48;
-  if (av_frame_get_buffer(frame, 0) != 0 || frame->linesize[0] < 64)
+  if (frame_buffers(frame, AV_PIX_FMT_YUV420P, 64, 48) != 0 || frame->linesize[0] < 64)
     bad = 1;
   av_frame_unref(frame);
   av_frame_free(&frame);

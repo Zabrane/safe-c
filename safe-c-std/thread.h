@@ -31,23 +31,7 @@
 #include <pthread.h>
 #include <stdlib.h>
 
-#ifndef SAFEC_THREAD_MUTEX
-#define SAFEC_THREAD_MUTEX
-struct _Capability("mutex") mutex {
-  pthread_mutex_t m;
-};
-#define MUTEX_INIT {PTHREAD_MUTEX_INITIALIZER}
-/* The two functions the lock analysis takes on trust: they are what acquiring
-   and releasing mean. */
-__unsafe __attribute__((no_thread_safety_analysis)) static inline void
-mutex_lock(struct mutex *l) _Acquires(l) {
-  pthread_mutex_lock(&l->m);
-}
-__unsafe __attribute__((no_thread_safety_analysis)) static inline void
-mutex_unlock(struct mutex *l) _Releases(l) {
-  pthread_mutex_unlock(&l->m);
-}
-#endif
+#include "mutex.h"
 
 #define THREAD_JOIN_(a, b) a##_##b
 #define THREAD_JOIN(a, b) THREAD_JOIN_(a, b)

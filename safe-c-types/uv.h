@@ -11,6 +11,13 @@
 // below is initialized by libuv and never closed from here.
 #include_next <uv.h>
 #pragma clang safe_c types
+/* libuv is not thread-safe ("This function is not thread safe", loop.rst):
+   two threads on the default loop race inside libuv (contract review
+   2026-11-30). Every call on the loop needs uv_lock, which the program defines
+   once:
+     struct mutex uv_lock = MUTEX_INIT; */
+#include "mutex.h"
+extern struct mutex uv_lock;
 
 /* errors.rst: uv_strerror and uv_err_name "Leaks a few bytes of memory when
    you call it with an unknown error code": the result is never freed. */
@@ -31,12 +38,12 @@ const char *__null_terminated uv_version_string(void) _Until_next_call;
    not reentrant. It must not be called from a callback", which no
    annotation states; callbacks only exist through handles, which are
    registered outside this file. */
-uv_loop_t *_Static _Nullable uv_default_loop(void);
-int uv_run(uv_loop_t *loop, uv_run_mode mode);
-void uv_stop(uv_loop_t *loop);
-int uv_loop_alive(const uv_loop_t *loop);
-uint64_t uv_now(const uv_loop_t *loop);
-void uv_update_time(uv_loop_t *loop);
+uv_loop_t *_Static _Nullable uv_default_loop(void) _Requires(&uv_lock);
+int uv_run(uv_loop_t *loop, uv_run_mode mode) _Requires(&uv_lock);
+void uv_stop(uv_loop_t *loop) _Requires(&uv_lock);
+int uv_loop_alive(const uv_loop_t *loop) _Requires(&uv_lock);
+uint64_t uv_now(const uv_loop_t *loop) _Requires(&uv_lock);
+void uv_update_time(uv_loop_t *loop) _Requires(&uv_lock);
 
 /* uv_buf_t, field for field: base holds len bytes. It is a borrow of the
    caller's memory (misc.rst "The user is responsible for freeing base after

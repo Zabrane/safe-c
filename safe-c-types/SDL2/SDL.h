@@ -17,6 +17,14 @@
 #pragma once
 #include_next <SDL2/SDL.h>
 #pragma clang safe_c types
+/* SDL_events.h:879: SDL_PollEvent may only be called from the thread that set
+   the video mode, and two threads calling it race inside SDL (contract review
+   2026-11-30). It needs sdl_events_lock, which the program defines once:
+     struct mutex sdl_events_lock = MUTEX_INIT;
+   The lock keeps two threads out at once; calling from the video thread is
+   still the program's to do. */
+#include "mutex.h"
+extern struct mutex sdl_events_lock;
 
 /* SDL.h:145 and :224: numbers and global state. */
 int SDL_Init(Uint32 flags);
@@ -31,4 +39,4 @@ const char *SDL_GetError(void) _Until_next_call;
 /* SDL_events.h:900 "event the SDL_Event structure to be filled with the next
    event"; "If event is NULL, it simply returns 1 if there is an event in the
    queue" (:876). Returns 1 or 0. */
-int SDL_PollEvent(SDL_Event *_Nullable event);
+int SDL_PollEvent(SDL_Event *_Nullable event) _Requires(&sdl_events_lock);
