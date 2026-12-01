@@ -24,8 +24,14 @@ new. The evidence so far:
 |---|---|
 | Real CVEs (Magma benchmark), written as Safe C | 21 of 21 bugs blocked, fixed versions run |
 | Programs written to break it (memory) | 10,394, no holes |
-| Blind attack rounds on threads | 11 rounds, 1,065 programs; every hole found was closed and stays a test |
-| Rules proved sound in Lean | 46 of 46 |
+| Blind attack rounds on threads | 16 rounds; the last two (about 450 programs) found no holes. Every earlier hole is closed and kept as a test (1,373 programs) |
+| Blind attack rounds on memory | 13 rounds; the last (242 programs, single- and two-file) found no holes in the compiler |
+| Rules proved sound in Lean | 46 of 46, and each model's "not modeled" list audited against the compiler |
+
+Code that calls a C library is only as safe as that library's contract: the types files in
+[safe-c-types](safe-c-types) say what each function frees, how big each buffer is and what a result points to, and the
+compiler believes them, the way Rust believes its `-sys` bindings. They are reviewed and attacked like the compiler, but
+a wrong contract is a hole the compiler cannot see.
 
 Found one? [Open an issue](https://github.com/safe-c-project/safe-c/issues) with the program. That is the most useful
 thing anyone can do for the project.
