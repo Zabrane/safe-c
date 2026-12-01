@@ -10,15 +10,16 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "DynamicCountPointerAssignmentAnalysis.h"
 #include "CheckExprLifetime.h"
+#include "DynamicCountPointerAssignmentAnalysis.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/DeclObjC.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/ExprObjC.h"
-#include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/IgnoreExpr.h"
+#include "clang/AST/ParentMap.h"
+#include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/TypeBase.h"
 #include "clang/AST/TypeLoc.h"
 #include "clang/Basic/SourceManager.h"
@@ -8225,6 +8226,162 @@ static void CheckMoveOnConstruction(Sema &S, const Expr *InitExpr,
       << FixItHint::CreateRemoval(SourceRange(RParen, RParen));
 }
 
+// Safe C: does a call keep a terminated-string argument passed to \p Parm only
+// for the call? The checked conversion inserted for it holds only while the
+// callee runs. True for a '_Noescape' parameter, for the C library's string
+// readers (whether declared by a system header or by hand), for other system
+// functions except the few that retain their string, and (inferred) for a
+// parameter of a function whose body is already visible in this file and only
+// reads it. \p Seen breaks recursion: a parameter already being inferred is
+// assumed kept only for the call (a greatest fixpoint: a cycle of calls that
+// only pass the pointer along never stores it).
+static bool
+SafeCParmCallScoped(Sema &S, const ParmVarDecl *Parm,
+                    llvm::SmallPtrSetImpl<const ParmVarDecl *> &Seen);
+
+// The use of \p Parm at \p E (a DeclRefExpr in its function's body) only
+// reads it: a comparison, a test, an element read, or an argument to a
+// parameter that is itself call-scoped. Anything else (a return, a store,
+// an initializer, arithmetic, '&', a cast, a variadic argument of a function
+// that is not a known C library reader) may keep it.
+static bool
+SafeCUseOnlyReads(Sema &S, ParentMap &PM, const Expr *E,
+                  llvm::SmallPtrSetImpl<const ParmVarDecl *> &Seen) {
+  const Stmt *Cur = E;
+  const Stmt *P = PM.getParent(Cur);
+  // The DeclRefExpr is an lvalue; reading it is the LValueToRValue cast.
+  while (P && isa<ParenExpr>(P)) {
+    Cur = P;
+    P = PM.getParent(P);
+  }
+  const auto *Read = dyn_cast_or_null<ImplicitCastExpr>(P);
+  if (!Read || Read->getCastKind() != CK_LValueToRValue)
+    return false;
+  Cur = Read;
+  P = PM.getParent(Cur);
+  bool ToBool = false;
+  while (P && (isa<ParenExpr>(P) || isa<ImplicitCastExpr>(P))) {
+    if (const auto *IC = dyn_cast<ImplicitCastExpr>(P)) {
+      if (IC->getCastKind() == CK_PointerToBoolean)
+        ToBool = true;
+      else if (IC->getCastKind() != CK_NoOp &&
+               IC->getCastKind() != CK_BoundsSafetyPointerCast)
+        return false;
+    }
+    Cur = P;
+    P = PM.getParent(P);
+  }
+  if (!P)
+    return false;
+  if (ToBool)
+    return true;
+  if (const auto *BO = dyn_cast<BinaryOperator>(P))
+    return BO->isComparisonOp() || BO->isLogicalOp();
+  if (const auto *UO = dyn_cast<UnaryOperator>(P)) {
+    if (UO->getOpcode() == UO_LNot)
+      return true;
+    if (UO->getOpcode() != UO_Deref)
+      return false;
+  } else if (const auto *AS = dyn_cast<ArraySubscriptExpr>(P)) {
+    if (AS->getBase() != Cur)
+      return false;
+  } else if (const auto *Call = dyn_cast<CallExpr>(P)) {
+    const FunctionDecl *Callee = Call->getDirectCallee();
+    if (!Callee || Call->getCallee() == Cur)
+      return false;
+    for (unsigned I = 0, N = Call->getNumArgs(); I != N; ++I) {
+      if (Call->getArg(I) != Cur)
+        continue;
+      if (I < Callee->getNumParams())
+        return SafeCParmCallScoped(S, Callee->getParamDecl(I), Seen);
+      // A variadic argument: only the C library's readers (printf).
+      return Callee->getIdentifier() && Callee->isExternC() &&
+             llvm::is_contained({"printf", "fprintf", "snprintf", "sprintf",
+                                 "dprintf", "sscanf"},
+                                Callee->getName());
+    }
+    return false;
+  } else {
+    return false;
+  }
+  // An element read (pc[i], *pc): the element must be read, not have its
+  // address taken or be written.
+  const auto *ElemRead =
+      dyn_cast_or_null<ImplicitCastExpr>(PM.getParentIgnoreParens(P));
+  return ElemRead && ElemRead->getCastKind() == CK_LValueToRValue;
+}
+
+static bool
+SafeCParmCallScoped(Sema &S, const ParmVarDecl *Parm,
+                    llvm::SmallPtrSetImpl<const ParmVarDecl *> &Seen) {
+  if (Parm->hasAttr<NoEscapeAttr>())
+    return true;
+  const auto *Callee = dyn_cast_or_null<FunctionDecl>(Parm->getDeclContext());
+  if (!Callee)
+    return false;
+  StringRef Name = Callee->getIdentifier() && Callee->isExternC()
+                       ? Callee->getName()
+                       : StringRef();
+  // These few keep their string.
+  bool Retains = llvm::is_contained(
+      {"strtok", "strtok_r", "strsep", "setenv", "putenv", "setbuf", "setvbuf"},
+      Name);
+  if (Retains)
+    return false;
+  bool LibcReader = llvm::is_contained(
+      {"strlen",      "strnlen", "strcmp",   "strncmp",   "strcasecmp",
+       "strncasecmp", "strcoll", "strchr",   "strrchr",   "strstr",
+       "strspn",      "strcspn", "strpbrk",  "strdup",    "strndup",
+       "strcpy",      "strcat",  "strlcpy",  "strlcat",   "puts",
+       "fputs",       "printf",  "fprintf",  "snprintf",  "sprintf",
+       "dprintf",     "vprintf", "vfprintf", "vsnprintf", "sscanf",
+       "atoi",        "atol",    "atoll",    "atof",      "strtol",
+       "strtoll",     "strtoul", "strtoull", "strtod",    "strtof",
+       "strtold",     "getenv",  "fopen",    "freopen",   "remove",
+       "rename",      "access",  "open",     "stat",      "lstat",
+       "mkdir",       "rmdir",   "unlink",   "chdir",     "system",
+       "perror"},
+      Name);
+  if (LibcReader || S.SourceMgr.isInSystemHeader(Parm->getLocation()))
+    return true;
+  // Inference: only from a body this file has already finished (a call
+  // before the definition, or inside it, does not see one), and only when
+  // that body is the one that runs. A weak definition can be replaced at
+  // link time, and a C99 inline definition may lose to an external one.
+  const FunctionDecl *Def = nullptr;
+  if (!Callee->hasBody(Def) || !Def || !Def->getBody() || Def->isWeak() ||
+      Def->hasAttr<WeakImportAttr>() ||
+      (Def->isInlined() && !Def->isInlineDefinitionExternallyVisible()))
+    return false;
+  unsigned Idx = Parm->getFunctionScopeIndex();
+  if (Idx >= Def->getNumParams())
+    return false;
+  const ParmVarDecl *DefParm = Def->getParamDecl(Idx);
+  if (DefParm->hasAttr<NoEscapeAttr>())
+    return true;
+  if (!Seen.insert(DefParm).second)
+    return true;
+  ParentMap PM(Def->getBody());
+  bool OnlyReads = true;
+  struct Uses : RecursiveASTVisitor<Uses> {
+    const ParmVarDecl *P;
+    SmallVector<const DeclRefExpr *, 8> Refs;
+    bool VisitDeclRefExpr(DeclRefExpr *DRE) {
+      if (DRE->getDecl() == P)
+        Refs.push_back(DRE);
+      return true;
+    }
+  } U;
+  U.P = DefParm;
+  U.TraverseStmt(Def->getBody());
+  for (const DeclRefExpr *DRE : U.Refs)
+    if (!SafeCUseOnlyReads(S, PM, DRE, Seen)) {
+      OnlyReads = false;
+      break;
+    }
+  return OnlyReads;
+}
+
 static void CheckForNullPointerDereference(Sema &S, const Expr *E) {
   // Check to see if we are dereferencing a null pointer.  If so, this is
   // undefined behavior, so warn about it.  This only handles the pattern
@@ -8998,40 +9155,13 @@ ExprResult InitializationSequence::Perform(Sema &S,
       // An argument that already has an error keeps it; building the checked
       // conversion around a RecoveryExpr crashes the constant evaluator.
       // The check holds only while the callee runs, so the callee must not
-      // keep the pointer: a noescape parameter (verified against the body),
-      // or a C library function other than the few that retain their string.
+      // keep the pointer (SafeCParmCallScoped).
       const ParmVarDecl *SafeCParm =
           Entity.isParameterKind() ? dyn_cast_or_null<ParmVarDecl>(Entity.getDecl()) : nullptr;
       bool SafeCCallScoped = false;
       if (SafeCParm) {
-        const auto *Callee =
-            dyn_cast_or_null<FunctionDecl>(SafeCParm->getDeclContext());
-        StringRef Name = Callee && Callee->getIdentifier() && Callee->isExternC()
-                             ? Callee->getName()
-                             : StringRef();
-        // The C library's string functions read their strings during the
-        // call (whether declared by a system header or by hand); these few
-        // keep them.
-        bool Retains = llvm::is_contained(
-            {"strtok", "strtok_r", "strsep", "setenv", "putenv", "setbuf",
-             "setvbuf"},
-            Name);
-        bool LibcReader = llvm::is_contained(
-            {"strlen", "strnlen", "strcmp", "strncmp", "strcasecmp",
-             "strncasecmp", "strcoll", "strchr", "strrchr", "strstr",
-             "strspn", "strcspn", "strpbrk", "strdup", "strndup", "strcpy",
-             "strcat", "strlcpy", "strlcat", "puts", "fputs", "printf",
-             "fprintf", "snprintf", "sprintf", "dprintf", "vprintf",
-             "vfprintf", "vsnprintf", "sscanf", "atoi", "atol", "atoll",
-             "atof", "strtol", "strtoll", "strtoul", "strtoull", "strtod",
-             "strtof", "strtold", "getenv", "fopen", "freopen", "remove",
-             "rename", "access", "open", "stat", "lstat", "mkdir", "rmdir",
-             "unlink", "chdir", "system", "perror"},
-            Name);
-        SafeCCallScoped =
-            SafeCParm->hasAttr<NoEscapeAttr>() || LibcReader ||
-            (S.SourceMgr.isInSystemHeader(SafeCParm->getLocation()) &&
-             !Retains);
+        llvm::SmallPtrSet<const ParmVarDecl *, 4> Seen;
+        SafeCCallScoped = SafeCParmCallScoped(S, SafeCParm, Seen);
       }
       if (S.getLangOpts().SafeC && Entity.isParameterKind() &&
           !InitialCurInit.get()->containsErrors() &&
