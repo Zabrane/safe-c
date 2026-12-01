@@ -412,6 +412,13 @@ const SafeCDiagInfo SafeCDiagTable[] = {
     {"atomic-bool", false,
      "an '_Atomic _Bool' is not supported yet; use an '_Atomic int' holding 0 "
      "or 1"},
+    {"promise-redecl", false,
+     "%0 gains a promise (noreturn, pure, const, malloc, nonnull, alignment) "
+     "its earlier declaration does not make; calls checked before here did "
+     "not rely on it; put it on the first declaration"},
+    {"malloc-attr", false,
+     "'malloc' promises fresh memory and nothing checks it; use "
+     "'alloc_size', whose body Safe C checks returns only fresh memory"},
     {"lock-annot-redecl", false,
      "%0 gains a lock annotation its earlier declaration does not have; a "
      "pointer to it taken before here would skip the lock; put the "
@@ -2751,19 +2758,36 @@ static void checkDeclAllowed(Sema &S, const Decl *D) {
   // A lock annotation must be on the first declaration: the address taken
   // between the two keeps the earlier, unannotated type, so calls through it
   // (or a thread started on it) run without the lock (blind thread round 12).
-  if (const auto *FD = dyn_cast<FunctionDecl>(D); FD && S.getLangOpts().SafeC)
+  // A types file states the library's contract on purpose.
+  if (const auto *FD = dyn_cast<FunctionDecl>(D);
+      FD && S.getLangOpts().SafeC &&
+      !S.getPreprocessor().isSafeCTypesFile(FD->getLocation()) &&
+      !S.getSourceManager().isInSystemHeader(FD->getLocation()))
     if (const FunctionDecl *Prev = FD->getPreviousDecl()) {
       auto Locks = [](const Attr *A) {
         return isa<RequiresCapabilityAttr, AcquireCapabilityAttr,
                    ReleaseCapabilityAttr, TryAcquireCapabilityAttr,
                    LocksExcludedAttr, AssertCapabilityAttr>(A);
       };
+      // Promises codegen and the optimizer read from the latest declaration,
+      // where nothing checked them against the body or the callers before
+      // (model audit 2026-11-30: a later _Noreturn let -O2 drop a bounds
+      // check; a later nonnull dropped a null check).
+      auto Promise = [](const Attr *A) {
+        return isa<NoReturnAttr, C11NoReturnAttr, CXX11NoReturnAttr, PureAttr,
+                   ConstAttr, RestrictAttr, NonNullAttr, ReturnsNonNullAttr,
+                   AssumeAlignedAttr, AllocAlignAttr>(A);
+      };
       for (const Attr *A : FD->attrs())
-        if (Locks(A) && !A->isInherited() &&
+        if ((Locks(A) || Promise(A)) && !A->isInherited() &&
+            !A->isImplicit() &&
             llvm::none_of(Prev->attrs(), [&](const Attr *P) {
               return P->getKind() == A->getKind();
             })) {
-          S.SafeCDiag(FD->getLocation(), "lock-annot-redecl") << FD;
+          if (Locks(A))
+            S.SafeCDiag(FD->getLocation(), "lock-annot-redecl") << FD;
+          else
+            S.SafeCDiag(A->getLocation(), "promise-redecl") << FD;
           break;
         }
     }
@@ -2839,6 +2863,19 @@ static void checkDeclAllowed(Sema &S, const Decl *D) {
   if (const auto *TD = dyn_cast<TypedefNameDecl>(D);
       TD && S.getLangOpts().SafeC && TD->hasAttr<AlignedAttr>())
     S.SafeCDiag(TD->getLocation(), "aligned-typedef");
+  // [[gnu::malloc]] on a function that returns its argument freed it twice
+  // across files (model audit 2026-11-30); alloc_size is the checked way.
+  if (const auto *FD = dyn_cast<FunctionDecl>(D); FD && S.getLangOpts().SafeC)
+    if (const auto *A = FD->getAttr<RestrictAttr>(); A && !A->isInherited() &&
+                                                     !A->isImplicit() &&
+        // An owner result: the ownership checker proves nothing else
+        // still points at it (malloc(free_fn, 1) names how it is freed).
+        safec::pointerKind(FD->getReturnType()) != "owned" &&
+        // alloc_size: the body is checked to return only fresh memory;
+        // malloc(free_fn, i): the result is an owner, checked as one.
+        !FD->hasAttr<AllocSizeAttr>() && !A->getDeallocator() &&
+        !S.getPreprocessor().isSafeCTypesFile(FD->getLocation()))
+      S.SafeCDiag(A->getLocation(), "malloc-attr");
   switch (D->getKind()) {
   case Decl::TranslationUnit:
   case Decl::Function:

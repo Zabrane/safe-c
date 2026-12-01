@@ -8352,8 +8352,11 @@ void Clang::ConstructJob(Compilation &C, const JobAction &Job,
     // would win; reject the ones that undo Safe C.
     for (const Arg *A : Args.filtered(options::OPT_Xclang)) {
       StringRef V = A->getValue();
-      if (V.starts_with("-fno-bounds-safety") ||
-          V.starts_with("-fno-nullability") ||
+      // By what it turns off, not one spelling: -fno-bounds-attributes and
+      // -fno-experimental-bounds-safety are aliases (model audit 2026-11-30).
+      if ((V.starts_with("-fno-") &&
+           (V.contains("bounds") || V.contains("nullab") ||
+            V.contains("safe-c") || V.contains("ptrcheck"))) ||
           V.starts_with("-fnullability-default=") ||
           V.starts_with("-ftrivial-auto-var-init=") ||
           V.starts_with("-fno-sanitize") ||

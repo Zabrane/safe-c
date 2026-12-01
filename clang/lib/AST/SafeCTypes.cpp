@@ -230,6 +230,18 @@ std::string signature(const ValueDecl *VD) {
     case attr::AssertCapability:
     case attr::LocksExcluded:
     case attr::ReturnsNonNull:
+    // Promises the optimizer believes in the file that uses them (model
+    // audit 2026-11-30: a noreturn, pure or malloc the definition never
+    // made let -O2 drop a check, and freed a pointer twice).
+    case attr::NoReturn:
+    case attr::C11NoReturn:
+    case attr::CXX11NoReturn:
+    case attr::Pure:
+    case attr::Const:
+    case attr::Restrict:
+    case attr::NonNull:
+    case attr::AssumeAligned:
+    case attr::AllocAlign:
     case attr::AllocSize: {
       llvm::raw_string_ostream OS(Out);
       A->printPretty(OS, VD->getASTContext().getPrintingPolicy());
