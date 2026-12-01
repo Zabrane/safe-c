@@ -103,6 +103,8 @@ maintain: the mistakes are reported where you write them, with no collector or r
 
 ## More
 
+- [Holes](HOLES.md): find a program Safe C accepts that has a memory error or a race, and your name goes in
+  the file
 - [Overview](safe-c-docs/overview.md): what the code looks like, results on real CVEs and NIST's Juliet suite, the standard
   library, how to adopt it, and the limits
 - [Rules](safe-c-docs/rules.md),
