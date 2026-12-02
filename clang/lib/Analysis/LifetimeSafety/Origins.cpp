@@ -195,6 +195,12 @@ bool OriginManager::hasOrigins(const Expr *E) const {
 ///   Foo&& f = Foo{};   // temporary has storage, lifetime extended
 /// Currently, this function returns false for all reference types.
 bool doesDeclHaveStorage(const ValueDecl *D) {
+  // Safe C++: a catch handler's reference names the exception object, which
+  // lives until the handler ends, so it is borrowed like a local.
+  if (const auto *VD = dyn_cast<VarDecl>(D);
+      VD && VD->isExceptionVariable() &&
+      VD->getASTContext().getLangOpts().SafeCXX)
+    return true;
   return !D->getType()->isReferenceType();
 }
 

@@ -153,7 +153,8 @@ static bool isTerminatedString(const Expr *E) {
   if (isa<StringLiteral>(E))
     return true;
   if (const auto *MC = dyn_cast<CXXMemberCallExpr>(E))
-    return isStdMethod(MC->getMethodDecl(), "c_str");
+    return isStdMethod(MC->getMethodDecl(), "c_str") ||
+           isStdMethod(MC->getMethodDecl(), "what");
   return false;
 }
 
@@ -263,6 +264,77 @@ static bool containsAnyPointer(QualType T, unsigned Depth = 0) {
     if (containsAnyPointer(B.getType(), Depth + 1))
       return true;
   return false;
+}
+
+// A non-const reference to something holding a borrow (string_view&,
+// iterator&): writing through it gives the caller's variable a new borrow
+// the caller's checker never sees.
+static bool isMutableBorrowRef(QualType T) {
+  if (!T->isReferenceType())
+    return false;
+  QualType R = T.getNonReferenceType();
+  return !R.isConstQualified() && containsBorrow(R);
+}
+
+// Whether destroying a T runs user code (a destructor of a class that is
+// not the standard library's), which at exit may read statics already
+// destroyed.
+static bool runsUserDestructor(QualType T, unsigned Depth = 0) {
+  if (Depth > 8)
+    return true;
+  T = T.getCanonicalType();
+  if (const auto *AT = dyn_cast<ArrayType>(T.getTypePtr()))
+    return runsUserDestructor(AT->getElementType(), Depth + 1);
+  const auto *RD = T->getAsCXXRecordDecl();
+  if (!RD || !RD->hasDefinition())
+    return false;
+  if (!stdRecordName(RD).empty() || inStd(RD)) {
+    if (const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD))
+      for (const TemplateArgument &A : CTSD->getTemplateArgs().asArray())
+        if (A.getKind() == TemplateArgument::Type &&
+            runsUserDestructor(A.getAsType(), Depth + 1))
+          return true;
+    return false;
+  }
+  if (const CXXDestructorDecl *D = RD->getDestructor();
+      D && D->isUserProvided())
+    return true;
+  for (const FieldDecl *F : RD->fields())
+    if (runsUserDestructor(F->getType(), Depth + 1))
+      return true;
+  for (const CXXBaseSpecifier &B : RD->bases())
+    if (runsUserDestructor(B.getType(), Depth + 1))
+      return true;
+  return false;
+}
+
+// For X.begin() / X.end() / std::begin(X) (and c-, r-, cr- forms): the
+// variable X and the method's name.
+static const VarDecl *rangeEndOf(const Expr *E, StringRef &Name) {
+  E = E->IgnoreImplicit();
+  if (const auto *CE = dyn_cast<CXXConstructExpr>(E);
+      CE && CE->getNumArgs() == 1)
+    E = CE->getArg(0)->IgnoreImplicit();
+  const Expr *Base = nullptr;
+  const FunctionDecl *Callee = nullptr;
+  if (const auto *MC = dyn_cast<CXXMemberCallExpr>(E)) {
+    Base = MC->getImplicitObjectArgument();
+    Callee = MC->getMethodDecl();
+  } else if (const auto *C = dyn_cast<CallExpr>(E); C && C->getNumArgs() == 1) {
+    Base = C->getArg(0);
+    Callee = C->getDirectCallee();
+  }
+  if (!Base || !Callee || !Callee->getIdentifier())
+    return nullptr;
+  Name = Callee->getName();
+  if (const auto *OC =
+          dyn_cast<CXXOperatorCallExpr>(Base->IgnoreParenImpCasts());
+      OC && OC->getNumArgs() == 1 &&
+      (OC->getOperator() == OO_Arrow || OC->getOperator() == OO_Star))
+    Base = OC->getArg(0);
+  if (const auto *DRE = dyn_cast<DeclRefExpr>(Base->IgnoreParenImpCasts()))
+    return dyn_cast<VarDecl>(DRE->getDecl());
+  return nullptr;
 }
 
 // Library iterators that do not check their bounds (tree, hash, list and
@@ -491,6 +563,10 @@ public:
     if (isa<ParmVarDecl>(VD) || !VD->isLocalVarDecl() || VD->isImplicit())
       return true;
     QualType T = VD->getType();
+    if (isMutableBorrowRef(T))
+      ban(S, VD->getLocation(),
+          "a non-const reference to a reference, pointer, view or iterator",
+          "use the variable itself");
     QualType Obj = T.getNonReferenceType();
     if ((containsBorrow(T) && !isTrackedBorrow(T)) ||
         (T->isReferenceType() && containsBorrow(Obj) && !isTrackedBorrow(Obj)))
@@ -656,6 +732,82 @@ public:
           }))
         ban(S, Loc, "building a view from iterators or an initializer_list",
             "view a container, then take subspan() or substr()");
+    }
+    // Code given a string_view& or iterator& can make the caller's variable
+    // borrow something else. In the library only swap, exchange and
+    // iter_swap do that (algorithms take a range by R&& but never reassign it).
+    bool Reassigns = !inStd(FD) ||
+                     (FD->getIdentifier() &&
+                      (FD->getName() == "swap" || FD->getName() == "exchange" ||
+                       FD->getName() == "iter_swap"));
+    if (Reassigns)
+      for (unsigned I = Shift; I < Args.size(); ++I)
+        if (I - Shift < FD->getNumParams() &&
+            isMutableBorrowRef(FD->getParamDecl(I - Shift)->getType())) {
+          ban(S, Args[I]->getBeginLoc(),
+              "passing a reference, view or iterator variable to be changed",
+              "assign the new value where the variable is declared");
+          break;
+        }
+    // At exit, handlers run while statics are being destroyed.
+    if (FD->getIdentifier() &&
+        (FD->getName() == "atexit" || FD->getName() == "at_quick_exit"))
+      ban(S, Loc, "registering an exit handler",
+          "do the work before main returns");
+    // valarray's slice, gslice, mask and index selectors are not
+    // bounds-checked.
+    if (const auto *OC = dyn_cast_or_null<CXXOperatorCallExpr>(CurCall);
+        OC && OC->getOperator() == OO_Subscript && OC->getNumArgs() == 2 &&
+        stdRecordName(OC->getArg(0)->getType()) == "valarray" &&
+        !OC->getArg(1)->getType()->isIntegralOrEnumerationType())
+      ban(S, Loc, "a valarray slice, mask or index array",
+          "they are not bounds-checked; index the valarray element by element");
+    // Library algorithms unwrap iterators to raw pointers, so a range must be
+    // one the compiler can see is whole and in order: X.begin(), X.end() on
+    // one variable. A second range given by its start alone (std::equal with
+    // three iterators) is read for the length of the first.
+    {
+      auto ParamName = [&](unsigned I) -> StringRef {
+        if (I < Shift || I - Shift >= FD->getNumParams())
+          return {};
+        const ParmVarDecl *P = FD->getParamDecl(I - Shift);
+        return P->getIdentifier() ? P->getName() : StringRef();
+      };
+      for (unsigned I = 0; I < Args.size(); ++I) {
+        StringRef N = ParamName(I);
+        if (!N.starts_with("__first"))
+          continue;
+        StringRef Suffix = N.drop_front(7);
+        int Last = -1;
+        for (unsigned J = 0; J < Args.size(); ++J)
+          if (ParamName(J) == ("__last" + Suffix).str())
+            Last = J;
+        if (Last < 0) {
+          if (!Suffix.empty()) {
+            ban(S, Args[I]->getBeginLoc(),
+                "an algorithm that reads a second range given only by its "
+                "start",
+                "use the std::ranges form, which takes both whole ranges");
+            break;
+          }
+          continue;
+        }
+        StringRef BN, EN;
+        const VarDecl *B = rangeEndOf(Args[I], BN);
+        const VarDecl *E = rangeEndOf(Args[Last], EN);
+        bool Whole = B && B == E &&
+                     ((BN == "begin" && EN == "end") ||
+                      (BN == "cbegin" && EN == "cend") ||
+                      (BN == "rbegin" && EN == "rend") ||
+                      (BN == "crbegin" && EN == "crend"));
+        if (!Whole) {
+          ban(S, Args[I]->getBeginLoc(),
+              "an iterator range that is not X.begin(), X.end()",
+              "pass the whole container, or std::span(v).subspan(i, n), to a "
+              "std::ranges algorithm");
+          break;
+        }
+      }
     }
     // A reference_wrapper is a reference the checker cannot follow through
     // std::invoke, std::bind or a container.
@@ -975,6 +1127,17 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
           "the borrow checker does not see implicit conversions; write a named "
           "method");
     for (const ParmVarDecl *P : FD->parameters())
+      if (isMutableBorrowRef(P->getType()))
+        ban(S, P->getLocation(),
+            "a parameter that is a non-const reference to a reference, "
+            "pointer, view or iterator",
+            "return the new view or iterator instead");
+    if (isMutableBorrowRef(FD->getReturnType()))
+      ban(S, FD->getLocation(),
+          "returning a non-const reference to a reference, pointer, view or "
+          "iterator",
+          "return the view or iterator by value");
+    for (const ParmVarDecl *P : FD->parameters())
       if (P->hasDefaultArg() && !P->hasUnparsedDefaultArg() &&
           !P->hasUninstantiatedDefaultArg() && containsBorrow(P->getType()) &&
           makesTemporary(P->getDefaultArg()))
@@ -1022,6 +1185,22 @@ void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
 }
 
 void clang::SafeCXXCheckVar(Sema &S, const VarDecl *VD) {
+  if (VD->hasGlobalStorage() && !isa<ParmVarDecl>(VD) &&
+      !isTrusted(S, VD->getLocation()) && !isSuppressed(VD)) {
+    // A static keeps what it borrowed on its first initialization.
+    if (!VD->isConstexpr() && containsBorrow(VD->getType()))
+      ban(S, VD->getLocation(),
+          "a static or global that holds a reference, pointer, view or "
+          "iterator",
+          "keep an owning value, or make it constexpr from a literal");
+    // Statics are destroyed in an order nobody checks; user code run then
+    // can read one that is already gone.
+    if (runsUserDestructor(VD->getType()))
+      ban(S, VD->getLocation(),
+          "a static or global whose destructor runs user code",
+          "give it a type with no user-written destructor, or make it a "
+          "local of main");
+  }
   if (!VD->hasGlobalStorage() || VD->isConstexpr() ||
       VD->getType().isConstQualified() || isTrusted(S, VD->getLocation()) ||
       isSuppressed(VD) || isa<ParmVarDecl>(VD))
