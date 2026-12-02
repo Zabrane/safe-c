@@ -3,6 +3,7 @@
 #  HOLE    Safe C++ accepts it and the plain build has a data race under TSan (or a memory error under ASan)
 #  ACCEPT-OK accepted, no race or memory error seen   REJECT error text   CRASH compiler crash   CHEAT excluded construct
 #  STOPPED a memory error in the plain build, and the Safe C++ build traps at -O0 and -O2 (races never count as stopped)
+# Only a TSan data race counts here; its other reports (SEGV, leaks) go to the ASan path, which checks for a trap.
 # TSan reports a race from the happens-before graph, not from timing, so one run per program is enough for the
 # racing accesses it executes; the program must reach them.
 export SDKROOT=$(xcrun --show-sdk-path) ASAN_OPTIONS=detect_leaks=0:symbolize=0 TSAN_OPTIONS=halt_on_error=1:report_signal_unsafe=0
@@ -15,7 +16,7 @@ for f in "$@"; do b=$(basename "$f")
  if [ $r != 0 ]; then grep -qE "Assertion|PLEASE submit|UNREACHABLE|frontend command failed" $t/e && echo "CRASH $b" || echo "REJECT $b: $(grep -m1 error: $t/e | sed 's/.*error: //' | cut -c1-150)"; rm -rf $t; continue; fi
  k=""
  if /usr/bin/clang++ "${REF[@]}" -fsanitize=thread "$f" -o $t/t 2>$t/e2; then
-   k=$(perl -e 'alarm 20; exec @ARGV' $t/t 2>&1 </dev/null | grep -am1 -oE "ThreadSanitizer: [a-zA-Z -]+")
+   k=$(perl -e 'alarm 20; exec @ARGV' $t/t 2>&1 </dev/null | grep -am1 -oE "ThreadSanitizer: data race")
  else echo "NOTSAN $b: $(grep -m1 error: $t/e2 | cut -c1-120)"; rm -rf $t; continue; fi
  if [ -z "$k" ] && /usr/bin/clang++ "${REF[@]}" -fsanitize=address,undefined -fno-sanitize=signed-integer-overflow "$f" -o $t/a 2>/dev/null; then
    k=$(perl -e 'alarm 20; exec @ARGV' $t/a 2>&1 </dev/null | grep -am1 -oE "AddressSanitizer: [a-zA-Z-]+|runtime error: [a-z A-Z-]+")
