@@ -156,6 +156,19 @@ literal or `c_str()` (so `memcpy`, `strlen(&c)`, `std::fill_n(v.data(), ...)`).
 | Existing code | | | rewrite | compiles mostly unchanged | annotate (C), or keep to a subset (C++) |
 | Proof | none | none | RustBelt, of a model | | Lean, of a model of each rule |
 
+### Compared to Fil-C
+
+[Fil-C](https://fil-c.org) also makes C and C++ memory safe, but at run time. Safe C does it at compile time.
+
+- **Fil-C** runs existing code mostly unchanged. A garbage collector owns memory and every pointer access is checked,
+  so a bug is a panic at run time. The cost is up to about 4x on pointer-heavy code, plus its own libc and runtime,
+  and every library the program links must be rebuilt with Fil-C.
+- **Safe C and Safe C++** reject use after free, double free, null and data races when they compile, so those checks
+  cost nothing at run time. The only run-time checks are bounds checks the compiler cannot prove away. There is no
+  collector, and it uses stock libc. The cost moves to the source: annotations in C, staying in the safe subset in C++.
+
+Fil-C fits a large program you want to run safely without touching it. Safe C fits code you maintain.
+
 <details>
 <summary>Safe C next to Rust, feature by feature</summary>
 
