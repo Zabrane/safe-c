@@ -244,6 +244,19 @@ static bool viewIsConst(QualType T) {
   const auto *RD = T->getAsCXXRecordDecl();
   if (!RD)
     return false;
+  // A view class of our own only reads if every borrow it holds only reads.
+  if (isSafeCXXViewClass(RD)) {
+    for (const FieldDecl *F : RD->fields()) {
+      QualType FT = F->getType();
+      if (FT->isReferenceType() || FT->isPointerType()) {
+        if (!FT->getPointeeType().isConstQualified())
+          return false;
+      } else if (isPointerLikeType(FT) && !viewIsConst(FT)) {
+        return false;
+      }
+    }
+    return true;
+  }
   if (RD->getIdentifier() && RD->getName() == "basic_string_view")
     return true;
   const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD);
@@ -268,6 +281,31 @@ static bool mayWriteThroughViews(const FunctionDecl *FD) {
   if (const auto *MD = dyn_cast<CXXMethodDecl>(FD))
     return MD->getOverloadedOperator() == OO_Call;
   return !FD->isOverloadedOperator();
+}
+
+// A view class with a field that is not a borrow (an int, an array) can hand
+// out a borrow of the view object itself; one holding only borrows cannot.
+static bool viewHasPlainFields(const CXXRecordDecl *RD) {
+  for (const FieldDecl *F : RD->fields()) {
+    QualType T = F->getType();
+    if (!T->isReferenceType() && !T->isPointerType() && !isPointerLikeType(T))
+      return true;
+  }
+  return false;
+}
+
+static bool isSafeCXXElementStep(const FunctionDecl *FD,
+                                 bool IsGslConstruction) {
+  if (!isInStlNamespace(FD))
+    return false;
+  if (IsGslConstruction)
+    return true;
+  if (const auto *MD = dyn_cast<CXXMethodDecl>(FD))
+    return isSafeCXXElementAccessor(*MD);
+  return FD->getIdentifier() &&
+         llvm::is_contained(
+             {"begin", "end", "cbegin", "cend", "rbegin", "rend", "data"},
+             FD->getName());
 }
 
 static bool isStdIteratorType(QualType T) {
@@ -431,7 +469,7 @@ void FactsGenerator::VisitDeclRefExpr(const DeclRefExpr *DRE) {
         if (OriginList *Src = FactMgr.getOriginMgr().getOrCreateList(Holder))
           CurrentBlockFacts.push_back(FactMgr.createFact<OriginFlowFact>(
               Dst->getOuterOriginID(), Src->getOuterOriginID(), /*Kill=*/true,
-              /*Interior=*/!Field, Field));
+              /*Interior=*/!Field, Field, /*AnyDepth=*/!Field));
         CurrentBlockFacts.push_back(FactMgr.createFact<UseFact>(*DRE, Dst));
         return;
       }
@@ -1246,6 +1284,14 @@ void FactsGenerator::handleGSLPointerConstruction(const CXXConstructExpr *CCE) {
     handleFunctionCall(CCE, /*IsGslConstruction=*/true);
     return;
   }
+  // Safe C++: a view class built from another view (other than a copy of its
+  // own kind) may point deeper into it, so it takes the general path.
+  if (AC.getASTContext().getLangOpts().SafeCXX &&
+      isSafeCXXViewClass(CCE->getConstructor()->getParent()) &&
+      !CCE->getConstructor()->isCopyOrMoveConstructor()) {
+    handleFunctionCall(CCE, /*IsGslConstruction=*/true);
+    return;
+  }
 
   const Expr *Arg = CCE->getArg(0);
   if (isGslPointerType(Arg->getType())) {
@@ -1347,7 +1393,7 @@ void FactsGenerator::handleInvalidatingCall(const Expr *Call,
               L->getOuterOriginID(), Call, /*InteriorOnly=*/true));
       }
     };
-    if (ViewObject)
+    if (ViewObject && !viewIsConst(Args[0]->getType()))
       InvalidateTarget(Args[0]);
     for (unsigned I = 0; I < Args.size(); ++I) {
       const ParmVarDecl *PVD = getParamForArg(*FD, I);
@@ -1600,16 +1646,25 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
   // Safe C++: a call's result that borrows from an argument may point
   // anywhere inside it (an element, a buffer), so it holds interior loans.
   // An assignment operator returns the object itself.
-  // A view class refers to the whole of what its constructor is given, so
-  // building one borrows those objects, not their insides.
+  // A view class may point anywhere in what its constructor is given (the
+  // object, or a view or iterator into it), so it borrows at any depth.
   bool ViewCtor = false;
   if (const auto *Ctor = dyn_cast<CXXConstructorDecl>(FD))
     ViewCtor = isSafeCXXViewClass(Ctor->getParent());
-  bool InteriorCall = SafeCXX && !isNormalAssignmentOperator(FD) && !ViewCtor;
+  bool InteriorCall = SafeCXX && !isNormalAssignmentOperator(FD);
+  // One element step for the library's element access (v[0], front(),
+  // begin(), a string_view or span of a container); any depth for every
+  // other call that borrows from an argument.
+  bool AnyDepthCall = SafeCXX && !isSafeCXXElementStep(FD, IsGslConstruction);
   // Through a view or iterator (*it, s[i], sv.substr) the result is in the
   // region the view already names, not one level further in.
   auto InteriorFrom = [&](const Expr *Arg) {
-    return InteriorCall && !isPointerLikeType(Arg->getType());
+    // A raw pointer (p->front()) points at an object, so a call on it goes
+    // one step in, as on the object itself.
+    // A view class may point deeper into what it is given, even a view.
+    QualType T = Arg->getType();
+    return InteriorCall &&
+           (ViewCtor || !isPointerLikeType(T) || T->isPointerType());
   };
   bool KillSrc = true;
   for (unsigned I = 0; I < Args.size(); ++I) {
@@ -1631,7 +1686,7 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
         // needed.
         CurrentBlockFacts.push_back(FactMgr.createFact<OriginFlowFact>(
             CallList->getOuterOriginID(), ArgList->getOuterOriginID(), KillSrc,
-            InteriorFrom(Args[I])));
+            InteriorFrom(Args[I]), nullptr, AnyDepthCall));
         KillSrc = false;
       } else if (ShouldTrackArg) {
         // Only flow the outer origin here. For lifetimebound args in
@@ -1642,7 +1697,7 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
         // inner origins.
         CurrentBlockFacts.push_back(FactMgr.createFact<OriginFlowFact>(
             CallList->getOuterOriginID(), ArgList->getOuterOriginID(), KillSrc,
-            InteriorFrom(Args[I])));
+            InteriorFrom(Args[I]), nullptr, AnyDepthCall));
         KillSrc = false;
       }
     } else if (shouldTrackPointerImplicitObjectArg(I)) {
@@ -1656,9 +1711,9 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
       CurrentBlockFacts.push_back(FactMgr.createFact<OriginFlowFact>(
           CallList->getOuterOriginID(),
           ArgList->peelOuterOrigin()->getOuterOriginID(), KillSrc,
-          InteriorFrom(Args[I]) || ViewOf));
+          InteriorFrom(Args[I]) || ViewOf, nullptr, AnyDepthCall || ViewOf));
       KillSrc = false;
-      if (ViewOf)
+      if (ViewOf && viewHasPlainFields(cast<CXXMethodDecl>(FD)->getParent()))
         CurrentBlockFacts.push_back(FactMgr.createFact<OriginFlowFact>(
             CallList->getOuterOriginID(), ArgList->getOuterOriginID(),
             /*KillDest=*/false));
@@ -1671,7 +1726,7 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
            D = D->peelOuterOrigin(), Src = Src->peelOuterOrigin()) {
         CurrentBlockFacts.push_back(FactMgr.createFact<OriginFlowFact>(
             D->getOuterOriginID(), Src->getOuterOriginID(), KillSrc,
-            Outer && InteriorFrom(Args[I])));
+            Outer && InteriorFrom(Args[I]), nullptr, AnyDepthCall));
         Outer = false;
       }
       KillSrc = false;
@@ -1687,12 +1742,12 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
                           isSafeCXXViewClass(ViewMD->getParent());
       CurrentBlockFacts.push_back(FactMgr.createFact<OriginFlowFact>(
           CallList->getOuterOriginID(),
-          ArgList->peelOuterOrigin()->getOuterOriginID(), KillSrc,
-          InsideTarget));
+          ArgList->peelOuterOrigin()->getOuterOriginID(), KillSrc, InsideTarget,
+          nullptr, /*AnyDepth=*/true));
       KillSrc = false;
       // It may also return one of the view's own plain fields, so it borrows
       // the view object too.
-      if (InsideTarget)
+      if (InsideTarget && viewHasPlainFields(ViewMD->getParent()))
         CurrentBlockFacts.push_back(FactMgr.createFact<OriginFlowFact>(
             CallList->getOuterOriginID(), ArgList->getOuterOriginID(),
             /*KillDest=*/false));
@@ -1702,7 +1757,7 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
       // only constrains the top-level origin.
       CurrentBlockFacts.push_back(FactMgr.createFact<OriginFlowFact>(
           CallList->getOuterOriginID(), ArgList->getOuterOriginID(), KillSrc,
-          InteriorFrom(Args[I])));
+          InteriorFrom(Args[I]), nullptr, AnyDepthCall));
       KillSrc = false;
     }
   }

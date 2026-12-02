@@ -211,6 +211,8 @@ class OriginFlowFact : public Fact {
   bool Interior;
   // Safe C++: the destination borrows this field of each source loan's object.
   const FieldDecl *Field;
+  // Safe C++: the interior step is of unknown depth ('**'), not one element.
+  bool AnyDepth;
 
 public:
   static bool classof(const Fact *F) {
@@ -218,10 +220,13 @@ public:
   }
 
   OriginFlowFact(OriginID OIDDest, OriginID OIDSrc, bool KillDest,
-                 bool Interior = false, const FieldDecl *Field = nullptr)
+                 bool Interior = false, const FieldDecl *Field = nullptr,
+                 bool AnyDepth = false)
       : Fact(Kind::OriginFlow), OIDDest(OIDDest), OIDSrc(OIDSrc),
-        KillDest(KillDest), Interior(Interior), Field(Field) {}
+        KillDest(KillDest), Interior(Interior), Field(Field),
+        AnyDepth(AnyDepth) {}
   const FieldDecl *getField() const { return Field; }
+  bool isAnyDepth() const { return AnyDepth; }
 
   OriginID getDestOriginID() const { return OIDDest; }
   OriginID getSrcOriginID() const { return OIDSrc; }

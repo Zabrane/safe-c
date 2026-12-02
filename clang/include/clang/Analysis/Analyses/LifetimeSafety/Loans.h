@@ -39,7 +39,14 @@ inline llvm::raw_ostream &operator<<(llvm::raw_ostream &OS, LoanID ID) {
 ///    - Array element: `arr[i]` has PathElement '*' (same as interior access)
 class PathElement {
 public:
-  enum class Kind { Field, Interior };
+  // Safe C++ splits the interior step in two. Interior ('*') is exactly one
+  // step to an element of a library container or view (v[0], *it, a
+  // string_view of a string), so two equal '*' paths name the same element.
+  // AnyDepth ('**') is where a function's result may point when it borrows
+  // from an argument: the object itself, a field, or anything below, so
+  // equal '**' paths may still name different places (Lean:
+  // SafeCxx/Sound.lean, stated_unsound).
+  enum class Kind { Field, Interior, AnyDepth };
 
   static PathElement getField(const FieldDecl &FD) {
     return PathElement(Kind::Field, &FD);
@@ -47,9 +54,13 @@ public:
   static PathElement getInterior() {
     return PathElement(Kind::Interior, nullptr);
   }
+  static PathElement getAnyDepth() {
+    return PathElement(Kind::AnyDepth, nullptr);
+  }
 
   bool isField() const { return K == Kind::Field; }
-  bool isInterior() const { return K == Kind::Interior; }
+  bool isInterior() const { return K == Kind::Interior || K == Kind::AnyDepth; }
+  bool isAnyDepth() const { return K == Kind::AnyDepth; }
   const FieldDecl *getFieldDecl() const { return FD; }
 
   bool operator==(const PathElement &Other) const {
@@ -60,6 +71,8 @@ public:
   void dump(llvm::raw_ostream &OS) const {
     if (isField())
       OS << "." << FD->getNameAsString();
+    else if (isAnyDepth())
+      OS << ".**";
     else
       OS << ".*";
   }
@@ -269,7 +282,9 @@ public:
   static constexpr unsigned MaxPathLength = 8;
   LoanID getExtendedLoan(LoanID LID, PathElement E) {
     const void *Key = E.isField() ? static_cast<const void *>(E.getFieldDecl())
-                                  : static_cast<const void *>(&InteriorKey);
+                      : E.isAnyDepth()
+                          ? static_cast<const void *>(&AnyDepthKey)
+                          : static_cast<const void *>(&InteriorKey);
     auto [It, New] = ExtendedLoans.try_emplace({LID.Value, Key}, LID.Value);
     if (!New)
       return LoanID{It->second};
@@ -296,6 +311,7 @@ public:
 
 private:
   static inline char InteriorKey;
+  static inline char AnyDepthKey;
   llvm::DenseMap<std::pair<uint32_t, const void *>, uint32_t> ExtendedLoans;
   LoanID getNextLoanID() { return NextLoanID++; }
 

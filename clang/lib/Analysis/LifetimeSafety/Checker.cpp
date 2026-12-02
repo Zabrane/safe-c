@@ -116,7 +116,9 @@ static bool safeCXXInvalidates(const SafeCXXPath &P, const SafeCXXPath &Q,
   if (QSaturated)
     return true;
   unsigned K = 0;
-  while (K < P.Elems.size() && K < Q.Elems.size() && P.Elems[K] == Q.Elems[K])
+  // Equal '**' steps may still be different places, so they end the run.
+  while (K < P.Elems.size() && K < Q.Elems.size() && P.Elems[K] == Q.Elems[K] &&
+         !P.Elems[K].isAnyDepth())
     ++K;
   for (unsigned I = K; I < Q.Elems.size(); ++I)
     if (Q.Elems[I].isInterior())
@@ -484,6 +486,12 @@ public:
     LoanSet DirectlyInvalidatedLoans =
         LoanPropagation.getLoans(InvalidatedOrigin, IOF);
     auto IsInvalidated = [&](const Loan *L) {
+      // Safe C++: the call goes through these very borrows, which stay valid
+      // (writing through a borrow invalidates the others, as in Rust). A
+      // different borrow, even at an equal path, is still judged below.
+      if (IOF->isInteriorOnly() &&
+          DirectlyInvalidatedLoans.contains(L->getID()))
+        return false;
       for (LoanID InvalidID : DirectlyInvalidatedLoans) {
         const Loan *InvalidL = FactMgr.getLoanMgr().getLoan(InvalidID);
         const AccessPath &P = InvalidL->getAccessPath();

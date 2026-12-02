@@ -139,8 +139,9 @@ public:
         F.getKillDest() ? LoanSetFactory.getEmptySet() : getLoans(In, DestOID);
     LoanSet SrcLoans = getLoans(In, SrcOID);
     if (F.isInterior() || F.getField()) {
-      PathElement E = F.getField() ? PathElement::getField(*F.getField())
-                                   : PathElement::getInterior();
+      PathElement E = F.getField()     ? PathElement::getField(*F.getField())
+                      : F.isAnyDepth() ? PathElement::getAnyDepth()
+                                       : PathElement::getInterior();
       LoanSet Parts = LoanSetFactory.getEmptySet();
       for (LoanID L : SrcLoans)
         Parts = LoanSetFactory.add(Parts, LoanMgr.getExtendedLoan(L, E));
