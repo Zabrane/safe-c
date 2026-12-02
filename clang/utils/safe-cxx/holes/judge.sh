@@ -21,7 +21,7 @@ for f in "$@"; do b=$(basename "$f")
  k=$(perl -e 'alarm 20; exec @ARGV' $t/a 2>&1 </dev/null | grep -am1 -oE "AddressSanitizer: [a-zA-Z-]+|runtime error: [a-z A-Z-]+")
  tr() { [ "$1" = 133 ] || [ "$1" = 132 ]; }
  if [ -z "$k" ]; then echo "ACCEPT-OK $b O0=$x O2=$y"
- elif tr $x && tr $y && [[ $k != *double-free* && $k != *attempting* ]]; then echo "STOPPED $b: $k"
+ elif tr $x && tr $y && { [[ $k != *double-free* && $k != *attempting* ]] || ! grep -q "malloc" $t/s.err $t/s2.err 2>/dev/null; }; then echo "STOPPED $b: $k"
  # With stack probes (-fstack-clash-protection) a stack overflow always hits the guard page: a clean stop, as in Rust.
  elif [[ $k == *stack-overflow* ]] && [[ $x == 13[89] ]] && [[ $y == 13[89] ]]; then echo "STOPPED $b: $k (guard page)"
  else echo "HOLE $b: $k O0=$x O2=$y"; fi

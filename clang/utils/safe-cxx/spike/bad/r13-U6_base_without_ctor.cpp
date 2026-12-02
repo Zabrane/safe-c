@@ -1,0 +1,23 @@
+#include <array>
+#include <cstdio>
+#include <memory>
+#include <vector>
+struct Pad {
+  std::array<unsigned char, 200000> bytes{};
+};
+struct B {
+  bool flag;
+};
+struct D : B {
+  Pad pad;
+  D() {}
+};
+int main() {
+  {
+    std::vector<unsigned char> g(200100, 0xBE);
+  }
+  auto d = std::make_unique<D>();
+  std::vector<long> a(2, 0);
+  a[d->flag] = 1;
+  printf("%ld %ld\n", a[0], a[1]);
+}

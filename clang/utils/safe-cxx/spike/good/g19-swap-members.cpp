@@ -7,7 +7,7 @@
 #include <string_view>
 #include <vector>
 struct Pt {
-  int x, y;
+  int x = 0, y = 0;
   void flip() { std::swap(x, y); }
 };
 int f() {

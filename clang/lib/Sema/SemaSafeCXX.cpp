@@ -704,12 +704,24 @@ static StringRef disallowedStdType(QualType T, unsigned Depth = 0) {
   StringRef N = stdRecordName(RD);
   if (!N.empty() && !isAllowedStdType(N))
     return N;
-  if (const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD))
-    for (const TemplateArgument &A : CTSD->getTemplateArgs().asArray())
-      if (A.getKind() == TemplateArgument::Type)
+  if (const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD)) {
+    // A string, view or stream takes its traits and allocator from us only
+    // if they are the library's own.
+    bool TraitsUser = N == "basic_string" || N == "basic_string_view" ||
+                      N.starts_with("basic_");
+    unsigned Pos = 0;
+    for (const TemplateArgument &A : CTSD->getTemplateArgs().asArray()) {
+      if (A.getKind() == TemplateArgument::Type) {
         if (StringRef Bad = disallowedStdType(A.getAsType(), Depth + 1);
             !Bad.empty())
           return Bad;
+        if (TraitsUser && Pos > 0 && A.getAsType()->getAsCXXRecordDecl() &&
+            stdRecordName(A.getAsType()).empty())
+          return "traits of our own";
+      }
+      ++Pos;
+    }
+  }
   return {};
 }
 
@@ -736,9 +748,9 @@ static bool isAllowedLibraryFunctionName(StringRef N) {
       "contains", "fold_left",
       // read their input, write only through the output iterator
       "rotate_copy", "reverse_copy", "remove_copy", "remove_copy_if",
-      "replace_copy", "replace_copy_if", "unique_copy", "copy_backward",
-      "move_backward", "merge", "set_union", "set_intersection",
-      "set_difference", "lexicographical_compare", "includes", "shuffle",
+      "replace_copy", "replace_copy_if", "unique_copy", "merge", "set_union",
+      "set_intersection", "set_difference", "lexicographical_compare",
+      "includes", "shuffle",
       // <cmath>, <cstdlib>, <cctype>
       "abs", "labs", "llabs", "fabs", "sqrt", "cbrt", "pow", "exp", "exp2",
       "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan",
@@ -1222,6 +1234,10 @@ public:
         if (callsArgumentSynchronously(FD) || (P && P->hasAttr<NoEscapeAttr>()))
           AllowedLambdas.insert(LE);
     }
+    if (isa<CXXDestructorDecl>(FD) &&
+        isa_and_nonnull<CXXMemberCallExpr>(CurCall))
+      ban(S, Loc, "calling a destructor by hand",
+          "let the object go out of scope");
     if (!isTrusted(S, FD->getLocation()))
       return;
     if (!isAllowedLibraryCall(FD)) {
@@ -1230,9 +1246,6 @@ public:
           "alternative, or call it from a file that is not Safe C++");
       return;
     }
-    if (isa<CXXDestructorDecl>(FD))
-      ban(S, Loc, "calling a destructor by hand",
-          "let the object go out of scope");
     if (isRawLifetimeFunction(FD))
       ban(S, Loc, "this library function",
           "it creates or ends objects in raw memory; use a container or a "
@@ -1374,6 +1387,53 @@ public:
             "a printf format that is not a literal",
             "write the format as a string literal and pass text with %s");
     }
+    // Library members found unsafe or unusable by the API generator:
+    //  - vector/deque insert(pos, count, value): a huge count overflows the
+    //    size computation and writes past the buffer;
+    //  - std::string members taking a position iterator are compiled into the
+    //    libc++ library without bounded iterators, so they do not link.
+    if (const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+        MD && MD->getIdentifier()) {
+      StringRef R = stdRecordName(MD->getParent()), M = MD->getName();
+      if ((R == "vector" || R == "deque") && M == "insert" &&
+          MD->getNumParams() == 3 &&
+          MD->getParamDecl(1)->getType()->isIntegerType())
+        ban(S, Loc, "insert with a count",
+            "a huge count overflows; use resize, assign or a loop");
+      if (R == "basic_string" &&
+          llvm::any_of(MD->parameters(),
+                       [](const ParmVarDecl *P) {
+                         return stdRecordName(P->getType()).contains("iter");
+                       }) &&
+          !MD->getPrimaryTemplate() && !MD->isTemplated())
+        ban(S, Loc, "a std::string member taking an iterator position",
+            "use the index form: s.insert(i, 1, c), s.erase(i, n), "
+            "s.replace(i, n, t)");
+    }
+    // unique_ptr<B> deletes through B: B needs a virtual destructor to hold a
+    // D (shared_ptr keeps the real deleter, so it is fine).
+    if (const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+        MD && stdRecordName(MD->getParent()) == "unique_ptr" &&
+        (isa<CXXConstructorDecl>(MD) ||
+         MD->getOverloadedOperator() == OO_Equal))
+      for (const Expr *A : Args) {
+        const auto *From = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+            A->getType().getNonReferenceType()->getAsCXXRecordDecl());
+        const auto *To =
+            dyn_cast<ClassTemplateSpecializationDecl>(MD->getParent());
+        if (!From || !To || stdRecordName(From) != "unique_ptr" ||
+            From->getTemplateArgs()[0].getKind() != TemplateArgument::Type)
+          continue;
+        const auto *FT =
+            From->getTemplateArgs()[0].getAsType()->getAsCXXRecordDecl();
+        const auto *TT =
+            To->getTemplateArgs()[0].getAsType()->getAsCXXRecordDecl();
+        if (FT && TT && FT->getCanonicalDecl() != TT->getCanonicalDecl() &&
+            (!TT->getDestructor() || !TT->getDestructor()->isVirtual()))
+          ban(S, A->getBeginLoc(),
+              "a unique_ptr to a base class without a virtual destructor",
+              "give the base a virtual destructor, or keep the derived type");
+      }
     // A reference_wrapper is a reference the checker cannot follow through
     // std::invoke, std::bind or a container.
     if (inStd(FD) && FD->getIdentifier() &&
@@ -2050,6 +2110,18 @@ static void checkLifetimeBoundSignature(Sema &S, const FunctionDecl *FD) {
             "[[clang::lifetimebound]]; mark the same ones");
 }
 
+static bool isAllocationFunction(const FunctionDecl *FD) {
+  switch (FD->getOverloadedOperator()) {
+  case OO_New:
+  case OO_Delete:
+  case OO_Array_New:
+  case OO_Array_Delete:
+    return true;
+  default:
+    return false;
+  }
+}
+
 void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
                                  AnalysisDeclContext &AC) {
   if (isTrusted(S, D->getLocation()))
@@ -2057,6 +2129,10 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
   // __unsafe lifts the body's rules only: the signature is what callers are
   // checked against, so it is always checked.
   bool Unsafe = isSuppressed(D);
+  if (const auto *FD = dyn_cast<FunctionDecl>(D);
+      FD && isAllocationFunction(FD))
+    ban(S, FD->getLocation(), "an operator new or operator delete of our own",
+        "the library trusts it for memory; use the standard one");
   if (const auto *FD = dyn_cast<FunctionDecl>(D)) {
     checkLifetimeBoundSignature(S, FD);
     if (const auto *Ctor = dyn_cast<CXXConstructorDecl>(FD);
@@ -2183,7 +2259,33 @@ void clang::SafeCXXCheckFieldInit(Sema &S, const FieldDecl *Field,
   checkInitUsesOnlyBuiltMembers(S, Field, Init);
 }
 
+// A scalar, an array of scalars, or a std::array of them: left as garbage by
+// default-initialization.
+static bool isIndeterminateByDefault(QualType T) {
+  T = T.getCanonicalType();
+  if (const auto *AT = dyn_cast<ArrayType>(T.getTypePtr()))
+    return isIndeterminateByDefault(AT->getElementType());
+  if (T->isScalarType())
+    return true;
+  if (stdRecordName(T) == "array")
+    if (const auto *CTSD =
+            dyn_cast<ClassTemplateSpecializationDecl>(T->getAsCXXRecordDecl()))
+      return CTSD->getTemplateArgs()[0].getKind() == TemplateArgument::Type &&
+             isIndeterminateByDefault(CTSD->getTemplateArgs()[0].getAsType());
+  return false;
+}
+
 void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
+  // A class of our own standing in for char_traits or an allocator is
+  // trusted by the library for lengths and memory.
+  if (!isTrusted(S, RD->getLocation()))
+    for (const CXXBaseSpecifier &B : RD->bases()) {
+      StringRef N = stdRecordName(B.getType());
+      if (N == "char_traits" || N == "allocator")
+        ban(S, B.getBeginLoc(), "a char_traits or allocator of our own",
+            "the library trusts it for lengths and memory; use the standard "
+            "one");
+    }
   if (RD->isLambda() || RD->isImplicit() || isTrusted(S, RD->getLocation()) ||
       isSuppressed(RD))
     return;
@@ -2236,6 +2338,13 @@ void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
             "make the base a view class, or hold it as a field");
   for (const FieldDecl *F : RD->fields()) {
     QualType T = F->getType();
+    // A heap object is not zeroed, and inherited, defaulted and out-of-line
+    // constructors leave fields unset: every scalar field says its value.
+    if (isIndeterminateByDefault(T) && !F->hasInClassInitializer())
+      ban(S, F->getLocation(),
+          ("a field without a default value ('" + F->getName().str() + "')")
+              .c_str(),
+          "give it one, as in bool flag = false; or int n{};");
     if (F->isMutable())
       ban(S, F->getLocation(), "a 'mutable' field",
           "const methods must not change the object");

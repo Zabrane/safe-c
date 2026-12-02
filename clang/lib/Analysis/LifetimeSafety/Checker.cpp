@@ -438,7 +438,7 @@ public:
         auto IsIter = [&](unsigned X) {
           return Args[X].K == K::Other || Args[X].K == K::RangeEnd;
         };
-        if (IsIter(I) && IsIter(J) && !Args[I].Output && !Args[J].Output)
+        if (IsIter(I) && IsIter(J) && Args[I].Output == Args[J].Output)
           continue;
         for (LoanID A : Loans(I))
           for (LoanID B : Loans(J))

@@ -174,7 +174,7 @@ protected:
         return m_value < dynamic_cast<const Value<tag, T> &>(*other).m_value;
     }
 
-    const T m_value;
+    const T m_value{};
     void dump(string &out) const override { json11::dump(m_value, out); }
 };
 
@@ -364,10 +364,10 @@ struct [[gsl::Pointer]] JsonParser final {
   /* State
    */
   const string &str;
-  size_t i;
+  size_t i = 0;
   string &err;
-  bool failed;
-  const JsonParse strategy;
+  bool failed = false;
+  const JsonParse strategy = JsonParse::STANDARD;
 
   JsonParser(const string &str, string &err, JsonParse strategy)
       : str(str), i(0), err(err), failed(false), strategy(strategy) {}

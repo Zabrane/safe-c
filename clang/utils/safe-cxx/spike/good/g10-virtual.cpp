@@ -11,7 +11,7 @@ struct Shape {
   virtual int area() const = 0;
 };
 struct Sq : Shape {
-  int s;
+  int s = 0;
   explicit Sq(int s) : s(s) {}
   int area() const override { return s * s; }
 };
