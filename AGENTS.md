@@ -12,7 +12,7 @@ A change is judged by the gates below.
 1. **Soundness.** A program the compiler accepts must not have a memory error the rules claim to stop. A change that makes the
    compiler accept something it rejected before is the riskiest change there is.
 2. **Error messages.** Each error says what is wrong and what to write instead.
-3. **Cost.** Run time 0 to 7% today; keep it there.
+3. **Cost.** Run time 0 to 7% on small programs, and 0.58x to 0.97x of plain C's speed on ported libraries (see the README); a change must not make it worse.
 
 ## Scope
 
