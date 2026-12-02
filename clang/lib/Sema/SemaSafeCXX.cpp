@@ -1095,6 +1095,20 @@ public:
                   DD->getType().getNonReferenceType()->getAsCXXRecordDecl()))
       ban(S, VD->getLocation(), "a structured binding of a view class",
           "read it through its methods");
+    // A tuple-like class of our own binds through its get<>, whose borrows
+    // into the object are not followed: bind aggregates, std::pair,
+    // std::tuple and std::array only.
+    if (const auto *DD = dyn_cast<DecompositionDecl>(VD))
+      for (const BindingDecl *B : DD->bindings())
+        if (B->getHoldingVar()) {
+          const auto *RD =
+              DD->getType().getNonReferenceType()->getAsCXXRecordDecl();
+          if (RD && !inStd(RD))
+            ban(S, VD->getLocation(),
+                "a structured binding through a get<> of our own",
+                "bind an aggregate's fields, or a std::pair or std::tuple");
+          break;
+        }
     if (StringRef Bad = disallowedStdType(VD->getType()); !Bad.empty())
       ban(S, VD->getLocation(), ("std::" + Bad.str()).c_str(),
           "it is not on the Safe C++ library list yet");

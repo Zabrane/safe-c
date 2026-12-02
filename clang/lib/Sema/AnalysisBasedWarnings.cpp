@@ -4342,6 +4342,7 @@ void clang::sema::AnalysisBasedWarnings::IssueWarnings(
     SafeCXXAC.emplace(/*AnalysisDeclContextManager=*/nullptr, D);
     SafeCXXAC->getCFGBuildOptions() = AC.getCFGBuildOptions();
     SafeCXXAC->getCFGBuildOptions().AddEHEdges = true;
+    SafeCXXAC->getCFGBuildOptions().EveryElementInTryThrows = true;
   }
   AnalysisDeclContext &BorrowAC = SafeCXXAC ? *SafeCXXAC : AC;
   if (EnableLifetimeSafetyAnalysis &&

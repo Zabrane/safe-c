@@ -1309,6 +1309,12 @@ public:
     CFGCallback *Observer = nullptr;
     bool PruneTriviallyFalseEdges = true;
     bool AddEHEdges = false;
+    /// Inside a try block, every element may throw: its handlers see the
+    /// state after each element and on entry to the try block. Safe C++ uses
+    /// it so that no implicit call (a default argument, a default member
+    /// initializer, an array filler, a dynamic_cast) is a throw point the
+    /// analysis misses.
+    bool EveryElementInTryThrows = false;
     bool AddInitializers = false;
     bool AddImplicitDtors = false;
     bool AddLifetime = false;

@@ -801,7 +801,20 @@ private:
   // there's no need to do this manually in every Visit... function.
   void cleanupConstructionContext(Expr *E);
 
-  void autoCreateBlock() { if (!Block) Block = createBlock(); }
+  void autoCreateBlock() {
+    if (!Block) {
+      Block = createBlock();
+      return;
+    }
+    // Start a new block before this element, with an edge to the handlers:
+    // the code built so far runs after it.
+    if (BuildOpts.EveryElementInTryThrows && TryTerminatedBlock &&
+        !Block->empty() && !badCFG) {
+      Succ = Block;
+      Block = createBlock();
+      addSuccessor(Block, TryTerminatedBlock);
+    }
+  }
 
   CFGBlock *createBlock(bool add_successor = true);
   CFGBlock *createNoReturnBlock(bool AnalyzerOnly = false);
@@ -4812,7 +4825,14 @@ CFGBlock *CFGBuilder::VisitCXXTryStmt(CXXTryStmt *Terminator) {
 
   assert(Terminator->getTryBlock() && "try must contain a non-NULL body");
   Block = nullptr;
-  return addStmt(Terminator->getTryBlock());
+  CFGBlock *Body = addStmt(Terminator->getTryBlock());
+  if (!BuildOpts.EveryElementInTryThrows || badCFG)
+    return Body;
+  // The handlers can be entered before anything in the try block has run.
+  Succ = Body ? Body : TrySuccessor;
+  Block = createBlock();
+  addSuccessor(Block, TryTerminatedBlock);
+  return Block;
 }
 
 CFGBlock *CFGBuilder::VisitCXXCatchStmt(CXXCatchStmt *CS) {
