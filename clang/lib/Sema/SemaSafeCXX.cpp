@@ -33,6 +33,7 @@
 #include "clang/Analysis/FlowSensitive/DataflowWorklist.h"
 #include "clang/Basic/DiagnosticSema.h"
 #include "clang/Basic/SourceManager.h"
+#include "clang/Sema/Lookup.h"
 #include "clang/Sema/Sema.h"
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
@@ -407,6 +408,9 @@ static const ValueDecl *rangeEndOf(const Expr *E, StringRef &Name) {
   } else if (const auto *C = dyn_cast<CallExpr>(E); C && C->getNumArgs() == 1) {
     Base = C->getArg(0);
     Callee = C->getDirectCallee();
+    // std::begin(v), not a begin() of our own that may return anything.
+    if (Callee && !inStd(Callee))
+      return nullptr;
   }
   if (!Base || !Callee || !Callee->getIdentifier())
     return nullptr;
@@ -1126,9 +1130,25 @@ class BanVisitor : public RecursiveASTVisitor<BanVisitor> {
       return true;
     bool ByRef = false;
     for (const LambdaCapture &C : LE->captures()) {
+      // Read-only borrows that outlive any local: this in a const method,
+      // and a const reference parameter (the caller's overlap check keeps
+      // its referent alive for the whole call). The lambda cannot write
+      // through them.
+      if (C.getCaptureKind() == LCK_This) {
+        if (!isInConstMethod(LE))
+          return false;
+        ByRef = true;
+        continue;
+      }
       if (!C.capturesVariable())
         return false;
       const auto *CV = dyn_cast<VarDecl>(C.getCapturedVar());
+      if (CV && isa<ParmVarDecl>(CV) && CV->getType()->isReferenceType() &&
+          CV->getType().getNonReferenceType().isConstQualified() &&
+          !containsBorrow(CV->getType().getNonReferenceType())) {
+        ByRef = true;
+        continue;
+      }
       if (!CV || CV->isInitCapture() || CV->getType()->isReferenceType() ||
           containsBorrow(CV->getType()))
         return false;
@@ -1743,10 +1763,11 @@ public:
   bool isAllowedLibraryCall(const FunctionDecl *FD) {
     if (FD->isOverloadedOperator() || isa<CXXConversionDecl>(FD))
       return true;
-    // "abc"sv, "abc"s, 10ms: a value built from a literal.
+    // "abc"sv, "abc"s, 10ms: a value built from a literal. Called by name,
+    // operator""s(p, n) is given any pointer and length.
     if (FD->getDeclName().getNameKind() ==
         DeclarationName::CXXLiteralOperatorName)
-      return true;
+      return isa_and_nonnull<UserDefinedLiteral>(CurCall);
     if (const auto *MD = dyn_cast<CXXMethodDecl>(FD)) {
       QualType Obj;
       if (const auto *MC = dyn_cast_or_null<CXXMemberCallExpr>(CurCall))
@@ -2418,8 +2439,7 @@ public:
              Ctx.getTypeSize(T) >= Ctx.getTypeSize(Ctx.getSizeType());
     });
     // "abc"sv: the compiler passes the literal and its own length.
-    bool LiteralOp = FD->getDeclName().getNameKind() ==
-                     DeclarationName::CXXLiteralOperatorName;
+    bool LiteralOp = isa_and_nonnull<UserDefinedLiteral>(CurCall);
     for (unsigned I = 0; I < Args.size(); ++I) {
       const Expr *Arg = Args[I];
       QualType T = Arg->getType();
@@ -3549,6 +3569,62 @@ void clang::SafeCXXCheckVar(Sema &S, const VarDecl *VD) {
 }
 
 bool clang::SafeCXXIsUnsafeFunction(const Decl *D) { return isSuppressed(D); }
+
+// The library builds std::any and std::function from a deduced type in many
+// places a call site never shows (vector::emplace_back, optional::emplace,
+// pair's converting assignment, ...). Every such build instantiates one of
+// their constructor, operator= or emplace templates, so check what each
+// instantiation was given, however it was reached.
+void clang::SafeCXXCheckErasedStores(Sema &S) {
+  NamespaceDecl *Std = S.getStdNamespace();
+  if (!Std)
+    return;
+  auto CheckMembers = [&](const CXXRecordDecl *RD, StringRef Name) {
+    for (const Decl *D : RD->decls()) {
+      const auto *FTD = dyn_cast<FunctionTemplateDecl>(D);
+      if (!FTD)
+        continue;
+      // Only what stores a value: other member templates (any's cast
+      // helpers) are given reference types they do not keep.
+      const FunctionDecl *TD = FTD->getTemplatedDecl();
+      if (!isa<CXXConstructorDecl>(TD) &&
+          TD->getOverloadedOperator() != OO_Equal &&
+          !(TD->getIdentifier() && TD->getName() == "emplace"))
+        continue;
+      for (const FunctionDecl *Spec : FTD->specializations()) {
+        // Overload resolution declares candidates it does not pick.
+        if (!Spec->isUsed())
+          continue;
+        const TemplateArgumentList *TA = Spec->getTemplateSpecializationArgs();
+        if (!TA || !TA->size() || TA->get(0).getKind() != TemplateArgument::Type)
+          continue;
+        QualType T = TA->get(0).getAsType().getNonReferenceType();
+        if (stdRecordName(T) == Name || !containsBorrow(T))
+          continue;
+        ban(S, Spec->getPointOfInstantiation(),
+            ("a std::" + Name + " holding a reference, view, iterator or a "
+                                "lambda that borrows")
+                .str()
+                .c_str(),
+            "it hides the borrow from the checker; capture or store by value");
+      }
+    }
+  };
+  for (StringRef Name : {"any", "function"}) {
+    LookupResult R(S, &S.Context.Idents.get(Name), SourceLocation(),
+                   Sema::LookupOrdinaryName);
+    if (!S.LookupQualifiedName(R, Std))
+      continue;
+    for (NamedDecl *ND : R) {
+      if (const auto *RD = dyn_cast<CXXRecordDecl>(ND); RD && RD->hasDefinition())
+        CheckMembers(RD->getDefinition(), Name);
+      if (const auto *CTD = dyn_cast<ClassTemplateDecl>(ND))
+        for (const ClassTemplateSpecializationDecl *CS : CTD->specializations())
+          if (CS->hasDefinition())
+            CheckMembers(CS->getDefinition(), Name);
+    }
+  }
+}
 
 void clang::SafeCXXCheckGlobalInit(Sema &S, const VarDecl *VD) {
   // A global built at run time can read another global before it is built

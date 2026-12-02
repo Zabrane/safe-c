@@ -1619,6 +1619,9 @@ void Sema::ActOnEndOfTranslationUnitFragment(TUFragmentKind Kind) {
     PerformPendingInstantiations();
   }
 
+  if (getLangOpts().SafeCXX)
+    SafeCXXCheckErasedStores(*this);
+
   emitDeferredDiags();
 
   assert(LateParsedInstantiations.empty() &&

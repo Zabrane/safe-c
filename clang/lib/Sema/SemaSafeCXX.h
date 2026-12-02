@@ -32,6 +32,8 @@ bool isSafeCXXDiag(unsigned DiagID);
 bool SafeCXXIsUnsafeFunction(const Decl *D);
 /// Makes every lifetime-safety finding a hard error.
 void SafeCXXInitialize(Sema &S);
+/// Checks every std::any and std::function the translation unit built.
+void SafeCXXCheckErasedStores(Sema &S);
 /// Bans and the use-after-move check for one function body.
 void SafeCXXCheckFunction(Sema &S, const Decl *D, AnalysisDeclContext &AC);
 /// Unions, raw pointer, reference, view and mutable fields.

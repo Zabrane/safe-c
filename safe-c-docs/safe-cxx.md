@@ -59,7 +59,8 @@ Each error message gives the replacement, so most fixes follow from the message 
 - A lambda passed straight to a standard algorithm or `std::ranges` algorithm may capture by reference, but it may only
   read what it captures (scalars excepted).
 - A lambda kept in a local variable may capture locals by reference and change them, as long as the variable is only
-  called or handed to an algorithm. The checker treats each call as a write through every capture.
+  called or handed to an algorithm. The checker treats each call as a write through every capture. Such a lambda may
+  also capture `this` in a const method and const reference parameters, which it can only read.
 
 ### View classes
 
