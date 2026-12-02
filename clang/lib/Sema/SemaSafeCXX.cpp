@@ -412,6 +412,30 @@ static const VarDecl *rangeEndOf(const Expr *E, StringRef &Name) {
 // caught at run time.
 // An iterator that grows its container or writes to a stream: it cannot run
 // past an end.
+// A parameter through which the callee may change what the caller passed:
+// T&, auto& and auto&& (a forwarding reference binds an lvalue as T&).
+static bool isWritableRefParam(const ParmVarDecl *P) {
+  QualType T = P->getType();
+  return T->isReferenceType() && !T.getNonReferenceType().isConstQualified();
+}
+
+// The call operators a callable object offers: a lambda's, generic or not,
+// and a class's own operator() overloads and templates (their patterns, so
+// instantiations the library makes later are judged too).
+static void callOperators(const CXXRecordDecl *RD,
+                          llvm::SmallVectorImpl<const FunctionDecl *> &Out) {
+  RD = RD->getDefinition();
+  if (!RD)
+    return;
+  for (const Decl *D : RD->decls()) {
+    if (const auto *FTD = dyn_cast<FunctionTemplateDecl>(D))
+      D = FTD->getTemplatedDecl();
+    if (const auto *MD = dyn_cast<CXXMethodDecl>(D);
+        MD && MD->getOverloadedOperator() == OO_Call)
+      Out.push_back(MD);
+  }
+}
+
 static bool isGrowingIterator(StringRef N) {
   return N == "back_insert_iterator" || N == "front_insert_iterator" ||
          N == "insert_iterator" || N == "ostream_iterator" ||
@@ -1430,6 +1454,50 @@ public:
             "use the index form: s.insert(i, 1, c), s.erase(i, n), "
             "s.replace(i, n, t)");
     }
+    // A library function may hand a callable the same object twice
+    // (nth_element compares an element with itself) or project one element
+    // twice: a comparator, predicate or operation of two parameters, or a
+    // projection, cannot take them by writable reference.
+    if (inStd(FD))
+      for (unsigned I = Shift; I < Args.size(); ++I) {
+        const ParmVarDecl *P = I - Shift < FD->getNumParams()
+                                   ? FD->getParamDecl(I - Shift)
+                                   : nullptr;
+        bool Proj =
+            P && P->getIdentifier() && P->getName().starts_with("__proj");
+        QualType T = Args[I]->getType().getNonReferenceType();
+        llvm::SmallVector<const FunctionDecl *, 2> Ops;
+        if (const auto *RD = T->getAsCXXRecordDecl(); RD && !inStd(RD))
+          callOperators(RD, Ops);
+        else if (const auto *FPT =
+                     T->isFunctionPointerType()
+                         ? T->getPointeeType()->getAs<FunctionProtoType>()
+                         : T->getAs<FunctionProtoType>()) {
+          bool Bad = false;
+          for (QualType PT : FPT->param_types())
+            Bad |= PT->isReferenceType() &&
+                   !PT.getNonReferenceType().isConstQualified();
+          if (Bad && (Proj || FPT->getNumParams() >= 2))
+            ban(S, Args[I]->getBeginLoc(),
+                "a function taking writable references handed to a library "
+                "function",
+                "the library may pass the same object twice; take "
+                "parameters by value or const reference");
+          continue;
+        }
+        for (const FunctionDecl *Op : Ops)
+          if ((Proj || Op->getNumParams() >= 2) &&
+              llvm::any_of(Op->parameters(), isWritableRefParam)) {
+            ban(S, Args[I]->getBeginLoc(),
+                Proj ? "a projection taking a writable reference"
+                     : "a callable of two or more writable reference "
+                       "parameters handed to a library function",
+                "the library may pass the same object twice (nth_element "
+                "compares an element with itself); take parameters by "
+                "value or const reference");
+            break;
+          }
+      }
     // Library algorithms write through a raw pointer taken from the output
     // iterator, unchecked: only an iterator that grows its container (or
     // writes to a stream) cannot run past the end.
@@ -2178,6 +2246,40 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
         "the library trusts it for memory; use the standard one");
   if (const auto *FD = dyn_cast<FunctionDecl>(D)) {
     checkLifetimeBoundSignature(S, FD);
+    // The library assigns, swaps and compares an object with itself
+    // (swap_ranges of a range with itself): code it calls that way cannot
+    // assume two parameters are different objects.
+    if (const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+        MD &&
+        (MD->isCopyAssignmentOperator() || MD->isMoveAssignmentOperator()) &&
+        MD->isUserProvided())
+      ban(S, FD->getLocation(), "a hand-written copy or move assignment",
+          "the library assigns an object to itself; write = default and "
+          "let each member assign itself");
+    if (FD->getIdentifier() &&
+        (FD->getName() == "swap" || FD->getName() == "iter_swap" ||
+         FD->getName() == "iter_move"))
+      ban(S, FD->getLocation(), "a swap, iter_swap or iter_move of our own",
+          "the library calls it with an object and itself; use the "
+          "standard one, which moves member by member");
+    switch (FD->getOverloadedOperator()) {
+    case OO_EqualEqual:
+    case OO_ExclaimEqual:
+    case OO_Less:
+    case OO_Greater:
+    case OO_LessEqual:
+    case OO_GreaterEqual:
+    case OO_Spaceship:
+      if (llvm::any_of(FD->parameters(), isWritableRefParam) ||
+          (isa<CXXMethodDecl>(FD) && cast<CXXMethodDecl>(FD)->isInstance() &&
+           !cast<CXXMethodDecl>(FD)->isConst()))
+        ban(S, FD->getLocation(), "a comparison operator that can write",
+            "the library compares an object with itself; make it const "
+            "and take const references");
+      break;
+    default:
+      break;
+    }
     if (isGrowingIterator(
             stdRecordName(FD->getReturnType().getNonReferenceType())))
       ban(S, FD->getLocation(),
