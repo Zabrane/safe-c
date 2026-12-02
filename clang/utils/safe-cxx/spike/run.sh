@@ -30,6 +30,15 @@ for f in "$here"/bad/*.cpp "$here"/good/*.cpp "$here"/trap/*.cpp; do
   if [ $ok = 1 ]; then pass=$((pass+1)); else fail=$((fail+1)); failed+=("$n")
     [ -n "$VERBOSE" ] && { echo "== $n"; grep -E "error|warning|exit" "$out/log" | head -5; }; fi
 done
+# Real ports must keep compiling: a rule change that breaks one is a false
+# positive the corpus did not catch.
+for d in "$here"/../ports/*/; do
+  p=ports/$(basename "$d")
+  [ -n "$1" ] && [[ $p != *$1* ]] && continue
+  src=$(ls "$d"main.cpp "$d"*.cpp 2>/dev/null | head -1)
+  if (cd "$d" && "$CXX" "${flags[@]}" -fsyntax-only "$src" >"$out/log" 2>&1); then pass=$((pass+1))
+  else fail=$((fail+1)); failed+=("$p"); fi
+done
 for n in "${failed[@]}"; do echo "FAIL $n"; done
 echo "safe-cxx spike: $pass passed, $fail failed"
 [ $fail = 0 ]

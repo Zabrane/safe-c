@@ -1533,6 +1533,13 @@ void FactsGenerator::handleInvalidatingCall(const Expr *Call,
     };
     if ((ViewObject && !viewIsConst(Args[0]->getType())) || Closure)
       InvalidateTarget(Args[0]);
+    // std::begin(v) is v.begin(): it takes v by non-const reference only to
+    // hand back a mutable iterator.
+    if (!MD && isInStlNamespace(FD) && FD->getIdentifier() &&
+        llvm::is_contained({"begin", "end", "rbegin", "rend", "cbegin", "cend",
+                            "crbegin", "crend", "size", "ssize", "empty"},
+                           FD->getName()))
+      return;
     for (unsigned I = 0; I < Args.size(); ++I) {
       const ParmVarDecl *PVD = getParamForArg(*FD, I);
       if (!PVD)
