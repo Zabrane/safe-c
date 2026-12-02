@@ -13,6 +13,7 @@
 
 #include "SafeCState.h"
 #include "SemaAPINotesInternal.h"
+#include "SemaSafeCXX.h"
 #include "UsedDeclVisitor.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/ASTDiagnostic.h"
@@ -585,6 +586,8 @@ void Sema::addImplicitTypedef(StringRef Name, QualType T) {
 }
 
 void Sema::Initialize() {
+  if (getLangOpts().SafeCXX)
+    SafeCXXInitialize(*this);
   // Create BuiltinVaListDecl *before* ExternalSemaSource::InitializeSema(this)
   // because during initialization ASTReader can emit globals that require
   // name mangling. And the name mangling uses BuiltinVaListDecl.

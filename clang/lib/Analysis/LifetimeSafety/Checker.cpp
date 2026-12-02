@@ -341,7 +341,16 @@ public:
     auto IsInvalidated = [&](const Loan *L) {
       for (LoanID InvalidID : DirectlyInvalidatedLoans) {
         const Loan *InvalidL = FactMgr.getLoanMgr().getLoan(InvalidID);
-        if (InvalidL->getAccessPath().isPrefixOf(L->getAccessPath()))
+        const AccessPath &P = InvalidL->getAccessPath();
+        const AccessPath &Q = L->getAccessPath();
+        if (!P.isPrefixOf(Q))
+          continue;
+        if (!IOF->isInteriorOnly())
+          return true;
+        // Only a borrow of something inside the object can dangle. A borrow
+        // at the depth cap may stand for a deeper one, so it always counts.
+        if (LoanManager::interiorDepth(Q) > LoanManager::interiorDepth(P) ||
+            LoanManager::interiorDepth(Q) >= LoanManager::MaxInteriorDepth)
           return true;
       }
       return false;

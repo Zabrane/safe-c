@@ -204,19 +204,24 @@ class OriginFlowFact : public Fact {
   // True if the destination origin should be killed (i.e., its current loans
   // cleared) before the source origin's loans are flowed into it.
   bool KillDest;
+  // Safe C++: the destination borrows the region inside each source loan's
+  // object (`v[0]` borrows `v.*`), not the object itself.
+  bool Interior;
 
 public:
   static bool classof(const Fact *F) {
     return F->getKind() == Kind::OriginFlow;
   }
 
-  OriginFlowFact(OriginID OIDDest, OriginID OIDSrc, bool KillDest)
+  OriginFlowFact(OriginID OIDDest, OriginID OIDSrc, bool KillDest,
+                 bool Interior = false)
       : Fact(Kind::OriginFlow), OIDDest(OIDDest), OIDSrc(OIDSrc),
-        KillDest(KillDest) {}
+        KillDest(KillDest), Interior(Interior) {}
 
   OriginID getDestOriginID() const { return OIDDest; }
   OriginID getSrcOriginID() const { return OIDSrc; }
   bool getKillDest() const { return KillDest; }
+  bool isInterior() const { return Interior; }
 
   void dump(llvm::raw_ostream &OS, const LoanManager &, const OriginManager &OM,
             const LoanPropagationAnalysis *LPA = nullptr) const override;
@@ -379,16 +384,21 @@ public:
 class InvalidateOriginFact : public Fact {
   OriginID OID;
   const Expr *InvalidationExpr;
+  // Safe C++: a modifying call leaves the object itself in place, so only
+  // borrows of its interior (`v.*`, `v.field.*`) are invalidated.
+  bool InteriorOnly;
 
 public:
   static bool classof(const Fact *F) {
     return F->getKind() == Kind::InvalidateOrigin;
   }
 
-  InvalidateOriginFact(OriginID OID, const Expr *InvalidationExpr)
+  InvalidateOriginFact(OriginID OID, const Expr *InvalidationExpr,
+                       bool InteriorOnly = false)
       : Fact(Kind::InvalidateOrigin), OID(OID),
-        InvalidationExpr(InvalidationExpr) {}
+        InvalidationExpr(InvalidationExpr), InteriorOnly(InteriorOnly) {}
 
+  bool isInteriorOnly() const { return InteriorOnly; }
   OriginID getInvalidatedOrigin() const { return OID; }
   const Expr *getInvalidationExpr() const { return InvalidationExpr; }
   void dump(llvm::raw_ostream &OS, const LoanManager &, const OriginManager &OM,

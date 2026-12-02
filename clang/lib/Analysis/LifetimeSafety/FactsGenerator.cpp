@@ -1060,6 +1060,30 @@ void FactsGenerator::handleInvalidatingCall(const Expr *Call,
                                             const FunctionDecl *FD,
                                             ArrayRef<const Expr *> Args) {
   const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+  if (AC.getASTContext().getLangOpts().SafeCXX) {
+    // Safe C++ is sound rather than precise: anything that can modify an
+    // object invalidates every borrow into it. That is a non-const method
+    // (other than an element accessor) or a non-const reference or pointer
+    // parameter, whatever the callee actually does.
+    auto Invalidate = [&](const Expr *Arg) {
+      if (OriginList *L = getOriginsList(*Arg))
+        CurrentBlockFacts.push_back(FactMgr.createFact<InvalidateOriginFact>(
+            L->getOuterOriginID(), Call, /*InteriorOnly=*/true));
+    };
+    if (MD && hasImplicitObjectArg(*MD) && !Args.empty() && !MD->isConst() &&
+        !isSafeCXXElementAccessor(*MD))
+      Invalidate(Args[0]);
+    for (unsigned I = 0; I < Args.size(); ++I) {
+      const ParmVarDecl *PVD = getParamForArg(*FD, I);
+      if (!PVD)
+        continue;
+      QualType T = PVD->getType();
+      if ((T->isReferenceType() || T->isPointerType()) &&
+          !T->getPointeeType().isConstQualified())
+        Invalidate(Args[I]);
+    }
+    return;
+  }
   if (!MD || !MD->isInstance())
     return;
 
@@ -1233,6 +1257,13 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
                                         bool IsGslConstruction) {
   FunctionCallInfo CallInfo(Call);
   llvm::ArrayRef<const Expr *> Args = CallInfo.Args;
+  // Safe C++ records the call's invalidations before its argument uses, so a
+  // call that both modifies an object and is handed a borrow into it
+  // (f(v, v[0]), s.add(s.v[0])) is rejected, as Rust rejects &mut plus &.
+  bool SafeCXX = AC.getASTContext().getLangOpts().SafeCXX;
+  const FunctionDecl *FD = getDeclWithMergedLifetimeBoundAttrs(CallInfo.FD);
+  if (SafeCXX && FD)
+    handleInvalidatingCall(Call, FD, Args);
   // The callee may dereference any argument to any depth.
   for (const Expr *Arg : Args)
     handleUse(Arg);
@@ -1240,10 +1271,10 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
     return;
   OriginList *CallList = getOriginsList(*Call);
   // Ignore functions returning values with no origin.
-  const FunctionDecl *FD = getDeclWithMergedLifetimeBoundAttrs(CallInfo.FD);
   if (!FD)
     return;
-  handleInvalidatingCall(Call, FD, Args);
+  if (!SafeCXX)
+    handleInvalidatingCall(Call, FD, Args);
   handleDestructiveCall(Call, FD, Args);
   handleMovedArgsInCall(FD, Args);
   handleImplicitObjectFieldUses(Call, FD);
@@ -1274,6 +1305,10 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
   };
   if (Args.empty())
     return;
+  // Safe C++: a call's result that borrows from an argument may point
+  // anywhere inside it (an element, a buffer), so it holds interior loans.
+  // An assignment operator returns the object itself.
+  bool Interior = SafeCXX && !isNormalAssignmentOperator(FD);
   bool KillSrc = true;
   for (unsigned I = 0; I < Args.size(); ++I) {
     OriginList *ArgList = getOriginsList(*Args[I]);
@@ -1293,8 +1328,8 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
         // from what the Owner itself borrows, so only the outermost origin is
         // needed.
         CurrentBlockFacts.push_back(FactMgr.createFact<OriginFlowFact>(
-            CallList->getOuterOriginID(), ArgList->getOuterOriginID(),
-            KillSrc));
+            CallList->getOuterOriginID(), ArgList->getOuterOriginID(), KillSrc,
+            Interior));
         KillSrc = false;
       } else if (ShouldTrackArg) {
         // Only flow the outer origin here. For lifetimebound args in
@@ -1304,8 +1339,8 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
         // FIXME: Handle origin-shape mismatches gracefully so we can also flow
         // inner origins.
         CurrentBlockFacts.push_back(FactMgr.createFact<OriginFlowFact>(
-            CallList->getOuterOriginID(), ArgList->getOuterOriginID(),
-            KillSrc));
+            CallList->getOuterOriginID(), ArgList->getOuterOriginID(), KillSrc,
+            Interior));
         KillSrc = false;
       }
     } else if (shouldTrackPointerImplicitObjectArg(I)) {
@@ -1314,14 +1349,15 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
       // See through the GSLPointer reference to see the pointer's value.
       CurrentBlockFacts.push_back(FactMgr.createFact<OriginFlowFact>(
           CallList->getOuterOriginID(),
-          ArgList->peelOuterOrigin()->getOuterOriginID(), KillSrc));
+          ArgList->peelOuterOrigin()->getOuterOriginID(), KillSrc, Interior));
       KillSrc = false;
     } else if (ShouldTrackArg) {
       // Lifetimebound on a non-GSL-ctor function means the returned
       // pointer/reference itself must not outlive the arguments. This
       // only constrains the top-level origin.
       CurrentBlockFacts.push_back(FactMgr.createFact<OriginFlowFact>(
-          CallList->getOuterOriginID(), ArgList->getOuterOriginID(), KillSrc));
+          CallList->getOuterOriginID(), ArgList->getOuterOriginID(), KillSrc,
+          Interior));
       KillSrc = false;
     }
   }

@@ -1,0 +1,34 @@
+#!/bin/bash
+# Safe C++ spike gate: every bad/ program must be rejected, every good/ program
+# must compile, every trap/ program must compile and die at its bad access.
+# Usage: run.sh [filter]   (CXX defaults to the build.noindex clang++)
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../../../.." && pwd)
+CXX=${CXX:-$root/build.noindex/bin/clang++}
+flags=(-std=c++20 -fsafe-cxx)
+if [ "$(uname)" = Darwin ]; then
+  sdk=$(xcrun --show-sdk-path)
+  flags+=(-isysroot "$sdk" -isystem "$sdk/usr/include/c++/v1")
+fi
+out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
+pass=0; fail=0; failed=()
+for f in "$here"/bad/*.cpp "$here"/good/*.cpp "$here"/trap/*.cpp; do
+  n=$(basename "$(dirname "$f")")/$(basename "$f" .cpp)
+  [ -n "$1" ] && [[ $n != *$1* ]] && continue
+  case $n in
+    bad/*)  if "$CXX" "${flags[@]}" -fsyntax-only "$f" >"$out/log" 2>&1; then ok=0
+            else grep -q "error:" "$out/log" && ! grep -qE "fatal error:|frontend command failed|PLEASE submit" "$out/log" && ok=1 || ok=0; fi ;;
+    good/*) "$CXX" "${flags[@]}" -fsyntax-only "$f" >"$out/log" 2>&1 && ok=1 || ok=0 ;;
+    trap/*) ok=0
+            if "$CXX" "${flags[@]}" -O1 "$f" -o "$out/a" >"$out/log" 2>&1; then
+              "$out/a" >"$out/run" 2>&1; rc=$?
+              [ $rc -ge 128 ] && ok=1
+              echo "exit $rc" >>"$out/log"; cat "$out/run" >>"$out/log"
+            fi ;;
+  esac
+  if [ $ok = 1 ]; then pass=$((pass+1)); else fail=$((fail+1)); failed+=("$n")
+    [ -n "$VERBOSE" ] && { echo "== $n"; grep -E "error|warning|exit" "$out/log" | head -5; }; fi
+done
+for n in "${failed[@]}"; do echo "FAIL $n"; done
+echo "safe-cxx spike: $pass passed, $fail failed"
+[ $fail = 0 ]

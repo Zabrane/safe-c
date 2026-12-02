@@ -109,8 +109,53 @@ getImplicitObjectParamLifetimeBoundAttr(const FunctionDecl *FD) {
   return getImplicitObjectParamAttr<LifetimeBoundAttr>(FD);
 }
 
+static bool canCarryBorrow(QualType T) {
+  return T->isReferenceType() || T->isPointerType() || isGslPointerType(T);
+}
+
+bool safeCXXElidedLifetimeBound(const FunctionDecl *FD) {
+  if (!FD || !FD->getASTContext().getLangOpts().SafeCXX ||
+      isa<CXXConstructorDecl>(FD) || !canCarryBorrow(FD->getReturnType()))
+    return false;
+  FD = getDeclWithMergedLifetimeBoundAttrs(FD);
+  // Explicit annotations say exactly which parameters the result borrows.
+  for (const ParmVarDecl *P : FD->parameters())
+    if (P->hasAttr<LifetimeBoundAttr>())
+      return false;
+  return !getImplicitObjectParamLifetimeBoundAttr(FD);
+}
+
+// The type a borrow points at: T for T&, T* and T itself (a view or iterator).
+static QualType borrowedType(QualType T) {
+  T = T.getNonReferenceType();
+  if (T->isPointerType())
+    T = T->getPointeeType();
+  return T.getCanonicalType().getUnqualifiedType();
+}
+
+// Under elision, what a result borrows from. A method's result borrows from
+// 'this' alone (Rust's rule for &self). A free function's result borrows from
+// the parameters of its own type if any (an iterator from iterators, a T&
+// from T&s), otherwise from every one that can carry a borrow. User bodies are
+// checked against this, so they cannot return a borrow from anywhere else.
+static bool elidedFromThisOnly(const FunctionDecl *FD) {
+  const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+  return MD && MD->isImplicitObjectMemberFunction();
+}
+static bool elidedSourceMatches(const FunctionDecl *FD, QualType Source) {
+  QualType R = borrowedType(FD->getReturnType());
+  auto Matches = [&](QualType T) { return borrowedType(T) == R; };
+  bool AnyMatch = llvm::any_of(FD->parameters(), [&](const ParmVarDecl *P) {
+    return canCarryBorrow(P->getType()) && Matches(P->getType());
+  });
+  return !AnyMatch || Matches(Source);
+}
+
 bool implicitObjectParamIsLifetimeBound(const FunctionDecl *FD) {
   if (getImplicitObjectParamLifetimeBoundAttr(FD))
+    return true;
+  if (const auto *MD = dyn_cast_or_null<CXXMethodDecl>(FD);
+      MD && MD->isInstance() && safeCXXElidedLifetimeBound(FD))
     return true;
   return isNormalAssignmentOperator(FD);
 }
@@ -118,6 +163,11 @@ bool implicitObjectParamIsLifetimeBound(const FunctionDecl *FD) {
 bool paramIsLifetimeBound(const ParmVarDecl &PVD) {
   if (PVD.hasAttr<LifetimeBoundAttr>())
     return true;
+  if (canCarryBorrow(PVD.getType()))
+    if (const auto *FD = dyn_cast<FunctionDecl>(PVD.getDeclContext());
+        FD && safeCXXElidedLifetimeBound(FD) && !elidedFromThisOnly(FD) &&
+        elidedSourceMatches(FD, PVD.getType()))
+      return true;
   return isa<CXXConstructorDecl>(PVD.getDeclContext()) &&
          llvm::any_of(PVD.specific_attrs<LifetimeCaptureByAttr>(),
                       [](const LifetimeCaptureByAttr *A) {
@@ -449,6 +499,26 @@ static bool isStdUniquePtr(const CXXRecordDecl &RD) {
 bool isUniquePtrRelease(const CXXMethodDecl &MD) {
   return MD.getIdentifier() && MD.getName() == "release" &&
          MD.getNumParams() == 0 && isStdUniquePtr(*MD.getParent());
+}
+
+bool isSafeCXXElementAccessor(const CXXMethodDecl &MD) {
+  if (!isInStlNamespace(MD.getParent()))
+    return false;
+  // Inserting through operator[] on a map type is a modification.
+  StringRef RecordName = getName(*MD.getParent());
+  bool IsMap = RecordName.ends_with("map");
+  if (MD.getOverloadedOperator() == OO_Subscript)
+    return !IsMap;
+  if (MD.getOverloadedOperator() == OO_Star ||
+      MD.getOverloadedOperator() == OO_Arrow)
+    return true;
+  if (!MD.getIdentifier())
+    return false;
+  static const llvm::StringSet<> Accessors = {
+      "at",     "front", "back",        "begin",       "end",
+      "rbegin", "rend",  "cbegin",      "cend",        "data",
+      "find",   "value", "lower_bound", "upper_bound", "equal_range"};
+  return Accessors.contains(MD.getName());
 }
 
 bool isInvalidationMethod(const CXXMethodDecl &MD) {

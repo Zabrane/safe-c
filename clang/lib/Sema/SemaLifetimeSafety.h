@@ -159,6 +159,10 @@ inline bool IsLifetimeSafetyEnabled(Sema &S, const Decl *D) {
   if (S.getLangOpts().SafeC)
     return false;
 
+  // Safe C++ is checked by this analysis, per function.
+  if (S.getLangOpts().SafeCXX)
+    return !isa<TranslationUnitDecl>(D);
+
   // TODO: Default this flag to on in the future.
   if (!S.getLangOpts().CPlusPlus && !S.getLangOpts().EnableLifetimeSafetyInC)
     return false;

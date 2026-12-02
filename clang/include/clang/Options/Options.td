@@ -1799,6 +1799,15 @@ defm safe_c : BoolFOption<"safe-c",
           "Enable Safe C: bounds safety, nullability safety with nonnull "
           "default, and errors for operations that can be undefined behavior">,
   NegFlag<SetFalse>>;
+// Safe C++: a memory-safe subset of C++ checked by the lifetime analysis
+// (borrows, invalidation, moves) plus bans on unsafe constructs; bounds come
+// from hardened libc++.
+defm safe_cxx : BoolFOption<"safe-cxx",
+  LangOpts<"SafeCXX">, DefaultFalse,
+  PosFlag<SetTrue, [], [ClangOption, CC1Option],
+          "Enable Safe C++: reject dangling references, invalidated iterators, "
+          "use after move and unsafe constructs; trap out-of-bounds access">,
+  NegFlag<SetFalse>>;
 defm nullability_safety : BoolFOption<"nullability-safety",
   LangOpts<"NullabilitySafety">, DefaultFalse,
   PosFlag<SetTrue, [], [ClangOption, CC1Option],

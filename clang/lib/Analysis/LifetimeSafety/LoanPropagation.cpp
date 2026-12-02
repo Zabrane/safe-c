@@ -81,7 +81,8 @@ public:
   AnalysisImpl(const CFG &C, AnalysisDeclContext &AC, FactManager &F,
                OriginLoanMap::Factory &OriginLoanMapFactory,
                LoanSet::Factory &LoanSetFactory)
-      : DataflowAnalysis(C, AC, F), OriginLoanMapFactory(OriginLoanMapFactory),
+      : DataflowAnalysis(C, AC, F), LoanMgr(F.getLoanMgr()),
+        OriginLoanMapFactory(OriginLoanMapFactory),
         LoanSetFactory(LoanSetFactory),
         PersistentOrigins(F.getPersistentOrigins()) {}
 
@@ -137,6 +138,12 @@ public:
     LoanSet DestLoans =
         F.getKillDest() ? LoanSetFactory.getEmptySet() : getLoans(In, DestOID);
     LoanSet SrcLoans = getLoans(In, SrcOID);
+    if (F.isInterior()) {
+      LoanSet Inside = LoanSetFactory.getEmptySet();
+      for (LoanID L : SrcLoans)
+        Inside = LoanSetFactory.add(Inside, LoanMgr.getInteriorLoan(L));
+      SrcLoans = Inside;
+    }
     LoanSet MergedLoans = utils::join(DestLoans, SrcLoans, LoanSetFactory);
 
     return setLoans(In, DestOID, MergedLoans);
@@ -162,6 +169,11 @@ public:
                                                    const CFG *Cfg) const {
     assert(getLoans(StartOID, StartPoint).contains(TargetLoan) &&
            "TargetLoan must be present in the StartOID at the StartPoint");
+    // A Safe C++ interior loan is derived inside a flow, never issued, so
+    // there is no issue point to trace back to. The chain only adds notes.
+    if (LoanManager::interiorDepth(
+            LoanMgr.getLoan(TargetLoan)->getAccessPath()) > 0)
+      return {};
 
     // Locate the CFG block containing the StartPoint
     const CFGBlock *EndBlock = nullptr;
@@ -339,6 +351,7 @@ private:
     return {OriginFlowChain, false};
   }
 
+  LoanManager &LoanMgr;
   OriginLoanMap::Factory &OriginLoanMapFactory;
   LoanSet::Factory &LoanSetFactory;
   /// Origins referenced from more than one basic block; see

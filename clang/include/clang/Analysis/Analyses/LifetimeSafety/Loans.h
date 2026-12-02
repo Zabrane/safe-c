@@ -259,7 +259,31 @@ public:
 
   llvm::ArrayRef<const Loan *> getLoans() const { return AllLoans; }
 
+  /// Safe C++: the loan of the region inside \p LID's object (`x.*` for
+  /// `x`), made once per loan. Nesting is capped at MaxInteriorDepth so a
+  /// loop that keeps borrowing from its own result still terminates; a
+  /// capped loan is its own interior.
+  static constexpr unsigned MaxInteriorDepth = 4;
+  LoanID getInteriorLoan(LoanID LID) {
+    if (auto It = InteriorLoans.find(LID.Value); It != InteriorLoans.end())
+      return LoanID{It->second};
+    const Loan *L = getLoan(LID);
+    LoanID Result = LID;
+    if (interiorDepth(L->getAccessPath()) < MaxInteriorDepth)
+      Result =
+          createLoan(AccessPath(L->getAccessPath(), PathElement::getInterior()),
+                     L->getIssueExpr())
+              ->getID();
+    InteriorLoans[LID.Value] = Result.Value;
+    return Result;
+  }
+  static unsigned interiorDepth(const AccessPath &P) {
+    return llvm::count_if(P.getElements(),
+                          [](const PathElement &E) { return E.isInterior(); });
+  }
+
 private:
+  llvm::DenseMap<uint32_t, uint32_t> InteriorLoans;
   LoanID getNextLoanID() { return NextLoanID++; }
 
   /// Gets or creates a placeholder base for a given parameter, method, or

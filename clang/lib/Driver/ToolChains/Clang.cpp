@@ -8625,6 +8625,30 @@ void Clang::ConstructJob(Compilation &C, const JobAction &Job,
     // String literals are const: writing one is undefined behavior.
     CmdArgs.push_back("-fconst-strings");
   }
+  if (Args.hasFlag(options::OPT_fsafe_cxx, options::OPT_fno_safe_cxx, false) &&
+      types::isCXX(Input.getType())) {
+    CmdArgs.push_back("-fsafe-cxx");
+    // Bounds and element-access checks (operator[], front, *optional) come
+    // from hardened libc++; they trap instead of reading past the end.
+    CmdArgs.push_back("-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST");
+    // Iterators carry their container's bounds, so *v.end() and
+    // *(v.begin() + n) trap too. This changes the iterator types (an ABI
+    // change), so a mismatch with non-Safe C++ code fails to link rather
+    // than misbehaving.
+    for (const char *D : {"-D_LIBCPP_ABI_BOUNDED_ITERATORS",
+                          "-D_LIBCPP_ABI_BOUNDED_ITERATORS_IN_STRING",
+                          "-D_LIBCPP_ABI_BOUNDED_ITERATORS_IN_VECTOR",
+                          "-D_LIBCPP_ABI_BOUNDED_ITERATORS_IN_STD_ARRAY",
+                          "-D_LIBCPP_ABI_BOUNDED_ITERATORS_IN_OPTIONAL"})
+      CmdArgs.push_back(D);
+    // Same integer and uninitialized-memory rules as Safe C.
+    CmdArgs.push_back("-ftrivial-auto-var-init=zero");
+    CmdArgs.push_back("-fwrapv");
+    CmdArgs.push_back("-fsanitize=integer-divide-by-zero,signed-integer-"
+                      "overflow,shift-exponent,null,vla-bound");
+    CmdArgs.push_back("-fsanitize-trap=integer-divide-by-zero,signed-integer-"
+                      "overflow,shift-exponent,null,vla-bound");
+  }
   if (Args.hasFlag(options::OPT_fnullability_safety,
                    options::OPT_fno_nullability_safety, SafeC))
     CmdArgs.push_back("-fnullability-safety");
