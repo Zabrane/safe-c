@@ -21,5 +21,7 @@ for f in "$@"; do b=$(basename "$f")
  tr() { [ "$1" = 133 ] || [ "$1" = 132 ]; }
  if [ -z "$k" ]; then echo "ACCEPT-OK $b O0=$x O2=$y"
  elif tr $x && tr $y && [[ $k != *double-free* && $k != *attempting* ]]; then echo "STOPPED $b: $k"
+ # With stack probes (-fstack-clash-protection) a stack overflow always hits the guard page: a clean stop, as in Rust.
+ elif [[ $k == *stack-overflow* ]] && [[ $x == 13[89] ]] && [[ $y == 13[89] ]]; then echo "STOPPED $b: $k (guard page)"
  else echo "HOLE $b: $k O0=$x O2=$y"; fi
  rm -rf $t; done

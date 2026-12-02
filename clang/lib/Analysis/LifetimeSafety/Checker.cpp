@@ -415,14 +415,21 @@ public:
     auto Depth = [&](LoanID L) {
       return LoanManager::interiorDepth(LM.getLoan(L)->getAccessPath());
     };
-    auto IsBorrow = [](K Kind) {
-      return Kind == K::Mutable || Kind == K::Shared;
+    // An iterator a library algorithm writes through counts as a mutable
+    // borrow too; the two ends of one range are one borrow, and a position is
+    // judged by the position rule below.
+    auto IsMut = [&](unsigned I) {
+      return Args[I].K == K::Mutable || Args[I].Writes;
+    };
+    auto Partners = [&](unsigned I, unsigned J) {
+      return (Args[I].K == K::RangeEnd && Args[I].Partner == (int)J) ||
+             (Args[J].K == K::RangeEnd && Args[J].Partner == (int)I);
     };
     // Rust's rule for &mut: a mutable argument overlaps no other argument.
     for (unsigned I = 0; I < Args.size(); ++I)
       for (unsigned J = I + 1; J < Args.size(); ++J) {
-        if (!IsBorrow(Args[I].K) || !IsBorrow(Args[J].K) ||
-            (Args[I].K != K::Mutable && Args[J].K != K::Mutable))
+        if ((!IsMut(I) && !IsMut(J)) || Partners(I, J) ||
+            Args[I].K == K::Position || Args[J].K == K::Position)
           continue;
         for (LoanID A : Loans(I))
           for (LoanID B : Loans(J))

@@ -31,6 +31,8 @@ void SafeCXXInitialize(Sema &S);
 void SafeCXXCheckFunction(Sema &S, const Decl *D, AnalysisDeclContext &AC);
 /// Unions, raw pointer, reference, view and mutable fields.
 void SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD);
+/// A default member initializer, which runs in every constructor.
+void SafeCXXCheckFieldInit(Sema &S, const Expr *Init);
 /// Mutable globals and statics.
 void SafeCXXCheckVar(Sema &S, const VarDecl *VD);
 } // namespace clang

@@ -1,0 +1,21 @@
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <vector>
+struct T {
+  std::vector<int> d = std::vector<int>(4, 1);
+  T &operator=(const T &o) {
+    for (int x : o.d)
+      d.push_back(x);
+    return *this;
+  }
+  bool operator==(const T &o) const { return d.size() == o.d.size(); }
+  T() = default;
+  T(const T &o) : d(o.d) {}
+};
+
+int main() {
+  std::vector<T> v(3);
+  std::fill(v.begin(), v.end(), v[0]);
+  std::printf("%zu\n", v[0].d.size());
+}

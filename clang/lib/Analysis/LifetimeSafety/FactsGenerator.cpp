@@ -256,10 +256,24 @@ static bool isSafeCXXPositionArg(const FunctionDecl *FD, unsigned I) {
   return !(PP && PP->getType()->getAs<TemplateTypeParmType>());
 }
 
+// A smart pointer's assignment or reset: the standard says the new pointer
+// is taken (released, or its count raised) before the old object is deleted,
+// so p = std::move(p->next) and p.reset(p->next.release()) are sound.
+static bool isSafeCXXOwnerReplace(const FunctionDecl *FD) {
+  const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+  return MD && isInStlNamespace(MD) && MD->getParent()->getIdentifier() &&
+         (MD->getParent()->getName() == "unique_ptr" ||
+          MD->getParent()->getName() == "shared_ptr") &&
+         (MD->getOverloadedOperator() == OO_Equal ||
+          (MD->getIdentifier() && MD->getName() == "reset"));
+}
+
 void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
                                            const FunctionDecl *FD,
                                            ArrayRef<const Expr *> Args) {
   using K = SafeCXXCallFact::ArgKind;
+  if (isSafeCXXOwnerReplace(FD))
+    return;
   const auto *MD = dyn_cast<CXXMethodDecl>(FD);
   bool Library = isInStlNamespace(FD);
   llvm::SmallVector<SafeCXXCallFact::Arg, 4> Out;
@@ -290,6 +304,11 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
         // A view or iterator by value can write through itself unless what it
         // points at is const (span<const T>, string_view, const_iterator).
         Kind = viewIsConst(T) ? K::Shared : K::Mutable;
+      } else if (const auto *RD = T->getAsCXXRecordDecl();
+                 RD && RD->isLambda()) {
+        // A lambda's captures are borrows the callee may read while it
+        // writes through the other arguments.
+        Kind = K::Shared;
       } else {
         continue;
       }
@@ -300,7 +319,9 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
               dyn_cast<DeclRefExpr>(Out[Object].E->IgnoreParenImpCasts()))
         SameVar =
             rangeBaseVar(Args[I]) && rangeBaseVar(Args[I]) == ODRE->getDecl();
-    Out.push_back({L->getOuterOriginID(), Args[I], Kind, -1, SameVar});
+    bool Writes = (Kind == K::Other || Kind == K::Position) &&
+                  !viewIsConst(Args[I]->getType());
+    Out.push_back({L->getOuterOriginID(), Args[I], Kind, -1, SameVar, Writes});
     Names.push_back(P && P->getIdentifier() ? P->getName() : StringRef());
   }
   // libc++ names the ends of each input range __first[N] and __last[N].
@@ -328,6 +349,19 @@ void FactsGenerator::VisitDeclRefExpr(const DeclRefExpr *DRE) {
   // of it, or (for a tuple-like type) what a hidden reference initialized
   // from get<I> refers to. It borrows that part, like the expression it
   // stands for.
+  // Safe C++: a catch handler's reference names the exception object, which
+  // lives only until the handler ends (its expiry is issued for the
+  // variable), so naming it borrows the variable as for a local.
+  if (AC.getASTContext().getLangOpts().SafeCXX)
+    if (const auto *VD = dyn_cast<VarDecl>(DRE->getDecl());
+        VD && VD->isExceptionVariable() && VD->getType()->isReferenceType()) {
+      if (OriginList *List = getOriginsList(*DRE)) {
+        const Loan *L = createLoan(FactMgr, *VD, DRE);
+        CurrentBlockFacts.push_back(FactMgr.createFact<IssueFact>(
+            L->getID(), List->getOuterOriginID()));
+      }
+      return;
+    }
   if (AC.getASTContext().getLangOpts().SafeCXX)
     if (const auto *BD = dyn_cast<BindingDecl>(DRE->getDecl())) {
       OriginList *Dst = getOriginsList(*DRE);
@@ -1253,6 +1287,12 @@ void FactsGenerator::handleInvalidatingCall(const Expr *Call,
       if ((T->isReferenceType() || T->isPointerType()) &&
           !T->getPointeeType().isConstQualified())
         Invalidate(Args[I]);
+      // A library algorithm may assign elements through a non-const
+      // iterator, which can free what is inside them (vv[0][0] after
+      // for_each(vv.begin(), ...) assigns vv[0]).
+      else if (!MD && isInStlNamespace(FD) && isStdIteratorType(T) &&
+               !viewIsConst(T))
+        Invalidate(Args[I]);
     }
     return;
   }
@@ -1439,7 +1479,7 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
   llvm::SmallVector<bool, 4> UsedEarly(Args.size(), false);
   if (SafeCXX && FD) {
     for (unsigned I = 0; I < Args.size(); ++I)
-      if (isSafeCXXPositionArg(FD, I)) {
+      if (isSafeCXXPositionArg(FD, I) || (I > 0 && isSafeCXXOwnerReplace(FD))) {
         handleUse(Args[I]);
         UsedEarly[I] = true;
       }
@@ -1491,7 +1531,12 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
   // Safe C++: a call's result that borrows from an argument may point
   // anywhere inside it (an element, a buffer), so it holds interior loans.
   // An assignment operator returns the object itself.
-  bool Interior = SafeCXX && !isNormalAssignmentOperator(FD);
+  bool InteriorCall = SafeCXX && !isNormalAssignmentOperator(FD);
+  // Through a view or iterator (*it, s[i], sv.substr) the result is in the
+  // region the view already names, not one level further in.
+  auto InteriorFrom = [&](const Expr *Arg) {
+    return InteriorCall && !isPointerLikeType(Arg->getType());
+  };
   bool KillSrc = true;
   for (unsigned I = 0; I < Args.size(); ++I) {
     OriginList *ArgList = getOriginsList(*Args[I]);
@@ -1512,7 +1557,7 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
         // needed.
         CurrentBlockFacts.push_back(FactMgr.createFact<OriginFlowFact>(
             CallList->getOuterOriginID(), ArgList->getOuterOriginID(), KillSrc,
-            Interior));
+            InteriorFrom(Args[I])));
         KillSrc = false;
       } else if (ShouldTrackArg) {
         // Only flow the outer origin here. For lifetimebound args in
@@ -1523,7 +1568,7 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
         // inner origins.
         CurrentBlockFacts.push_back(FactMgr.createFact<OriginFlowFact>(
             CallList->getOuterOriginID(), ArgList->getOuterOriginID(), KillSrc,
-            Interior));
+            InteriorFrom(Args[I])));
         KillSrc = false;
       }
     } else if (shouldTrackPointerImplicitObjectArg(I)) {
@@ -1532,7 +1577,8 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
       // See through the GSLPointer reference to see the pointer's value.
       CurrentBlockFacts.push_back(FactMgr.createFact<OriginFlowFact>(
           CallList->getOuterOriginID(),
-          ArgList->peelOuterOrigin()->getOuterOriginID(), KillSrc, Interior));
+          ArgList->peelOuterOrigin()->getOuterOriginID(), KillSrc,
+          InteriorFrom(Args[I])));
       KillSrc = false;
     } else if (ShouldTrackArg) {
       // Lifetimebound on a non-GSL-ctor function means the returned
@@ -1540,7 +1586,7 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
       // only constrains the top-level origin.
       CurrentBlockFacts.push_back(FactMgr.createFact<OriginFlowFact>(
           CallList->getOuterOriginID(), ArgList->getOuterOriginID(), KillSrc,
-          Interior));
+          InteriorFrom(Args[I])));
       KillSrc = false;
     }
   }

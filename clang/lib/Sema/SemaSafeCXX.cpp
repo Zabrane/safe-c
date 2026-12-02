@@ -349,8 +349,12 @@ static const VarDecl *rangeEndOf(const Expr *E, StringRef &Name) {
       OC && OC->getNumArgs() == 1 &&
       (OC->getOperator() == OO_Arrow || OC->getOperator() == OO_Star))
     Base = OC->getArg(0);
+  // Only a library container or view is trusted to hand out a begin() and
+  // end() of one range; a class of our own could return two members'.
   if (const auto *DRE = dyn_cast<DeclRefExpr>(Base->IgnoreParenImpCasts()))
-    return dyn_cast<VarDecl>(DRE->getDecl());
+    if (const auto *VD = dyn_cast<VarDecl>(DRE->getDecl());
+        VD && !stdRecordName(VD->getType()).empty())
+      return VD;
   return nullptr;
 }
 
@@ -832,6 +836,22 @@ public:
         }
       }
     }
+    // A library algorithm trusts a range's begin() and end() to be one
+    // range; a class of our own could return two members'.
+    if (inStd(FD))
+      for (unsigned I = 0; I < Args.size(); ++I)
+        if (const auto *RD =
+                Args[I]->getType().getNonReferenceType()->getAsCXXRecordDecl();
+            RD && !RD->isLambda() && stdRecordName(RD).empty() &&
+            RD->hasDefinition() &&
+            llvm::any_of(RD->methods(), [](const CXXMethodDecl *M) {
+              return M->getIdentifier() && M->getName() == "begin";
+            })) {
+          ban(S, Args[I]->getBeginLoc(),
+              "passing a range of our own class to a library function",
+              "pass the container member it ranges over");
+          break;
+        }
     // A reference_wrapper is a reference the checker cannot follow through
     // std::invoke, std::bind or a container.
     if (inStd(FD) && FD->getIdentifier() &&
@@ -1159,6 +1179,14 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
     // The body of a defaulted or deleted function is compiler-generated.
     if (FD->isDefaulted())
       return;
+    // A constructor's or destructor's handler runs after the members are
+    // destroyed.
+    if (isa<CXXConstructorDecl, CXXDestructorDecl>(FD) &&
+        isa_and_nonnull<CXXTryStmt>(FD->getBody()))
+      ban(S, FD->getLocation(),
+          "a function-try-block on a constructor or destructor",
+          "its handler runs after the members are destroyed; catch inside the "
+          "body");
     if (isa<CXXConversionDecl>(FD) && containsBorrow(FD->getReturnType()))
       ban(S, FD->getLocation(),
           "a conversion operator to a reference, pointer or view",
@@ -1197,6 +1225,13 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
       if (I->isWritten())
         V.TraverseStmt(I->getInit());
   MoveChecker(S, AC).run();
+}
+
+void clang::SafeCXXCheckFieldInit(Sema &S, const Expr *Init) {
+  if (isTrusted(S, Init->getBeginLoc()))
+    return;
+  BanVisitor V(S);
+  V.TraverseStmt(const_cast<Expr *>(Init));
 }
 
 void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {

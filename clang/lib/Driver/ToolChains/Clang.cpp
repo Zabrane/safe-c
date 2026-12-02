@@ -8630,7 +8630,9 @@ void Clang::ConstructJob(Compilation &C, const JobAction &Job,
     CmdArgs.push_back("-fsafe-cxx");
     // Hardened libc++ and bounded iterators are predefined by cc1
     // (InitPreprocessor.cpp), where the source cannot undo them.
-    // Same integer and uninitialized-memory rules as Safe C.
+    // Same integer and uninitialized-memory rules as Safe C, and the same
+    // stack probes, so a large frame cannot jump the guard page.
+    CmdArgs.push_back("-fstack-clash-protection");
     CmdArgs.push_back("-ftrivial-auto-var-init=zero");
     CmdArgs.push_back("-fwrapv");
     CmdArgs.push_back("-fsanitize=integer-divide-by-zero,signed-integer-"
