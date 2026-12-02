@@ -352,6 +352,39 @@ static bool isStdIteratorType(QualType T) {
          RD->getName().contains("iter");
 }
 
+// The container or stream a sink argument (std::back_inserter(v),
+// std::inserter(v, p), std::ostream_iterator<T>(os)) appends to, or null.
+static const Expr *sinkTarget(const Expr *E) {
+  E = E->IgnoreParenImpCasts();
+  while (true) {
+    if (const auto *M = dyn_cast<MaterializeTemporaryExpr>(E))
+      E = M->getSubExpr()->IgnoreParenImpCasts();
+    else if (const auto *B = dyn_cast<CXXBindTemporaryExpr>(E))
+      E = B->getSubExpr()->IgnoreParenImpCasts();
+    else if (const auto *C = dyn_cast<CXXFunctionalCastExpr>(E))
+      E = C->getSubExpr()->IgnoreParenImpCasts();
+    else if (const auto *CE = dyn_cast<CXXConstructExpr>(E);
+             CE && CE->getNumArgs() == 1 && CE->getConstructor() &&
+             CE->getConstructor()->isCopyOrMoveConstructor())
+      E = CE->getArg(0)->IgnoreParenImpCasts();
+    else
+      break;
+  }
+  const auto *RD = E->getType()->getAsCXXRecordDecl();
+  if (!RD || !RD->getIdentifier() || !isInStlNamespace(RD))
+    return nullptr;
+  StringRef N = RD->getName();
+  if (N != "back_insert_iterator" && N != "front_insert_iterator" &&
+      N != "insert_iterator" && N != "ostream_iterator" &&
+      N != "ostreambuf_iterator")
+    return nullptr;
+  if (const auto *CE = dyn_cast<CXXConstructExpr>(E))
+    return CE->getNumArgs() ? CE->getArg(0) : nullptr;
+  if (const auto *Call = dyn_cast<CallExpr>(E))
+    return Call->getNumArgs() ? Call->getArg(0) : nullptr;
+  return nullptr;
+}
+
 // A position argument: a library method's parameter of the container's own
 // iterator type (not a template parameter, which takes an input range).
 static bool isSafeCXXPositionArg(const FunctionDecl *FD, unsigned I) {
@@ -395,6 +428,16 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
   llvm::SmallVector<StringRef, 4> Names;
   int Object = -1;
   for (unsigned I = 0; I < Args.size(); ++I) {
+    // A sink appends to its container: to the overlap check it is the
+    // container passed by mutable reference.
+    if (const Expr *T = sinkTarget(Args[I])) {
+      if (OriginList *TL = getOriginsList(*T)) {
+        Out.push_back(
+            {TL->getOuterOriginID(), T, K::Mutable, -1, false, true, true});
+        Names.push_back(StringRef());
+      }
+      continue;
+    }
     OriginList *L = getOriginsList(*Args[I]);
     if (!L)
       continue;

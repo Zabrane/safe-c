@@ -1001,6 +1001,14 @@ public:
   }
 
   bool VisitVarDecl(VarDecl *VD) {
+    // A sink is written in place as a call's argument, so the call's overlap
+    // check sees the container it appends to next to the other arguments.
+    if (isGrowingIterator(stdRecordName(VD->getType().getNonReferenceType())))
+      ban(S, VD->getLocation(),
+          "a variable holding std::back_inserter, "
+          "std::inserter or a stream iterator",
+          "the call it is handed to must see what it appends to; write "
+          "std::back_inserter(out) directly as the argument");
     // std::string s(s), string_view r = r: the object is read before it is
     // built.
     if (const Expr *Init = VD->getInit(); Init && !isa<ParmVarDecl>(VD)) {
@@ -2170,6 +2178,12 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
         "the library trusts it for memory; use the standard one");
   if (const auto *FD = dyn_cast<FunctionDecl>(D)) {
     checkLifetimeBoundSignature(S, FD);
+    if (isGrowingIterator(
+            stdRecordName(FD->getReturnType().getNonReferenceType())))
+      ban(S, FD->getLocation(),
+          "returning std::back_inserter, std::inserter or a stream iterator",
+          "write std::back_inserter(out) directly as the algorithm's "
+          "argument");
     if (const auto *Ctor = dyn_cast<CXXConstructorDecl>(FD);
         Ctor && lifetimes::isSafeCXXViewClass(Ctor->getParent()))
       checkViewFieldsDistinct(S, Ctor);
