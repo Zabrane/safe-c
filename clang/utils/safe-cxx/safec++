@@ -18,6 +18,11 @@ while [ -L "$self" ]; do
 done
 root=$(cd "$(dirname "$self")/.." && pwd)
 
+# Say what this is before the compiler's own version lines.
+case " $* " in
+  *" --version "*) echo "safec++: Safe C++ (experimental; macOS and libc++ only)" ;;
+esac
+
 if [ "$(uname)" = Darwin ]; then
   [ -n "$SDKROOT" ] || SDKROOT=$(xcrun --show-sdk-path 2>/dev/null)
   export SDKROOT
