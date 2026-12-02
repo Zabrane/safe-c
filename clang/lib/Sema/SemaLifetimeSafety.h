@@ -212,6 +212,18 @@ class LifetimeSafetySemaHelperImpl final : public LifetimeSafetySemaHelper {
 public:
   LifetimeSafetySemaHelperImpl(Sema &S) : S(S) {}
 
+  void reportSafeCXXCall(const Expr *Arg, unsigned Which) override {
+    static const char *const What[][2] = {
+        {"an argument that overlaps a mutable reference argument",
+         "pass the object once, or copy what the call needs first"},
+        {"an iterator that may not come from this container",
+         "take the iterator from the same container, by name, in this call"},
+        {"an iterator range whose ends may come from different containers",
+         "take both ends from the same container"}};
+    S.Diag(Arg->getExprLoc(), diag::err_safe_cxx_banned)
+        << What[Which][0] << What[Which][1];
+  }
+
   void reportUseAfterScope(const Expr *IssueExpr, const UseSite &Use,
                            const Expr *MovedExpr, SourceLocation FreeLoc,
                            llvm::ArrayRef<const Expr *> ExprChain) override {

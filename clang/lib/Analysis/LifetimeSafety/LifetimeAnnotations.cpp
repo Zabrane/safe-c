@@ -139,8 +139,11 @@ static QualType borrowedType(QualType T) {
 // from T&s), otherwise from every one that can carry a borrow. User bodies are
 // checked against this, so they cannot return a borrow from anywhere else.
 static bool elidedFromThisOnly(const FunctionDecl *FD) {
+  // A lambda's own state is its captures; its result may as well come from
+  // its parameters, and it cannot be annotated, so it gets both.
   const auto *MD = dyn_cast<CXXMethodDecl>(FD);
-  return MD && MD->isImplicitObjectMemberFunction();
+  return MD && MD->isImplicitObjectMemberFunction() &&
+         !MD->getParent()->isLambda();
 }
 static bool elidedSourceMatches(const FunctionDecl *FD, QualType Source) {
   QualType R = borrowedType(FD->getReturnType());

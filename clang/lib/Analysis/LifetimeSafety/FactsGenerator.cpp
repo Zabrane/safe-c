@@ -190,7 +190,123 @@ void FactsGenerator::VisitDeclStmt(const DeclStmt *DS) {
       }
 }
 
+// The variable X when E is X.begin(), X.end() (or c-, r- forms) or
+// std::begin(X) / std::end(X), possibly copied.
+static const VarDecl *rangeBaseVar(const Expr *E) {
+  E = E->IgnoreImplicit();
+  if (const auto *CE = dyn_cast<CXXConstructExpr>(E);
+      CE && CE->getNumArgs() == 1)
+    E = CE->getArg(0)->IgnoreImplicit();
+  const Expr *Base = nullptr;
+  if (const auto *MC = dyn_cast<CXXMemberCallExpr>(E))
+    Base = MC->getImplicitObjectArgument();
+  else if (const auto *C = dyn_cast<CallExpr>(E); C && C->getNumArgs() == 1)
+    Base = C->getArg(0);
+  if (!Base)
+    return nullptr;
+  if (const auto *DRE = dyn_cast<DeclRefExpr>(Base->IgnoreParenImpCasts()))
+    return dyn_cast<VarDecl>(DRE->getDecl());
+  return nullptr;
+}
+
+static bool isStdIteratorType(QualType T) {
+  const auto *RD = T.getNonReferenceType()->getAsCXXRecordDecl();
+  return RD && RD->getIdentifier() && isInStlNamespace(RD) &&
+         RD->getName().contains("iter");
+}
+
+// A position argument: a library method's parameter of the container's own
+// iterator type (not a template parameter, which takes an input range).
+static bool isSafeCXXPositionArg(const FunctionDecl *FD, unsigned I) {
+  const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+  if (!MD || !hasImplicitObjectArg(*MD) || !isInStlNamespace(FD))
+    return false;
+  const ParmVarDecl *P = getParamForArg(*FD, I);
+  if (!P || !isStdIteratorType(P->getType()) || P->getType()->isReferenceType())
+    return false;
+  const FunctionDecl *Pattern = FD->getTemplateInstantiationPattern();
+  const ParmVarDecl *PP =
+      Pattern && P->getFunctionScopeIndex() < Pattern->getNumParams()
+          ? Pattern->getParamDecl(P->getFunctionScopeIndex())
+          : nullptr;
+  return !(PP && PP->getType()->getAs<TemplateTypeParmType>());
+}
+
+void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
+                                           const FunctionDecl *FD,
+                                           ArrayRef<const Expr *> Args) {
+  using K = SafeCXXCallFact::ArgKind;
+  const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+  bool Library = isInStlNamespace(FD);
+  llvm::SmallVector<SafeCXXCallFact::Arg, 4> Out;
+  llvm::SmallVector<StringRef, 4> Names;
+  int Object = -1;
+  for (unsigned I = 0; I < Args.size(); ++I) {
+    OriginList *L = getOriginsList(*Args[I]);
+    if (!L)
+      continue;
+    const ParmVarDecl *P = getParamForArg(*FD, I);
+    K Kind;
+    if (!P) {
+      if (!MD || I != 0 || !hasImplicitObjectArg(*MD))
+        continue;
+      Kind = MD->isConst() || isSafeCXXElementAccessor(*MD) ? K::Shared
+                                                            : K::Mutable;
+      Object = Out.size();
+    } else {
+      QualType T = P->getType();
+      if (T->isReferenceType() || T->isPointerType()) {
+        Kind = T->getPointeeType().isConstQualified() ? K::Shared : K::Mutable;
+      } else if (isStdIteratorType(T)) {
+        if (!Library)
+          continue;
+        Kind =
+            isSafeCXXPositionArg(FD, I) && Object >= 0 ? K::Position : K::Other;
+      } else if (isPointerLikeType(T)) {
+        Kind = K::Shared;
+      } else {
+        continue;
+      }
+    }
+    bool SameVar = false;
+    if (Kind == K::Position && Object >= 0)
+      if (const auto *ODRE =
+              dyn_cast<DeclRefExpr>(Out[Object].E->IgnoreParenImpCasts()))
+        SameVar =
+            rangeBaseVar(Args[I]) && rangeBaseVar(Args[I]) == ODRE->getDecl();
+    Out.push_back({L->getOuterOriginID(), Args[I], Kind, -1, SameVar});
+    Names.push_back(P && P->getIdentifier() ? P->getName() : StringRef());
+  }
+  // libc++ names the ends of each input range __first[N] and __last[N].
+  for (unsigned I = 0; I < Out.size(); ++I) {
+    if (Out[I].K != K::Other || !Names[I].starts_with("__last"))
+      continue;
+    StringRef Suffix = Names[I].drop_front(6);
+    for (unsigned J = 0; J < Out.size(); ++J)
+      if (Out[J].K == K::Other && Names[J].starts_with("__first") &&
+          Names[J].drop_front(7) == Suffix) {
+        Out[I].K = K::RangeEnd;
+        Out[I].Partner = J;
+        const VarDecl *A = rangeBaseVar(Out[I].E), *B = rangeBaseVar(Out[J].E);
+        Out[I].SameVar = A && A == B;
+      }
+  }
+  if (Out.size() < 2 && Object < 0)
+    return;
+  CurrentBlockFacts.push_back(FactMgr.createFact<SafeCXXCallFact>(
+      Call, FactMgr.copyArray<SafeCXXCallFact::Arg>(Out), Object));
+}
+
 void FactsGenerator::VisitDeclRefExpr(const DeclRefExpr *DRE) {
+  // Safe C++: a structured binding names part of a hidden variable; when that
+  // variable is a reference, using the binding uses what it refers to.
+  if (AC.getASTContext().getLangOpts().SafeCXX)
+    if (const auto *BD = dyn_cast<BindingDecl>(DRE->getDecl()))
+      if (const auto *Holder =
+              dyn_cast_or_null<VarDecl>(BD->getDecomposedDecl());
+          Holder && Holder->getType()->isReferenceType())
+        if (OriginList *L = FactMgr.getOriginMgr().getOrCreateList(Holder))
+          CurrentBlockFacts.push_back(FactMgr.createFact<UseFact>(*DRE, L));
   // Skip function references as their lifetimes are not interesting. Skip non
   // GLValues (like EnumConstants).
   if (DRE->getFoundDecl()->isFunctionOrFunctionTemplate() || !DRE->isGLValue())
@@ -304,9 +420,14 @@ void FactsGenerator::VisitMemberExpr(const MemberExpr *ME) {
     assert(Src && "Base expression should be a pointer/reference type");
     // The field's glvalue (outermost origin) holds the same loans as the base
     // expression.
+    // Safe C++ keeps fields apart, so a change to s.a leaves borrows of s.b
+    // alone and f(s.a, s.b) passes two different objects.
+    const FieldDecl *Field = AC.getASTContext().getLangOpts().SafeCXX
+                                 ? cast<FieldDecl>(MD)
+                                 : nullptr;
     CurrentBlockFacts.push_back(FactMgr.createFact<OriginFlowFact>(
         Dst->getOuterOriginID(), Src->getOuterOriginID(),
-        /*Kill=*/true));
+        /*Kill=*/true, /*Interior=*/false, Field));
   }
 }
 
@@ -1262,11 +1383,22 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
   // (f(v, v[0]), s.add(s.v[0])) is rejected, as Rust rejects &mut plus &.
   bool SafeCXX = AC.getASTContext().getLangOpts().SafeCXX;
   const FunctionDecl *FD = getDeclWithMergedLifetimeBoundAttrs(CallInfo.FD);
-  if (SafeCXX && FD)
+  // A position (v.erase(it)) is consumed by the call, so it is used before
+  // the call changes the container.
+  llvm::SmallVector<bool, 4> UsedEarly(Args.size(), false);
+  if (SafeCXX && FD) {
+    for (unsigned I = 0; I < Args.size(); ++I)
+      if (isSafeCXXPositionArg(FD, I)) {
+        handleUse(Args[I]);
+        UsedEarly[I] = true;
+      }
     handleInvalidatingCall(Call, FD, Args);
+    handleSafeCXXCallArgs(Call, FD, Args);
+  }
   // The callee may dereference any argument to any depth.
-  for (const Expr *Arg : Args)
-    handleUse(Arg);
+  for (unsigned I = 0; I < Args.size(); ++I)
+    if (!UsedEarly[I])
+      handleUse(Args[I]);
   if (!CallInfo.FD)
     return;
   OriginList *CallList = getOriginsList(*Call);

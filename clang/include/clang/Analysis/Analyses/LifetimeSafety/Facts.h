@@ -122,6 +122,8 @@ public:
     InvalidateOrigin,
     /// All loans of an origin are cleared.
     KillOrigin,
+    /// Safe C++: a call whose arguments are checked against each other.
+    SafeCXXCall,
   };
 
 private:
@@ -207,6 +209,8 @@ class OriginFlowFact : public Fact {
   // Safe C++: the destination borrows the region inside each source loan's
   // object (`v[0]` borrows `v.*`), not the object itself.
   bool Interior;
+  // Safe C++: the destination borrows this field of each source loan's object.
+  const FieldDecl *Field;
 
 public:
   static bool classof(const Fact *F) {
@@ -214,9 +218,10 @@ public:
   }
 
   OriginFlowFact(OriginID OIDDest, OriginID OIDSrc, bool KillDest,
-                 bool Interior = false)
+                 bool Interior = false, const FieldDecl *Field = nullptr)
       : Fact(Kind::OriginFlow), OIDDest(OIDDest), OIDSrc(OIDSrc),
-        KillDest(KillDest), Interior(Interior) {}
+        KillDest(KillDest), Interior(Interior), Field(Field) {}
+  const FieldDecl *getField() const { return Field; }
 
   OriginID getDestOriginID() const { return OIDDest; }
   OriginID getSrcOriginID() const { return OIDSrc; }
@@ -405,6 +410,46 @@ public:
             const LoanPropagationAnalysis *LPA = nullptr) const override;
 };
 
+/// Safe C++: the arguments of one call, for two checks the borrows at the
+/// call answer. A mutable reference argument may not overlap any other
+/// argument (Rust's rule for &mut). An iterator handed to a container method
+/// must come from that container, and the two ends of an iterator range must
+/// come from one container.
+class SafeCXXCallFact : public Fact {
+public:
+  enum class ArgKind : uint8_t {
+    Mutable,  // non-const reference or pointer, or the object of a modifying
+              // method
+    Shared,   // const reference, pointer to const, view, or a non-modifying
+              // method's object
+    Position, // an iterator that must come from the call's object
+    RangeEnd, // the far end of an iterator range; see Partner
+    Other,    // an iterator with no constraint (e.g. an output position)
+  };
+  struct Arg {
+    OriginID OID;
+    const Expr *E;
+    ArgKind K;
+    int Partner;  // for RangeEnd: index of the range's first iterator
+    bool SameVar; // syntactically X.begin() / X.end() on the partner's X
+  };
+
+private:
+  const Expr *Call;
+  llvm::ArrayRef<Arg> Args;
+  int Object; // index of the call's object in Args, or -1
+
+public:
+  static bool classof(const Fact *F) {
+    return F->getKind() == Kind::SafeCXXCall;
+  }
+  SafeCXXCallFact(const Expr *Call, llvm::ArrayRef<Arg> Args, int Object)
+      : Fact(Kind::SafeCXXCall), Call(Call), Args(Args), Object(Object) {}
+  const Expr *getCall() const { return Call; }
+  llvm::ArrayRef<Arg> getArgs() const { return Args; }
+  int getObject() const { return Object; }
+};
+
 /// Top-level origin of the expression which was found to be moved, e.g, when
 /// being used as an argument to an r-value reference parameter.
 class MovedOriginFact : public Fact {
@@ -478,6 +523,12 @@ public:
 
   void appendBlockFact(const CFGBlock *B, const Fact *F) {
     BlockToFacts[B->getBlockID()].push_back(F);
+  }
+
+  template <typename T> llvm::ArrayRef<T> copyArray(llvm::ArrayRef<T> A) {
+    T *Mem = FactAllocator.Allocate<T>(A.size());
+    std::uninitialized_copy(A.begin(), A.end(), Mem);
+    return llvm::ArrayRef<T>(Mem, A.size());
   }
 
   template <typename FactType, typename... Args>

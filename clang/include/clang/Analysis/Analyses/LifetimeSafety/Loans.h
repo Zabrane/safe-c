@@ -259,31 +259,44 @@ public:
 
   llvm::ArrayRef<const Loan *> getLoans() const { return AllLoans; }
 
-  /// Safe C++: the loan of the region inside \p LID's object (`x.*` for
-  /// `x`), made once per loan. Nesting is capped at MaxInteriorDepth so a
-  /// loop that keeps borrowing from its own result still terminates; a
-  /// capped loan is its own interior.
+  /// Safe C++: the loan of a part of \p LID's object: a field (`s.f` for
+  /// `s`) or the region inside it (`v.*` for `v`), made once per pair.
+  /// Paths are capped (MaxInteriorDepth interior steps, MaxPathLength steps in
+  /// all) so a loop that keeps borrowing from its own result terminates; at
+  /// the cap a loan is its own part, and isSaturated tells the checker it may
+  /// stand for anything below it.
   static constexpr unsigned MaxInteriorDepth = 4;
-  LoanID getInteriorLoan(LoanID LID) {
-    if (auto It = InteriorLoans.find(LID.Value); It != InteriorLoans.end())
+  static constexpr unsigned MaxPathLength = 8;
+  LoanID getExtendedLoan(LoanID LID, PathElement E) {
+    const void *Key = E.isField() ? static_cast<const void *>(E.getFieldDecl())
+                                  : static_cast<const void *>(&InteriorKey);
+    auto [It, New] = ExtendedLoans.try_emplace({LID.Value, Key}, LID.Value);
+    if (!New)
       return LoanID{It->second};
     const Loan *L = getLoan(LID);
-    LoanID Result = LID;
-    if (interiorDepth(L->getAccessPath()) < MaxInteriorDepth)
-      Result =
-          createLoan(AccessPath(L->getAccessPath(), PathElement::getInterior()),
-                     L->getIssueExpr())
-              ->getID();
-    InteriorLoans[LID.Value] = Result.Value;
+    const AccessPath &P = L->getAccessPath();
+    if (isSaturated(P) ||
+        (E.isInterior() && interiorDepth(P) + 1 >= MaxInteriorDepth))
+      return LID;
+    LoanID Result = createLoan(AccessPath(P, E), L->getIssueExpr())->getID();
+    ExtendedLoans[{LID.Value, Key}] = Result.Value;
     return Result;
+  }
+  LoanID getInteriorLoan(LoanID LID) {
+    return getExtendedLoan(LID, PathElement::getInterior());
   }
   static unsigned interiorDepth(const AccessPath &P) {
     return llvm::count_if(P.getElements(),
                           [](const PathElement &E) { return E.isInterior(); });
   }
+  static bool isSaturated(const AccessPath &P) {
+    return P.getElements().size() + 1 >= MaxPathLength ||
+           interiorDepth(P) + 1 >= MaxInteriorDepth;
+  }
 
 private:
-  llvm::DenseMap<uint32_t, uint32_t> InteriorLoans;
+  static inline char InteriorKey;
+  llvm::DenseMap<std::pair<uint32_t, const void *>, uint32_t> ExtendedLoans;
   LoanID getNextLoanID() { return NextLoanID++; }
 
   /// Gets or creates a placeholder base for a given parameter, method, or

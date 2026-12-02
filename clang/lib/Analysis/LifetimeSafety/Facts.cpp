@@ -60,6 +60,11 @@ void FactManager::computePersistentOrigins(const CFG &Cfg) {
         break;
       // `Expire` and `InvalidateOrigin` only ever clear an origin, so
       // misclassifying one is harmless: the clear becomes a no-op.
+      case Fact::Kind::SafeCXXCall:
+        for (const SafeCXXCallFact::Arg &A :
+             F->getAs<SafeCXXCallFact>()->getArgs())
+          CheckOrigin(A.OID);
+        break;
       case Fact::Kind::MovedOrigin:
       case Fact::Kind::Expire:
       case Fact::Kind::TestPoint:

@@ -117,6 +117,8 @@ public:
           checkExpiry(EF);
         else if (const auto *IOF = F->getAs<InvalidateOriginFact>())
           checkInvalidation(IOF);
+        else if (const auto *SCF = F->getAs<SafeCXXCallFact>())
+          checkSafeCXXCall(SCF);
         else if (const auto *OEF = F->getAs<OriginEscapesFact>())
           checkAnnotations(OEF);
     issuePendingWarnings();
@@ -333,6 +335,74 @@ public:
   /// loans to `v.*` are invalidated. This method finds live origins holding
   /// such loans and reports warnings. A loan is invalidated if its path extends
   /// an invalidated container's path (e.g., `v.*` extends `v`).
+  void checkSafeCXXCall(const SafeCXXCallFact *F) {
+    if (!SemaHelper)
+      return;
+    using K = SafeCXXCallFact::ArgKind;
+    llvm::ArrayRef<SafeCXXCallFact::Arg> Args = F->getArgs();
+    const LoanManager &LM = FactMgr.getLoanMgr();
+    auto Loans = [&](unsigned I) {
+      return LoanPropagation.getLoans(Args[I].OID, F);
+    };
+    auto PathOf = [&](LoanID L) -> const AccessPath & {
+      return LM.getLoan(L)->getAccessPath();
+    };
+    auto IsBorrow = [](K Kind) {
+      return Kind == K::Mutable || Kind == K::Shared;
+    };
+    // Rust's rule for &mut: a mutable argument overlaps no other argument.
+    for (unsigned I = 0; I < Args.size(); ++I)
+      for (unsigned J = I + 1; J < Args.size(); ++J) {
+        if (!IsBorrow(Args[I].K) || !IsBorrow(Args[J].K) ||
+            (Args[I].K != K::Mutable && Args[J].K != K::Mutable))
+          continue;
+        for (LoanID A : Loans(I))
+          for (LoanID B : Loans(J))
+            if (PathOf(A).isPrefixOf(PathOf(B)) ||
+                PathOf(B).isPrefixOf(PathOf(A))) {
+              SemaHelper->reportSafeCXXCall(Args[J].E, 0);
+              return;
+            }
+      }
+    // A position must point into the call's object. Below an element of
+    // another container (depth > 0) loans cannot tell the elements apart, so
+    // only X.method(X.begin()) on one variable X is accepted there.
+    int Obj = F->getObject();
+    for (unsigned I = 0; I < Args.size(); ++I) {
+      if (Args[I].K != K::Position)
+        continue;
+      LoanSet Held = Loans(I);
+      bool OK = Obj >= 0 && !Held.isEmpty();
+      for (LoanID L : Held) {
+        bool Inside = false;
+        if (Obj >= 0)
+          for (LoanID O : Loans(Obj))
+            if (PathOf(O).isStrictPrefixOf(PathOf(L)) &&
+                (LoanManager::interiorDepth(PathOf(O)) == 0 || Args[I].SameVar))
+              Inside = true;
+        OK &= Inside;
+      }
+      if (!OK)
+        SemaHelper->reportSafeCXXCall(Args[I].E, 1);
+    }
+    for (unsigned I = 0; I < Args.size(); ++I) {
+      if (Args[I].K != K::RangeEnd || Args[I].Partner < 0)
+        continue;
+      LoanSet Held = Loans(I), First = Loans(Args[I].Partner);
+      bool OK = !Held.isEmpty() && !First.isEmpty();
+      for (LoanID L : Held) {
+        bool Same = false;
+        for (LoanID P : First)
+          if (PathOf(P) == PathOf(L) &&
+              (LoanManager::interiorDepth(PathOf(L)) <= 1 || Args[I].SameVar))
+            Same = true;
+        OK &= Same;
+      }
+      if (!OK)
+        SemaHelper->reportSafeCXXCall(Args[I].E, 2);
+    }
+  }
+
   void checkInvalidation(const InvalidateOriginFact *IOF) {
     OriginID InvalidatedOrigin = IOF->getInvalidatedOrigin();
     /// Get loans directly pointing to the invalidated container
@@ -350,7 +420,7 @@ public:
         // Only a borrow of something inside the object can dangle. A borrow
         // at the depth cap may stand for a deeper one, so it always counts.
         if (LoanManager::interiorDepth(Q) > LoanManager::interiorDepth(P) ||
-            LoanManager::interiorDepth(Q) >= LoanManager::MaxInteriorDepth)
+            LoanManager::isSaturated(Q))
           return true;
       }
       return false;
