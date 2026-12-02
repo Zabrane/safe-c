@@ -3,8 +3,9 @@ namespace SafeCxx
 
 /-! ## Paths and loans (rule 1) -/
 
-/-- A path element: a field, or `*`, "somewhere inside" (any number of field or buffer steps). -/
-inductive El | fld (f : Nat) | star deriving DecidableEq, Repr
+/-- A path element: a field; `*` (Interior), exactly one step to an element of a library container or
+view; or `**` (AnyDepth), any number of steps, fields and the object itself included. -/
+inductive El | fld (f : Nat) | star | any deriving DecidableEq, Repr
 
 inductive Base | var (n : Nat) | param (n : Nat) | this | temp (n : Nat) deriving DecidableEq, Repr
 
@@ -14,54 +15,62 @@ structure Loan where
   els : List El
   deriving DecidableEq, Repr
 
-/-- Rule 3 on the elements. A `*` matches the whole rest of the other path, not one element
-(`Holes.elementwise_unsound` shows why it must). -/
+/-- Rule 3 on the elements: stop at the first `*` or `**` on either side and say overlap. -/
 def ov : List El → List El → Bool
   | [], _ => true
   | _ :: _, [] => true
-  | .star :: _, _ :: _ => true
-  | .fld _ :: _, .star :: _ => true
   | .fld f :: p, .fld g :: q => f == g && ov p q
+  | .fld _ :: _, .star :: _ => true
+  | .fld _ :: _, .any :: _ => true
+  | .star :: _, _ :: _ => true
+  | .any :: _, _ :: _ => true
 
-/-- The variant that lets `*` match one element and keeps comparing. Not used by the checker. -/
+/-- The variant that lets a `**` match one element and keeps comparing. Not used by the checker. -/
 def ovElem : List El → List El → Bool
   | [], _ => true
   | _ :: _, [] => true
-  | .star :: p, _ :: q => ovElem p q
-  | .fld _ :: p, .star :: q => ovElem p q
   | .fld f :: p, .fld g :: q => f == g && ovElem p q
+  | .fld _ :: p, .star :: q => ovElem p q
+  | .fld _ :: p, .any :: q => ovElem p q
+  | .star :: p, _ :: q => ovElem p q
+  | .any :: p, _ :: q => ovElem p q
 
 /-- Rule 3: same base, and the elements may overlap. -/
 def mayOv (a b : Loan) : Bool := a.base == b.base && ov a.els b.els
 
+/-- Has a `*` or a `**`. -/
 def hasStar : List El → Bool
   | [] => false
-  | .star :: _ => true
   | .fld _ :: p => hasStar p
+  | .star :: _ => true
+  | .any :: _ => true
 
-def endsStar : List El → Bool
-  | [] => false
-  | e :: p => match p with
-    | [] => e == .star
-    | _ :: _ => endsStar p
-
-/-- Rule 4's "`Q` has a `*` at or after the first position where `Q` and `P` differ", where a `*` in
-`P` counts as a difference even against a `*` in `Q` (`Holes.stated_unsound` shows why it must). -/
+/-- Rule 4's second condition: walk the common prefix while the elements are equal and not `**` (a `*`
+equal to a `*` continues the walk); `Q` has a `*` or `**` at or after the point where the walk stops. -/
 def hit : List El → List El → Bool
   | [], _ => false
   | q@(_ :: _), [] => hasStar q
   | .fld f :: q, .fld g :: p => if f = g then hit q p else hasStar q
-  | q@(.star :: _), _ :: _ => hasStar q
   | q@(.fld _ :: _), .star :: _ => hasStar q
+  | q@(.fld _ :: _), .any :: _ => hasStar q
+  | .star :: _, .fld _ :: _ => true
+  | .star :: q, .star :: p => hit q p
+  | .star :: _, .any :: _ => true
+  | .any :: _, _ :: _ => true
 
-/-- Rule 4 read literally: a `*` in both at the same position is not a difference. -/
+/-- The walk if a `**` equal to a `**` continued it too (rule 4 as first stated). Not used by the checker. -/
 def hitStated : List El → List El → Bool
   | [], _ => false
   | q@(_ :: _), [] => hasStar q
   | .fld f :: q, .fld g :: p => if f = g then hitStated q p else hasStar q
-  | .star :: q, .star :: p => hitStated q p
-  | q@(.star :: _), .fld _ :: _ => hasStar q
   | q@(.fld _ :: _), .star :: _ => hasStar q
+  | q@(.fld _ :: _), .any :: _ => hasStar q
+  | .star :: _, .fld _ :: _ => true
+  | .star :: q, .star :: p => hitStated q p
+  | .star :: _, .any :: _ => true
+  | .any :: _, .fld _ :: _ => true
+  | .any :: _, .star :: _ => true
+  | .any :: q, .any :: p => hitStated q p
 
 /-- Rule 4: a modifying operation at `P` invalidates the held loan `Q`. -/
 def flag (cap : Nat) (Q P : Loan) : Bool := mayOv Q P && (hit Q.els P.els || decide (cap ≤ Q.els.length))
@@ -75,16 +84,17 @@ def flagStated (cap : Nat) (Q P : Loan) : Bool :=
 def ext (cap : Nat) (L : Loan) (e : El) : Loan :=
   if L.els.length < cap then { L with els := L.els ++ [e] } else L
 
-/-- `fld f`: `x.f`. `own`: a call whose result borrows from an owner argument (`v[0]`, `s.substr()`).
-`thru`: a call through a view or iterator. -/
-inductive Op | fld (f : Nat) | own | thru deriving DecidableEq, Repr
+/-- `fld f`: `x.f`. `own`: library element access on an owner (`v[i]`, `front`, `begin`, `data`,
+`optional::operator*`, a `string_view` or `span` made from an owner): adds `*`. `call`: any other call whose
+result borrows from the argument (user functions and methods, `std::get`, view-class methods): adds `**`.
+`thru`: library element access through a view or iterator (`sp[i]`, `*it`, `++it`): adds nothing. -/
+inductive Op | fld (f : Nat) | own | call | thru deriving DecidableEq, Repr
 
-/-- `thru` adds nothing to a loan that already ends in `*`. A loan that does not (a view of an inline
-object) gets a `*`: "adds nothing" is only sound for loans that already point inside something. -/
 def Op.apply (cap : Nat) : Op → Loan → Loan
   | .fld f, L => ext cap L (.fld f)
   | .own, L => ext cap L .star
-  | .thru, L => if endsStar L.els then L else ext cap L .star
+  | .call, L => ext cap L .any
+  | .thru, L => L
 
 def applyOps (cap : Nat) : List Op → Loan → Loan
   | [], L => L
@@ -133,7 +143,7 @@ def evalA (cap : Nat) (st : St) : Ex → Option (List Loan)
 def kill (st : St) (p : Loan → Bool) : St :=
   { st with bor := fun r => (st.bor r).map fun x => (x.1, x.2 && !p x.1) }
 
-/-- One step, with the invalidation predicate `fl` as a parameter so `Holes` can run rule 4 as stated. -/
+/-- One step, with the invalidation predicate `fl` as a parameter so `Holes` can run other readings of rule 4. -/
 def stepA (cap : Nat) (fl : Loan → Loan → Bool) (st : St) : Ins → Option St
   | .bor r e => (evalA cap st e).map fun ls =>
       { st with bor := upd st.bor r (ls.map fun L => (L, !st.dead L.base)) }
@@ -165,23 +175,30 @@ def callOk : List Arg → Bool
   | [] => true
   | a :: as => as.all (compat a) && callOk as
 
-/-! ## The abstract heap -/
+/-! ## The abstract heap
 
-/-- A concrete step: a field (the sub-object is inline) or into an owned heap buffer. -/
-inductive CEl | fld (f : Nat) | buf (k : Nat) deriving DecidableEq, Repr
+The library assumption, made explicit here: each element of a library container or view sits in the
+container's storage (a concrete `elem k` step below the container), elements are distinct places
+(`elem k` for different `k`), and only an operation on the container itself or on something that owns it
+can move or free them. An operation on an element moves only what is below that element. Library view and
+iterator access yields another element of the same container (`OpsC.thru`). -/
 
-/-- The concrete paths an abstract path stands for. A `*` is any sequence of concrete steps. -/
+/-- A concrete step: a field (the sub-object is inline) or to element `k` of a container. -/
+inductive CEl | fld (f : Nat) | elem (k : Nat) deriving DecidableEq, Repr
+
+/-- The concrete paths an abstract path stands for. -/
 inductive Conc : List El → List CEl → Prop
   | nil : Conc [] []
   | fld {p c f} : Conc p c → Conc (.fld f :: p) (.fld f :: c)
-  | star {p c} (d : List CEl) : Conc p c → Conc (.star :: p) (d ++ c)
+  | star {p c} (k : Nat) : Conc p c → Conc (.star :: p) (.elem k :: c)
+  | any {p c} (d : List CEl) : Conc p c → Conc (.any :: p) (d ++ c)
 
 /-- With the depth cap: a path at the cap stands for any deeper path. -/
 def ConcC (cap : Nat) (L : List El) (c : List CEl) : Prop :=
-  (L.length < cap ∧ Conc L c) ∨ (cap ≤ L.length ∧ Conc (L ++ [.star]) c)
+  (L.length < cap ∧ Conc L c) ∨ (cap ≤ L.length ∧ Conc (L ++ [.any]) c)
 
-/-- `q` is inside `p` past at least one buffer step: replacing that buffer frees `q`. -/
-def UnderBuf (p q : List CEl) : Prop := ∃ m k n, q = p ++ (m ++ CEl.buf k :: n)
+/-- `q` is inside `p` past at least one element step: an operation at `p` may move it. -/
+def UnderBuf (p q : List CEl) : Prop := ∃ m k n, q = p ++ (m ++ CEl.elem k :: n)
 
 /-- Each location's address and contents. -/
 structure Heap where
@@ -189,19 +206,20 @@ structure Heap where
   val : Base → List CEl → Nat
 
 /-- A modifying operation on the object at `(b, p)`: it may change anything inside `p`, but only moves
-(frees) what is under a buffer of `p`; sub-objects at fields stay put. -/
+(frees) what is under an element step below `p`; sub-objects at fields stay put. -/
 structure Write (b : Base) (p : List CEl) (h h' : Heap) : Prop where
   frame : ∀ b' q, ¬ (b' = b ∧ p <+: q) → h'.addr b' q = h.addr b' q ∧ h'.val b' q = h.val b' q
   inline : ∀ q, ¬ UnderBuf p q → h'.addr b q = h.addr b q
 
 /-! ## Concrete runs -/
 
-/-- `own` and `thru` return something somewhere inside (`d`, any steps). -/
+/-- `own`: one element step. `call`: anything inside (`d`). `thru`: a sibling element. -/
 inductive OpsC : List Op → List CEl → List CEl → Prop
   | nil {c} : OpsC [] c c
   | fld {os c c' f} : OpsC os (c ++ [.fld f]) c' → OpsC (.fld f :: os) c c'
-  | own {os c c'} (d : List CEl) : OpsC os (c ++ d) c' → OpsC (.own :: os) c c'
-  | thru {os c c'} (d : List CEl) : OpsC os (c ++ d) c' → OpsC (.thru :: os) c c'
+  | own {os c c'} (k : Nat) : OpsC os (c ++ [.elem k]) c' → OpsC (.own :: os) c c'
+  | call {os c c'} (d : List CEl) : OpsC os (c ++ d) c' → OpsC (.call :: os) c c'
+  | thru {os c0 c' k} (k' : Nat) : OpsC os (c0 ++ [.elem k']) c' → OpsC (.thru :: os) (c0 ++ [.elem k]) c'
 
 inductive All2 {α β} (R : α → β → Prop) : List α → List β → Prop
   | nil : All2 R [] []
