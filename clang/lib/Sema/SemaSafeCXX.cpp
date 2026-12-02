@@ -1400,6 +1400,32 @@ public:
     return true;
   }
 
+  // std::__function::__value_func and the like: library internals, which
+  // the library list does not cover, named in our own code.
+  void checkInternalName(const NamedDecl *D, SourceLocation Loc) {
+    if (D && D->getIdentifier() && D->getName().starts_with("__") &&
+        inStd(D) && !isTrusted(S, Loc))
+      ban(S, Loc, ("std::" + D->getName()).str().c_str(),
+          "it is a library internal; use the public name");
+  }
+  bool VisitRecordTypeLoc(RecordTypeLoc TL) {
+    checkInternalName(TL.getDecl(), TL.getBeginLoc());
+    return true;
+  }
+  bool VisitEnumTypeLoc(EnumTypeLoc TL) {
+    checkInternalName(TL.getDecl(), TL.getBeginLoc());
+    return true;
+  }
+  bool VisitTypedefTypeLoc(TypedefTypeLoc TL) {
+    checkInternalName(TL.getDecl(), TL.getBeginLoc());
+    return true;
+  }
+  bool VisitTemplateSpecializationTypeLoc(TemplateSpecializationTypeLoc TL) {
+    checkInternalName(TL.getTypePtr()->getTemplateName().getAsTemplateDecl(),
+                      TL.getBeginLoc());
+    return true;
+  }
+
   bool VisitLambdaExpr(LambdaExpr *LE) {
     if (NamedLambdas.contains(LE))
       return true;
@@ -3589,28 +3615,40 @@ void clang::SafeCXXCheckErasedStores(Sema &S) {
       const FunctionDecl *TD = FTD->getTemplatedDecl();
       if (!isa<CXXConstructorDecl>(TD) &&
           TD->getOverloadedOperator() != OO_Equal &&
-          !(TD->getIdentifier() && TD->getName() == "emplace"))
+          !(TD->getIdentifier() &&
+            (TD->getName() == "emplace" || TD->getName() == "reset")))
         continue;
       for (const FunctionDecl *Spec : FTD->specializations()) {
         // Overload resolution declares candidates it does not pick.
         if (!Spec->isUsed())
           continue;
         const TemplateArgumentList *TA = Spec->getTemplateSpecializationArgs();
-        if (!TA || !TA->size() || TA->get(0).getKind() != TemplateArgument::Type)
+        if (!TA || !TA->size())
           continue;
-        QualType T = TA->get(0).getAsType().getNonReferenceType();
-        if (stdRecordName(T) == Name || !containsBorrow(T))
+        // A shared_ptr keeps its deleter and allocator in the control block
+        // and runs the deleter when the last owner lets go.
+        bool Shared = Name == "shared_ptr";
+        bool Bad = false;
+        allTypeArgs(Shared ? TA->asArray() : TA->asArray().take_front(), [&](QualType T) {
+          T = T.getNonReferenceType();
+          Bad |= stdRecordName(T) != Name && !(Shared && T->isPointerType()) &&
+                 containsBorrow(T);
+          return true;
+        });
+        if (!Bad)
           continue;
         ban(S, Spec->getPointOfInstantiation(),
-            ("a std::" + Name + " holding a reference, view, iterator or a "
-                                "lambda that borrows")
-                .str()
-                .c_str(),
+            Shared ? "a std::shared_ptr deleter or allocator that holds a "
+                     "reference, view or iterator"
+                   : ("a std::" + Name + " holding a reference, view, iterator "
+                                         "or a lambda that borrows")
+                         .str()
+                         .c_str(),
             "it hides the borrow from the checker; capture or store by value");
       }
     }
   };
-  for (StringRef Name : {"any", "function"}) {
+  for (StringRef Name : {"any", "function", "shared_ptr"}) {
     LookupResult R(S, &S.Context.Idents.get(Name), SourceLocation(),
                    Sema::LookupOrdinaryName);
     if (!S.LookupQualifiedName(R, Std))
