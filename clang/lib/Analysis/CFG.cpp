@@ -5046,7 +5046,7 @@ CFGBlock *CFGBuilder::VisitCXXConstructExpr(CXXConstructExpr *C,
   // construct these objects. Construction contexts we find here aren't for the
   // constructor C, they're for its arguments only.
   findConstructionContextsForArguments(C);
-  if (BuildOpts.AddEHEdges && ConstructorCanThrow(C) &&
+  if (BuildOpts.AddEHEdges && TryTerminatedBlock && ConstructorCanThrow(C) &&
       !C->getConstructor()->isNoReturn()) {
     if (Block) {
       Succ = Block;
@@ -5123,7 +5123,7 @@ CFGBlock *CFGBuilder::VisitCXXTemporaryObjectExpr(CXXTemporaryObjectExpr *E,
   // construct these objects. Construction contexts we find here aren't for the
   // constructor C, they're for its arguments only.
   findConstructionContextsForArguments(E);
-  if (BuildOpts.AddEHEdges && ConstructorCanThrow(E) &&
+  if (BuildOpts.AddEHEdges && TryTerminatedBlock && ConstructorCanThrow(E) &&
       !E->getConstructor()->isNoReturn()) {
     if (Block) {
       Succ = Block;

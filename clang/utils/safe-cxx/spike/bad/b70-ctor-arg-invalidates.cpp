@@ -1,0 +1,12 @@
+#include <cstdio>
+#include <vector>
+struct S {
+  S() {}
+};
+void g(std::vector<int> &c, S) { c.push_back(1); }
+int main() {
+  std::vector<int> X(4);
+  int &r = X[0];
+  g(X, S());
+  std::printf("%d\n", r);
+}
