@@ -26,6 +26,8 @@ self.onmessage = (e) => {
   const out = [];
   self.Module = {
     noInitialRun: true,
+    // argv[0]; clang prefixes some errors with it ("clang: error: ...").
+    thisProgram: 'clang',
     print: (t) => out.push(t),
     printErr: (t) => out.push(t),
     onRuntimeInitialized() {
@@ -37,7 +39,8 @@ self.onmessage = (e) => {
         const args = compileArgs(findResourceDir(FS), safe, lang);
         let exitCode;
         try {
-          exitCode = self.Module.callMain(args);
+          // callMain prepends argv[0] to the array it is given; pass a copy so args stays what was asked.
+          exitCode = self.Module.callMain(args.slice());
         } catch (err) {
           // exit() inside clang throws an ExitStatus; anything else is a crash.
           exitCode = typeof err?.status === 'number' ? err.status : -1;
