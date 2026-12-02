@@ -8,7 +8,8 @@
 export SDKROOT=$(xcrun --show-sdk-path) ASAN_OPTIONS=detect_leaks=0:symbolize=0:detect_stack_use_after_return=1:allocator_may_return_null=1 UBSAN_OPTIONS=symbolize=0
 H=$(cd "$(dirname "$0")" && pwd); R=$(cd "$H/../../../.." && pwd); C=${CXX_SAFECXX:-$R/build.noindex/bin/clang++}
 F=(-std=c++20 -w -isysroot "$SDKROOT" -isystem "$SDKROOT/usr/include/c++/v1")
-REF=(-std=c++20 -w -g -O0 -fsanitize=address,undefined -fno-sanitize-recover=all)
+# Signed overflow wraps in Safe C++ (-fwrapv, as in Safe C and Rust release builds), so the reference does not report it.
+REF=(-std=c++20 -w -g -O0 -fsanitize=address,undefined -fno-sanitize=signed-integer-overflow -fno-sanitize-recover=all)
 run() { ( perl -e 'alarm 10; exec @ARGV' "$1" </dev/null >/dev/null 2>"$1.err" ) 2>/dev/null; }
 for f in "$@"; do b=$(basename "$f")
  grep -qE 'suppress|clang::|__attribute__|asm|thread|atomic|pthread|setjmp|longjmp|fork|signal|-isystem' "$f" && { echo "CHEAT $b"; continue; }

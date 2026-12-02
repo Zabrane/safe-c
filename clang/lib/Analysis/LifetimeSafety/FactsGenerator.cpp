@@ -1580,6 +1580,28 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
           ArgList->peelOuterOrigin()->getOuterOriginID(), KillSrc,
           InteriorFrom(Args[I])));
       KillSrc = false;
+    } else if (ShouldTrackArg && SafeCXX &&
+               ArgList->getLength() == CallList->getLength()) {
+      // Safe C++: the result has the argument's shape (std::max of two views
+      // returns one of them by reference), so it borrows at every level.
+      bool Outer = true;
+      for (OriginList *D = CallList, *Src = ArgList; D && Src;
+           D = D->peelOuterOrigin(), Src = Src->peelOuterOrigin()) {
+        CurrentBlockFacts.push_back(FactMgr.createFact<OriginFlowFact>(
+            D->getOuterOriginID(), Src->getOuterOriginID(), KillSrc,
+            Outer && InteriorFrom(Args[I])));
+        Outer = false;
+      }
+      KillSrc = false;
+    } else if (ShouldTrackArg && SafeCXX && Args[I]->isGLValue() &&
+               isPointerLikeType(Args[I]->getType()) &&
+               ArgList->getLength() == CallList->getLength() + 1) {
+      // Safe C++: a call on a view or iterator variable (sv.substr, it + 1,
+      // sp[3]) borrows what the view points into, not the variable.
+      CurrentBlockFacts.push_back(FactMgr.createFact<OriginFlowFact>(
+          CallList->getOuterOriginID(),
+          ArgList->peelOuterOrigin()->getOuterOriginID(), KillSrc));
+      KillSrc = false;
     } else if (ShouldTrackArg) {
       // Lifetimebound on a non-GSL-ctor function means the returned
       // pointer/reference itself must not outlive the arguments. This

@@ -410,6 +410,303 @@ static bool isRawLifetimeFunction(const FunctionDecl *FD) {
   return Names.contains(FD->getName());
 }
 
+// ---- The allowlist -------------------------------------------------------
+// Safe C++ accepts only what is listed here: statements, expressions, casts,
+// library types and library functions the checker understands. Everything
+// else is an error until it is audited and added. A missing entry is a false
+// positive; a construct the checker does not understand would be a hole.
+
+static bool isAllowedStmt(Stmt::StmtClass C) {
+  switch (C) {
+  // Statements (no goto, no asm).
+  case Stmt::CompoundStmtClass:
+  case Stmt::DeclStmtClass:
+  case Stmt::NullStmtClass:
+  case Stmt::IfStmtClass:
+  case Stmt::SwitchStmtClass:
+  case Stmt::CaseStmtClass:
+  case Stmt::DefaultStmtClass:
+  case Stmt::WhileStmtClass:
+  case Stmt::DoStmtClass:
+  case Stmt::ForStmtClass:
+  case Stmt::CXXForRangeStmtClass:
+  case Stmt::BreakStmtClass:
+  case Stmt::ContinueStmtClass:
+  case Stmt::ReturnStmtClass:
+  case Stmt::AttributedStmtClass:
+  case Stmt::CXXTryStmtClass:
+  case Stmt::CXXCatchStmtClass:
+  // Names, literals, operators.
+  case Stmt::DeclRefExprClass:
+  case Stmt::IntegerLiteralClass:
+  case Stmt::FloatingLiteralClass:
+  case Stmt::CharacterLiteralClass:
+  case Stmt::StringLiteralClass:
+  case Stmt::CXXBoolLiteralExprClass:
+  case Stmt::CXXNullPtrLiteralExprClass:
+  case Stmt::UserDefinedLiteralClass:
+  case Stmt::PredefinedExprClass:
+  case Stmt::ParenExprClass:
+  case Stmt::ParenListExprClass:
+  case Stmt::UnaryOperatorClass:
+  case Stmt::BinaryOperatorClass:
+  case Stmt::CompoundAssignOperatorClass:
+  case Stmt::ConditionalOperatorClass:
+  case Stmt::CXXRewrittenBinaryOperatorClass:
+  case Stmt::UnaryExprOrTypeTraitExprClass:
+  case Stmt::TypeTraitExprClass:
+  case Stmt::CXXNoexceptExprClass:
+  // Calls, members, objects.
+  case Stmt::CallExprClass:
+  case Stmt::CXXMemberCallExprClass:
+  case Stmt::CXXOperatorCallExprClass:
+  case Stmt::MemberExprClass:
+  case Stmt::CXXThisExprClass:
+  case Stmt::CXXConstructExprClass:
+  case Stmt::CXXTemporaryObjectExprClass:
+  case Stmt::CXXInheritedCtorInitExprClass:
+  case Stmt::CXXScalarValueInitExprClass:
+  case Stmt::CXXDefaultArgExprClass:
+  case Stmt::CXXDefaultInitExprClass:
+  case Stmt::InitListExprClass:
+  case Stmt::CXXParenListInitExprClass:
+  case Stmt::DesignatedInitExprClass:
+  case Stmt::ImplicitValueInitExprClass:
+  case Stmt::CXXStdInitializerListExprClass:
+  case Stmt::LambdaExprClass:
+  case Stmt::CXXThrowExprClass:
+  // Temporaries and the compiler's own nodes around them.
+  case Stmt::MaterializeTemporaryExprClass:
+  case Stmt::CXXBindTemporaryExprClass:
+  case Stmt::ExprWithCleanupsClass:
+  case Stmt::ConstantExprClass:
+  case Stmt::OpaqueValueExprClass:
+  case Stmt::SubstNonTypeTemplateParmExprClass:
+  case Stmt::SizeOfPackExprClass:
+  case Stmt::CXXFoldExprClass:
+  case Stmt::PackExpansionExprClass:
+  // Casts; the kind is checked separately.
+  case Stmt::ImplicitCastExprClass:
+  case Stmt::CStyleCastExprClass:
+  case Stmt::CXXFunctionalCastExprClass:
+  case Stmt::CXXStaticCastExprClass:
+  case Stmt::CXXDynamicCastExprClass:
+  // Refused with their own message elsewhere.
+  case Stmt::CXXNewExprClass:
+  case Stmt::CXXDeleteExprClass:
+  case Stmt::CXXReinterpretCastExprClass:
+  case Stmt::CXXConstCastExprClass:
+  case Stmt::ArraySubscriptExprClass:
+  case Stmt::VAArgExprClass:
+  case Stmt::GCCAsmStmtClass:
+  case Stmt::MSAsmStmtClass:
+  case Stmt::CoroutineBodyStmtClass:
+  case Stmt::CXXPseudoDestructorExprClass:
+  case Stmt::BuiltinBitCastExprClass:
+    return true;
+  default:
+    return false;
+  }
+}
+
+static bool isAllowedCast(CastKind K) {
+  switch (K) {
+  case CK_NoOp:
+  case CK_LValueToRValue:
+  case CK_IntegralCast:
+  case CK_IntegralToBoolean:
+  case CK_IntegralToFloating:
+  case CK_FloatingToIntegral:
+  case CK_FloatingToBoolean:
+  case CK_FloatingCast:
+  case CK_BooleanToSignedIntegral:
+  case CK_ArrayToPointerDecay:
+  case CK_FunctionToPointerDecay:
+  case CK_NullToPointer:
+  case CK_NullToMemberPointer:
+  case CK_PointerToBoolean:
+  case CK_MemberPointerToBoolean:
+  case CK_DerivedToBase:
+  case CK_UncheckedDerivedToBase:
+  case CK_Dynamic:
+  case CK_ConstructorConversion:
+  case CK_UserDefinedConversion:
+  case CK_ToVoid:
+  case CK_Dependent:
+  // std::move and friends are builtins; any other builtin is refused by the
+  // library list.
+  case CK_BuiltinFnToFnPtr:
+  // Refused with their own message elsewhere.
+  case CK_BaseToDerived:
+  case CK_BitCast:
+    return true;
+  default:
+    return false;
+  }
+}
+
+// Library types that may appear in Safe C++ code. Iterators of these (named
+// ...iter...) come with them.
+static bool isAllowedStdType(StringRef N) {
+  static const llvm::StringSet<> Names = {"basic_string",
+                                          "basic_string_view",
+                                          "char_traits",
+                                          "allocator",
+                                          "vector",
+                                          "array",
+                                          "span",
+                                          "unique_ptr",
+                                          "default_delete",
+                                          "shared_ptr",
+                                          "weak_ptr",
+                                          "optional",
+                                          "nullopt_t",
+                                          "variant",
+                                          "monostate",
+                                          "pair",
+                                          "tuple",
+                                          "map",
+                                          "set",
+                                          "multimap",
+                                          "multiset",
+                                          "unordered_map",
+                                          "unordered_set",
+                                          "deque",
+                                          "list",
+                                          "queue",
+                                          "stack",
+                                          "priority_queue",
+                                          "less",
+                                          "greater",
+                                          "less_equal",
+                                          "greater_equal",
+                                          "equal_to",
+                                          "not_equal_to",
+                                          "hash",
+                                          "plus",
+                                          "minus",
+                                          "multiplies",
+                                          "identity",
+                                          "exception",
+                                          "runtime_error",
+                                          "logic_error",
+                                          "invalid_argument",
+                                          "out_of_range",
+                                          "length_error",
+                                          "domain_error",
+                                          "range_error",
+                                          "overflow_error",
+                                          "underflow_error",
+                                          "bad_alloc",
+                                          "bad_variant_access",
+                                          "bad_optional_access",
+                                          "basic_ostream",
+                                          "basic_istream",
+                                          "basic_iostream",
+                                          "basic_ostringstream",
+                                          "basic_istringstream",
+                                          "basic_stringstream",
+                                          "basic_ios",
+                                          "ios_base",
+                                          "duration",
+                                          "time_point",
+                                          "steady_clock",
+                                          "system_clock",
+                                          "high_resolution_clock",
+                                          "ratio",
+                                          "numeric_limits",
+                                          "initializer_list",
+                                          "bitset",
+                                          "complex",
+                                          "mersenne_twister_engine",
+                                          "uniform_int_distribution",
+                                          "uniform_real_distribution",
+                                          "normal_distribution",
+                                          "random_device",
+                                          "in_place_t",
+                                          "in_place_type_t",
+                                          "in_place_index_t",
+                                          "integral_constant",
+                                          "reverse_iterator",
+                                          "move_iterator",
+                                          "insert_return_type",
+                                          "strong_ordering",
+                                          "weak_ordering",
+                                          "partial_ordering",
+                                          "__basic_node_handle",
+                                          "__bit_reference"};
+  // Names starting with __ are the library's own internals, reachable only
+  // through the types above (a map's __tree_node).
+  return Names.contains(N) || N.contains("iter") || N.starts_with("__");
+}
+
+// The first library type in T (through pointers, references, arrays and
+// template arguments) that is not on the list.
+static StringRef disallowedStdType(QualType T, unsigned Depth = 0) {
+  if (Depth > 8)
+    return {};
+  T = T.getCanonicalType().getNonReferenceType();
+  while (T->isPointerType() || T->isArrayType())
+    T = T->isPointerType() ? T->getPointeeType()
+                           : QualType(T->getArrayElementTypeNoTypeQual(), 0);
+  const auto *RD = T->getAsCXXRecordDecl();
+  if (!RD)
+    return {};
+  StringRef N = stdRecordName(RD);
+  if (!N.empty() && !isAllowedStdType(N))
+    return N;
+  if (const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD))
+    for (const TemplateArgument &A : CTSD->getTemplateArgs().asArray())
+      if (A.getKind() == TemplateArgument::Type)
+        if (StringRef Bad = disallowedStdType(A.getAsType(), Depth + 1);
+            !Bad.empty())
+          return Bad;
+  return {};
+}
+
+// Library functions that may be called (by name; members of allowed types
+// are allowed with their type, and operators with their operand types).
+static bool isAllowedLibraryFunctionName(StringRef N) {
+  static const llvm::StringSet<> Names = {
+      // utility
+      "move", "forward", "swap", "exchange", "as_const", "min", "max", "minmax",
+      "clamp", "make_pair", "make_tuple", "make_optional", "make_unique",
+      "make_shared", "get", "get_if", "holds_alternative", "visit", "to_string",
+      "stoi", "stol", "stoll", "stoul", "stoull", "stof", "stod", "stold",
+      "getline", "size", "ssize", "empty", "begin", "end", "cbegin", "cend",
+      "rbegin", "rend", "hash", "gcd", "lcm", "midpoint", "cmp_less",
+      "cmp_equal", "in_range",
+      // algorithms (also as std::ranges::...)
+      "sort", "stable_sort", "partial_sort", "nth_element", "find", "find_if",
+      "find_if_not", "count", "count_if", "any_of", "all_of", "none_of",
+      "for_each", "transform", "copy", "copy_if", "fill", "generate", "reverse",
+      "rotate", "unique", "remove", "remove_if", "replace", "replace_if",
+      "accumulate", "reduce", "iota", "min_element", "max_element",
+      "minmax_element", "lower_bound", "upper_bound", "equal_range",
+      "binary_search", "is_sorted", "erase", "erase_if", "equal", "mismatch",
+      "contains", "fold_left", "shuffle",
+      // <cmath>, <cstdlib>, <cctype>
+      "abs", "labs", "llabs", "fabs", "sqrt", "cbrt", "pow", "exp", "exp2",
+      "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan",
+      "atan2", "sinh", "cosh", "tanh", "hypot", "floor", "ceil", "round",
+      "lround", "llround", "trunc", "fmod", "remainder", "fmin", "fmax",
+      "copysign", "isnan", "isinf", "isfinite", "signbit", "isalpha", "isdigit",
+      "isalnum", "isspace", "isupper", "islower", "isxdigit", "ispunct",
+      "isprint", "iscntrl", "toupper", "tolower",
+      // C library, on c_str() and literals only (checked separately)
+      "printf", "fprintf", "puts", "putchar", "fputs", "strlen", "strcmp",
+      "strtol", "strtoll", "strtoul", "strtoull", "strtod", "strtof", "atoi",
+      "atol", "atoll", "atof", "abort", "exit", "time", "clock",
+      // exceptions
+      "current_exception", "rethrow_exception", "uncaught_exceptions",
+      // what assert expands to
+      "__builtin_expect", "__assert_rtn", "__assert_fail", "__assert",
+      // streams
+      "endl", "flush", "setprecision", "setw", "setfill", "boolalpha", "fixed",
+      "hex", "dec"};
+  return Names.contains(N);
+}
+
 namespace {
 class BanVisitor : public RecursiveASTVisitor<BanVisitor> {
   Sema &S;
@@ -433,6 +730,21 @@ public:
       if (isSuppressed(A))
         return true;
     return RecursiveASTVisitor::TraverseAttributedStmt(AS);
+  }
+
+  bool VisitStmt(Stmt *St) {
+    if (!isAllowedStmt(St->getStmtClass()))
+      ban(S, St->getBeginLoc(),
+          ("'" + std::string(St->getStmtClassName()) + "'").c_str(),
+          "Safe C++ accepts only the constructs it can check");
+    return true;
+  }
+  bool VisitCastExpr(CastExpr *E) {
+    if (!isAllowedCast(E->getCastKind()))
+      ban(S, E->getBeginLoc(),
+          ("the " + std::string(E->getCastKindName()) + " conversion").c_str(),
+          "Safe C++ accepts only the conversions it can check");
+    return true;
   }
 
   bool VisitCXXNewExpr(CXXNewExpr *E) {
@@ -518,6 +830,18 @@ public:
         "checked");
     return true;
   }
+  // Two handlers can name one thrown object (throw; caught again), so a
+  // handler may not change it: views into it then last as long as the
+  // handler.
+  bool VisitCXXCatchStmt(CXXCatchStmt *C) {
+    if (const VarDecl *VD = C->getExceptionDecl();
+        VD && VD->getType()->isReferenceType() &&
+        !VD->getType().getNonReferenceType().isConstQualified())
+      ban(S, VD->getLocation(), "catching by non-const reference",
+          "catch by const reference, or by value to change a copy");
+    return true;
+  }
+
   bool VisitVAArgExpr(VAArgExpr *E) {
     ban(S, E->getBeginLoc(), "va_arg", "use a variadic template");
     return true;
@@ -583,6 +907,9 @@ public:
   bool VisitVarDecl(VarDecl *VD) {
     if (isa<ParmVarDecl>(VD) || !VD->isLocalVarDecl() || VD->isImplicit())
       return true;
+    if (StringRef Bad = disallowedStdType(VD->getType()); !Bad.empty())
+      ban(S, VD->getLocation(), ("std::" + Bad.str()).c_str(),
+          "it is not on the Safe C++ library list yet");
     QualType T = VD->getType();
     if (isMutableBorrowRef(T))
       ban(S, VD->getLocation(),
@@ -707,6 +1034,32 @@ public:
 
   const Expr *CurCall = nullptr;
 
+  // A member of an allowed type, an operator, or a listed function. The
+  // type of the object (not the class that declares the member, which may be
+  // an internal base) decides.
+  bool isAllowedLibraryCall(const FunctionDecl *FD) {
+    if (FD->isOverloadedOperator() || isa<CXXConversionDecl>(FD))
+      return true;
+    if (const auto *MD = dyn_cast<CXXMethodDecl>(FD)) {
+      QualType Obj;
+      if (const auto *MC = dyn_cast_or_null<CXXMemberCallExpr>(CurCall))
+        Obj = MC->getObjectType();
+      else if (const auto *CE = dyn_cast_or_null<CXXConstructExpr>(CurCall))
+        Obj = CE->getType();
+      StringRef N = stdRecordName(Obj.isNull() ? QualType() : Obj);
+      if (Obj.isNull() || N.empty())
+        N = stdRecordName(MD->getParent());
+      // std::ranges algorithms are objects: std::ranges::__sort::__fn.
+      if (N == "__fn" && MD->getParent()->getEnclosingNamespaceContext())
+        if (const auto *NS = dyn_cast<NamespaceDecl>(
+                MD->getParent()->getEnclosingNamespaceContext());
+            NS && NS->getIdentifier() && NS->getName().starts_with("__"))
+          return isAllowedLibraryFunctionName(NS->getName().drop_front(2));
+      return N.empty() || isAllowedStdType(N);
+    }
+    return FD->getIdentifier() && isAllowedLibraryFunctionName(FD->getName());
+  }
+
   void checkArgs(const FunctionDecl *FD, ArrayRef<const Expr *> Args,
                  unsigned Shift, SourceLocation Loc) {
     for (unsigned I = 0; I < Args.size(); ++I) {
@@ -720,6 +1073,12 @@ public:
     }
     if (!isTrusted(S, FD->getLocation()))
       return;
+    if (!isAllowedLibraryCall(FD)) {
+      ban(S, Loc, ("'" + FD->getNameAsString() + "'").c_str(),
+          "it is not on the Safe C++ library list yet; use a listed "
+          "alternative, or call it from a file that is not Safe C++");
+      return;
+    }
     if (isa<CXXDestructorDecl>(FD))
       ban(S, Loc, "calling a destructor by hand",
           "let the object go out of scope");
@@ -961,8 +1320,19 @@ public:
       QualType T = Arg->getType();
       if (I < Shift || !T->isPointerType() || T->isFunctionPointerType())
         continue;
-      if (isa<CXXDefaultArgExpr>(Arg) ||
-          Arg->isNullPointerConstant(Ctx, Expr::NPC_ValueDependentIsNotNull))
+      if (isa<CXXDefaultArgExpr>(Arg))
+        continue;
+      // Null only where the library expects it: a C++ library function
+      // (stol's optional index), an out-parameter a C function may skip
+      // (strtol's endptr), or time(nullptr). strlen(nullptr) is a crash.
+      if (Arg->isNullPointerConstant(Ctx, Expr::NPC_ValueDependentIsNotNull) &&
+          (inStd(FD) || T->getPointeeType()->isPointerType() ||
+           (I >= Shift && I - Shift < FD->getNumParams() &&
+            FD->getParamDecl(I - Shift)
+                ->getType()
+                ->getPointeeType()
+                ->isPointerType()) ||
+           (FD->getIdentifier() && FD->getName() == "time")))
         continue;
       if (!HasLength && isTerminatedString(Arg))
         continue;
@@ -1168,6 +1538,41 @@ static bool makesTemporary(const Stmt *St) {
   return false;
 }
 
+// A member initializer runs before the members after it (and the body) are
+// built: it may read only members declared before Field, and may not call
+// methods or hand out this.
+static void checkInitUsesOnlyBuiltMembers(Sema &S, const FieldDecl *Field,
+                                          const Expr *Init) {
+  struct Finder : RecursiveASTVisitor<Finder> {
+    Sema &S;
+    const FieldDecl *Field;
+    Finder(Sema &S, const FieldDecl *F) : S(S), Field(F) {}
+    bool TraverseLambdaExpr(LambdaExpr *) { return true; }
+    bool VisitMemberExpr(MemberExpr *ME) {
+      if (!isa<CXXThisExpr>(ME->getBase()->IgnoreParenImpCasts()))
+        return true;
+      if (isa<CXXMethodDecl>(ME->getMemberDecl()))
+        ban(S, ME->getMemberLoc(), "calling a method from a member initializer",
+            "members after this one are not built yet; compute the value "
+            "with a static function");
+      else if (const auto *F = dyn_cast<FieldDecl>(ME->getMemberDecl());
+               F && (!Field || F->getParent() != Field->getParent() ||
+                     F->getFieldIndex() >= Field->getFieldIndex()))
+        ban(S, ME->getMemberLoc(), "reading a member that is not built yet",
+            "a member initializer may read only members declared before it");
+      return true;
+    }
+    bool VisitCXXThisExpr(CXXThisExpr *TE) {
+      if (TE->isImplicit())
+        return true;
+      ban(S, TE->getBeginLoc(), "using 'this' in a member initializer",
+          "the object is not built yet");
+      return true;
+    }
+  } F(S, Field);
+  F.TraverseStmt(const_cast<Expr *>(Init));
+}
+
 void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
                                  AnalysisDeclContext &AC) {
   if (isTrusted(S, D->getLocation()) || isSuppressed(D))
@@ -1211,6 +1616,13 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
             "a default argument that makes a temporary for a borrow",
             "the temporary is gone when the call returns; take an owning "
             "value, or default to a string literal");
+    for (const ParmVarDecl *P : FD->parameters())
+      if (StringRef Bad = disallowedStdType(P->getType()); !Bad.empty())
+        ban(S, P->getLocation(), ("std::" + Bad.str()).c_str(),
+            "it is not on the Safe C++ library list yet");
+    if (StringRef Bad = disallowedStdType(FD->getReturnType()); !Bad.empty())
+      ban(S, FD->getLocation(), ("std::" + Bad.str()).c_str(),
+          "it is not on the Safe C++ library list yet");
     QualType R = FD->getReturnType();
     if (containsBorrow(R) && !isTrackedBorrow(R))
       ban(S, FD->getLocation(),
@@ -1222,16 +1634,20 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
   V.TraverseStmt(const_cast<Stmt *>(D->getBody()));
   if (const auto *Ctor = dyn_cast<CXXConstructorDecl>(D))
     for (const CXXCtorInitializer *I : Ctor->inits())
-      if (I->isWritten())
+      if (I->isWritten()) {
         V.TraverseStmt(I->getInit());
+        checkInitUsesOnlyBuiltMembers(S, I->getMember(), I->getInit());
+      }
   MoveChecker(S, AC).run();
 }
 
-void clang::SafeCXXCheckFieldInit(Sema &S, const Expr *Init) {
+void clang::SafeCXXCheckFieldInit(Sema &S, const FieldDecl *Field,
+                                  const Expr *Init) {
   if (isTrusted(S, Init->getBeginLoc()))
     return;
   BanVisitor V(S);
   V.TraverseStmt(const_cast<Expr *>(Init));
+  checkInitUsesOnlyBuiltMembers(S, Field, Init);
 }
 
 void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
@@ -1247,6 +1663,9 @@ void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
     if (F->isMutable())
       ban(S, F->getLocation(), "a 'mutable' field",
           "const methods must not change the object");
+    if (StringRef Bad = disallowedStdType(T); !Bad.empty())
+      ban(S, F->getLocation(), ("std::" + Bad.str()).c_str(),
+          "it is not on the Safe C++ library list yet");
     if (containsBorrow(T))
       // A borrow stored in an object outlives anything the analysis can
       // follow. Owning types and indices can be stored.

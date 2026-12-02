@@ -4331,7 +4331,7 @@ void Sema::ActOnFinishCXXInClassMemberInitializer(Decl *D,
   FD->setInClassInitializer(InitExpr.get());
   // Parsed after the class is complete, so checked here rather than with it.
   if (getLangOpts().SafeCXX && InitExpr.get())
-    SafeCXXCheckFieldInit(*this, InitExpr.get());
+    SafeCXXCheckFieldInit(*this, FD, InitExpr.get());
 
   // Warn when a _Nonnull field is initialized with null.
   if (getLangOpts().NullabilitySafety && FD->getType()->isPointerType()) {

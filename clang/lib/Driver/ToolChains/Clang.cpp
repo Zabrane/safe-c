@@ -8635,10 +8635,11 @@ void Clang::ConstructJob(Compilation &C, const JobAction &Job,
     CmdArgs.push_back("-fstack-clash-protection");
     CmdArgs.push_back("-ftrivial-auto-var-init=zero");
     CmdArgs.push_back("-fwrapv");
+    // enum: loading a value outside an enum's range (static_cast<E>(7)).
     CmdArgs.push_back("-fsanitize=integer-divide-by-zero,signed-integer-"
-                      "overflow,shift-exponent,null,vla-bound");
+                      "overflow,shift-exponent,null,vla-bound,enum");
     CmdArgs.push_back("-fsanitize-trap=integer-divide-by-zero,signed-integer-"
-                      "overflow,shift-exponent,null,vla-bound");
+                      "overflow,shift-exponent,null,vla-bound,enum");
   }
   if (Args.hasFlag(options::OPT_fnullability_safety,
                    options::OPT_fno_nullability_safety, SafeC))
