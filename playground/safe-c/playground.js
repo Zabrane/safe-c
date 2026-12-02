@@ -14,7 +14,7 @@ let lang = 'c';
 const FIRST_EXAMPLE = { c: 'move.c', cpp: 'vector_ref.cpp' };
 const TITLES = {
   c: { safe: 'Safe C', plain: 'plain C (same code)' },
-  cpp: { safe: 'Safe C++ (experimental)', plain: 'plain C++ (same code)' },
+  cpp: { safe: 'Safe C++', plain: 'plain C++ (same code)' },
 };
 // The resource dir is only known inside the worker; until the first compile answers, the
 // command shows clang's current major version, then the real arguments the worker ran.
