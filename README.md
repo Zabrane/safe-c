@@ -56,6 +56,28 @@ file stays C.
   promises, and the compiler holds both sides to it. A Rust or Zig binding of a Safe C header has its ownership and
   sizes already written down.
 
+## What it adds
+
+C has no words for who frees a pointer, how long a borrow lasts or which lock guards data. Safe C adds them as keywords
+(macros for attributes, so the file is still C to any other compiler), and the compiler checks every use:
+
+| Keyword | What it says |
+|---|---|
+| `T *_Owned` | this pointer frees its target; it is moved, never copied |
+| `_Take(place)` | move an owner out of a field or global, leaving null |
+| `_Noescape` | on a parameter: the function does not keep the pointer past the call |
+| `T *_Static` | points only at string literals, globals or functions, so it never dangles |
+| `struct _View` | a struct holding borrows: lives in locals and parameters, and ends with what it borrows |
+| `_Until_next_call` | a result valid only until the next call into the library, as `getenv`'s is |
+| `T *_Nullable` | may be null, and is checked before use; every other pointer is never null |
+| `__counted_by(n)` | points to `n` elements, checked at every index |
+| `_Tagged_by(f)`, `_When(V)` | a union whose live member is named by field `f` |
+| `_Guarded_by(m)`, `_Requires(m)` | data used only while holding lock `m` |
+| `_Send` | an owner that can move to another thread, because it owns everything it reaches |
+| `__unsafe` | a block or function where the rules are lifted, so it is what to audit |
+
+[Every annotation, with examples](safe-c-docs/annotations.md).
+
 ## What it refuses
 
 Some of C is refused outright, each with an error that says what to write instead.
