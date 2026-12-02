@@ -598,6 +598,14 @@ static bool isSendType(QualType T) {
   return isSendType(T, Seen, /*UnderConst=*/false);
 }
 
+// std::make_shared<T>(...) or std::allocate_shared, used as is.
+static bool isFreshMakeShared(const Expr *E) {
+  const auto *CE = dyn_cast<CallExpr>(E->IgnoreImplicit()->IgnoreParens());
+  const FunctionDecl *FD = CE ? CE->getDirectCallee() : nullptr;
+  return FD && inStd(FD) && FD->getIdentifier() &&
+         (FD->getName() == "make_shared" || FD->getName() == "allocate_shared");
+}
+
 static bool typeMentionsJThread(QualType T, unsigned Depth = 0) {
   if (T.isNull() || Depth > 8)
     return false;
@@ -1046,6 +1054,22 @@ public:
       ban(S, E->getBeginLoc(),
           ("the " + std::string(E->getCastKindName()) + " conversion").c_str(),
           "Safe C++ accepts only the conversions it can check");
+    return true;
+  }
+
+  // std::cout and friends are globals whose formatting state (width, reset
+  // by every formatted write) every thread changes without a lock. stdio
+  // locks its FILE.
+  bool VisitDeclRefExpr(DeclRefExpr *E) {
+    if (const auto *VD = dyn_cast<VarDecl>(E->getDecl());
+        VD && VD->hasGlobalStorage() && inStd(VD) && VD->getIdentifier()) {
+      StringRef N = VD->getName();
+      if (N == "cout" || N == "cerr" || N == "clog" || N == "cin" ||
+          N == "wcout" || N == "wcerr" || N == "wclog" || N == "wcin")
+        ban(S, E->getBeginLoc(), "a global standard stream",
+            "every thread shares its formatting state unlocked; use "
+            "std::printf or std::puts");
+    }
     return true;
   }
 
@@ -1564,8 +1588,10 @@ public:
           ban(S, A->getBeginLoc(), "moving, swapping or passing a lock",
               "a std::unique_lock is only passed to a condition variable's "
               "wait");
-    // shared_ptr<const T> made from a shared_ptr<T> that lives on: the
-    // mutable name still writes what the const one lets threads share.
+    // shared_ptr<const T> made from a shared_ptr<T>: any copy of the mutable
+    // owner (a named one, id(sp), shared_ptr<T>(sp), a moved copy) still
+    // writes what the const one lets threads share. Only a fresh
+    // make_shared result has no other owner.
     if (const auto *MD = dyn_cast<CXXMethodDecl>(FD)) {
       StringRef R = stdRecordName(MD->getParent());
       const auto *Dst =
@@ -1582,11 +1608,10 @@ public:
               Src->getTemplateArgs().size() &&
               Src->getTemplateArgs()[0].getKind() == TemplateArgument::Type &&
               !Src->getTemplateArgs()[0].getAsType().isConstQualified() &&
-              A->isLValue())
+              !isFreshMakeShared(A))
             ban(S, A->getBeginLoc(),
-                "a const view of a std::shared_ptr whose mutable owner lives on",
-                "make it std::make_shared<const T>(...) from the start, or "
-                "convert a temporary");
+                "a const view of a std::shared_ptr that has a mutable owner",
+                "make it std::make_shared<const T>(...) from the start");
         }
     }
     const FunctionDecl *Pattern = FD->getTemplateInstantiationPattern();
