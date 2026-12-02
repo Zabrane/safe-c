@@ -490,6 +490,126 @@ static StringRef calledName(const FunctionDecl *FD) {
   return N.consume_front("__") ? N : StringRef();
 }
 
+// Threads. A thread takes only what it owns (Send); what several threads
+// reach is read-only, atomic, or a monitor (Sync), as in Rust.
+
+// A monitor: a class of our own with a std::mutex field. Its fields are
+// private and every method locks the mutex first, so it can be shared.
+static bool isMonitorClass(const CXXRecordDecl *RD) {
+  RD = RD ? RD->getDefinition() : nullptr;
+  if (!RD || inStd(RD) || RD->isLambda())
+    return false;
+  return llvm::any_of(RD->fields(), [](const FieldDecl *F) {
+    return stdRecordName(F->getType()) == "mutex";
+  });
+}
+
+static bool isAtomicScalar(QualType T) {
+  const auto *CTSD = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+      T->getAsCXXRecordDecl());
+  if (!CTSD || stdRecordName(T) != "atomic" ||
+      CTSD->getTemplateArgs().size() == 0 ||
+      CTSD->getTemplateArgs()[0].getKind() != TemplateArgument::Type)
+    return false;
+  QualType A = CTSD->getTemplateArgs()[0].getAsType();
+  return A->isIntegralOrEnumerationType() || A->isRealFloatingType();
+}
+
+static bool isSendType(QualType T, llvm::SmallPtrSetImpl<const Type *> &Seen);
+
+// Several threads may reach it at once.
+static bool isSyncType(QualType T, llvm::SmallPtrSetImpl<const Type *> &Seen) {
+  if (isAtomicScalar(T) || isMonitorClass(T->getAsCXXRecordDecl()))
+    return true;
+  // Read-only all the way down: what it reaches must also be Sync.
+  return T.isConstQualified() && isSendType(T.getUnqualifiedType(), Seen);
+}
+
+// One thread may own it and hand it to another.
+static bool isSendType(QualType T, llvm::SmallPtrSetImpl<const Type *> &Seen) {
+  T = T.getCanonicalType();
+  if (T->isReferenceType() || T->isPointerType() || T->isMemberPointerType())
+    return false;
+  if (const auto *AT = dyn_cast<ConstantArrayType>(T.getTypePtr()))
+    return isSendType(AT->getElementType(), Seen);
+  if (T->isScalarType())
+    return true;
+  const auto *RD = T->getAsCXXRecordDecl();
+  if (!RD)
+    return false;
+  if (!Seen.insert(T.getTypePtr()).second)
+    return true;
+  StringRef N = stdRecordName(T);
+  if (N == "shared_ptr" || N == "weak_ptr") {
+    const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD);
+    return CTSD && CTSD->getTemplateArgs().size() &&
+           CTSD->getTemplateArgs()[0].getKind() == TemplateArgument::Type &&
+           isSyncType(CTSD->getTemplateArgs()[0].getAsType(), Seen);
+  }
+  if (isAtomicScalar(T) || isMonitorClass(RD))
+    return true;
+  if (inStd(RD)) {
+    // Library types own what their type arguments say they hold.
+    if (containsBorrow(T))
+      return false;
+    if (const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD))
+      for (const TemplateArgument &A : CTSD->getTemplateArgs().asArray())
+        if (A.getKind() == TemplateArgument::Type &&
+            !isSendType(A.getAsType(), Seen))
+          return false;
+    return true;
+  }
+  RD = RD->getDefinition();
+  if (!RD)
+    return false;
+  for (const CXXBaseSpecifier &B : RD->bases())
+    if (!isSendType(B.getType(), Seen))
+      return false;
+  for (const FieldDecl *F : RD->fields())
+    if (!isSendType(F->getType(), Seen))
+      return false;
+  return true;
+}
+
+static bool isSendType(QualType T) {
+  llvm::SmallPtrSet<const Type *, 8> Seen;
+  return isSendType(T, Seen);
+}
+
+static bool typeMentionsJThread(QualType T, unsigned Depth = 0) {
+  if (T.isNull() || Depth > 8)
+    return false;
+  T = T.getNonReferenceType().getCanonicalType();
+  if (const auto *PT = T->getAs<PointerType>())
+    return typeMentionsJThread(PT->getPointeeType(), Depth + 1);
+  if (stdRecordName(T) == "jthread")
+    return true;
+  if (const auto *CTSD = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+          T->getAsCXXRecordDecl()))
+    for (const TemplateArgument &A : CTSD->getTemplateArgs().asArray())
+      if (A.getKind() == TemplateArgument::Type &&
+          typeMentionsJThread(A.getAsType(), Depth + 1))
+        return true;
+  return false;
+}
+
+// A library function that may build a std::jthread from its arguments:
+// one of its own template arguments, or its class's, names jthread.
+static bool mentionsJThread(const FunctionDecl *FD) {
+  if (const TemplateArgumentList *TA = FD->getTemplateSpecializationArgs())
+    for (const TemplateArgument &A : TA->asArray())
+      if (A.getKind() == TemplateArgument::Type &&
+          typeMentionsJThread(A.getAsType()))
+        return true;
+  if (const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(
+          FD->getDeclContext()))
+    for (const TemplateArgument &A : CTSD->getTemplateArgs().asArray())
+      if (A.getKind() == TemplateArgument::Type &&
+          typeMentionsJThread(A.getAsType()))
+        return true;
+  return false;
+}
+
 static bool isGrowingIterator(StringRef N) {
   return N == "back_insert_iterator" || N == "front_insert_iterator" ||
          N == "insert_iterator" || N == "ostream_iterator" ||
@@ -683,7 +803,15 @@ static bool isAllowedCast(CastKind K) {
 // Library types that may appear in Safe C++ code. Iterators of these (named
 // ...iter...) come with them.
 static bool isAllowedStdType(StringRef N) {
-  static const llvm::StringSet<> Names = {"basic_string",
+  static const llvm::StringSet<> Names = {"jthread",
+                                          "stop_token",
+                                          "mutex",
+                                          "scoped_lock",
+                                          "lock_guard",
+                                          "unique_lock",
+                                          "atomic",
+                                          "condition_variable_any",
+                                          "basic_string",
                                           "basic_string_view",
                                           "char_traits",
                                           "allocator",
@@ -1199,6 +1327,9 @@ public:
         CTSD->getTemplateArgs()[0].getKind() != TemplateArgument::Type)
       return;
     QualType T = CTSD->getTemplateArgs()[0].getAsType();
+    // A monitor locks every access; an atomic is one indivisible value.
+    if (isAtomicScalar(T) || isMonitorClass(T->getAsCXXRecordDecl()))
+      return;
     if (!T.isConstQualified() && !T->isScalarType())
       ban(S, Loc, "changing an object shared through std::shared_ptr",
           "use std::shared_ptr<const T>, or give the object one owner");
@@ -1370,10 +1501,62 @@ public:
   // cannot see.
   void checkLibraryPointerArgs(const FunctionDecl *FD,
                                ArrayRef<const Expr *> Args, unsigned Shift) {
+    // A thread is given only what it owns: its function and arguments are
+    // copied or moved into it, so they cannot hold a borrow (a reference,
+    // this, a view) or a shared object other threads can change.
+    if (const auto *Ctor = dyn_cast<CXXConstructorDecl>(FD);
+        Ctor && stdRecordName(Ctor->getParent()) == "jthread" &&
+        !Ctor->isCopyOrMoveConstructor())
+      for (const Expr *A : Args) {
+        QualType T = A->getType().getNonReferenceType();
+        if (T->isFunctionType())
+          continue;
+        if (!isSendType(T.getUnqualifiedType()))
+          ban(S, A->getBeginLoc(),
+              "a thread given something it does not own",
+              "capture by value only owned data (move it in); share "
+              "std::shared_ptr<const T>, an atomic or a monitor class");
+      }
+    if (const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+        MD && MD->getIdentifier()) {
+      StringRef R = stdRecordName(MD->getParent()), M = MD->getName();
+      if (R == "jthread" && (M == "detach" || M == "native_handle"))
+        ban(S, Args.empty() ? FD->getLocation() : Args[0]->getBeginLoc(),
+            "detaching a thread",
+            "a detached thread outlives what it uses; let the jthread join");
+      if ((R == "mutex" || R == "unique_lock") &&
+          (M == "lock" || M == "unlock" || M == "try_lock" ||
+           M == "release" || M == "mutex" || M == "native_handle"))
+        ban(S, Args.empty() ? FD->getLocation() : Args[0]->getBeginLoc(),
+            "locking or unlocking by hand",
+            "lock with std::scoped_lock at the start of a monitor method");
+    }
+    // A held lock is only waited on: std::move or swap would let it unlock
+    // in the middle of a monitor method.
+    if (const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+        !MD || stdRecordName(MD->getParent()) != "condition_variable_any")
+      for (const Expr *A : Args)
+        if (stdRecordName(A->getType().getNonReferenceType()) ==
+                "unique_lock" &&
+            !isa<CXXConstructorDecl>(FD))
+          ban(S, A->getBeginLoc(), "moving, swapping or passing a lock",
+              "a std::unique_lock is only passed to a condition variable's "
+              "wait");
+    const FunctionDecl *Pattern = FD->getTemplateInstantiationPattern();
+    // vector<jthread>::emplace_back(f), make_unique<jthread>(f): the thread
+    // is built inside the library, so its arguments are checked here.
+    if (Pattern && mentionsJThread(FD))
+      for (unsigned I = Shift; I < Args.size(); ++I) {
+        QualType T = Args[I]->getType().getNonReferenceType();
+        if (!T->isFunctionType() && !isSendType(T.getUnqualifiedType()))
+          ban(S, Args[I]->getBeginLoc(),
+              "a thread given something it does not own",
+              "capture by value only owned data (move it in); share "
+              "std::shared_ptr<const T>, an atomic or a monitor class");
+      }
     // emplace_back, make_unique, optional(in_place, ...): the library
     // forwards a pack to a constructor the rules here never see, so a pointer
     // and a length, or two iterators, would build from anything.
-    const FunctionDecl *Pattern = FD->getTemplateInstantiationPattern();
     if (Pattern) {
       unsigned Pack = Pattern->getNumParams();
       for (unsigned I = 0; I < Pattern->getNumParams(); ++I)
@@ -2472,6 +2655,55 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
       FD && isAllocationFunction(FD))
     ban(S, FD->getLocation(), "an operator new or operator delete of our own",
         "the library trusts it for memory; use the standard one");
+  // What goes in or out of a monitor crosses threads: a copy constructor
+  // taking const Monitor& would read another monitor's fields unlocked, and a
+  // shared_ptr<int> handed in or out would be changed by two threads.
+  if (const auto *MD = dyn_cast<CXXMethodDecl>(D);
+      MD && MD->isUserProvided() && isMonitorClass(MD->getParent())) {
+    if (MD->isStatic())
+      ban(S, MD->getLocation(), "a static method in a monitor",
+          "it reaches the fields of a monitor without its lock");
+    for (const ParmVarDecl *P : MD->parameters())
+      if (!isSendType(P->getType().getUnqualifiedType()))
+        ban(S, P->getLocation(),
+            "a monitor method parameter another thread may still reach",
+            "pass owned values (by value), an atomic, a monitor or "
+            "std::shared_ptr<const T>");
+  }
+  if (const auto *MD = dyn_cast<CXXMethodDecl>(D);
+      MD && MD->isInstance() && MD->isUserProvided() &&
+      !isa<CXXConstructorDecl>(MD) && !isa<CXXDestructorDecl>(MD) &&
+      isMonitorClass(MD->getParent())) {
+    QualType R = MD->getReturnType();
+    if (!R->isVoidType() && !isSendType(R.getUnqualifiedType()))
+      ban(S, MD->getLocation(),
+          "a monitor method that returns a borrow or a shared object",
+          "the borrow would outlive the lock; return an owned copy");
+    bool Locks = false;
+    if (const auto *Body = dyn_cast_or_null<CompoundStmt>(MD->getBody());
+        Body && !Body->body_empty())
+      if (const auto *DS = dyn_cast<DeclStmt>(Body->body_front());
+          DS && DS->isSingleDecl())
+        if (const auto *VD = dyn_cast<VarDecl>(DS->getSingleDecl())) {
+          StringRef L = stdRecordName(VD->getType());
+          const Expr *Init = VD->getInit() ? VD->getInit()->IgnoreImplicit()
+                                           : nullptr;
+          if (const auto *CE = dyn_cast_or_null<CXXConstructExpr>(Init);
+              // One argument: defer_lock, try_to_lock and adopt_lock would
+              // leave the mutex unlocked.
+              CE && CE->getNumArgs() == 1 &&
+              (L == "scoped_lock" || L == "lock_guard" ||
+               L == "unique_lock"))
+            if (const auto *ME = dyn_cast<MemberExpr>(
+                    CE->getArg(0)->IgnoreParenImpCasts()))
+              Locks = isa<CXXThisExpr>(ME->getBase()->IgnoreParenImpCasts()) &&
+                      isa<FieldDecl>(ME->getMemberDecl()) &&
+                      stdRecordName(ME->getType()) == "mutex";
+        }
+    if (!Locks)
+      ban(S, MD->getLocation(), "a monitor method that does not lock first",
+          "begin it with std::scoped_lock g(m_); on the monitor's mutex");
+  }
   if (const auto *FD = dyn_cast<FunctionDecl>(D)) {
     checkLifetimeBoundSignature(S, FD);
     // The library assigns, swaps and compares an object with itself
@@ -2665,6 +2897,36 @@ static bool isIndeterminateByDefault(QualType T) {
 }
 
 void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
+  if (!isTrusted(S, RD->getLocation())) {
+    for (const CXXBaseSpecifier &B : RD->bases())
+      if (isMonitorClass(B.getType()->getAsCXXRecordDecl()))
+        ban(S, B.getBeginLoc(), "a class derived from a monitor",
+            "its fields would be reached without the lock; hold the "
+            "monitor as a field");
+    if (isMonitorClass(RD)) {
+      unsigned Mutexes = 0;
+      for (const FieldDecl *F : RD->fields()) {
+        Mutexes += stdRecordName(F->getType()) == "mutex";
+        if (F->getAccess() != AS_private)
+          ban(S, F->getLocation(), "a monitor field that is not private",
+              "other code would reach it without the lock");
+      }
+      if (Mutexes > 1)
+        ban(S, RD->getLocation(), "a monitor with more than one mutex",
+            "one mutex guards every field");
+      if (RD->getNumBases())
+        ban(S, RD->getLocation(), "a monitor with a base class",
+            "the base's members are not guarded by the monitor's lock");
+      if (RD->friend_begin() != RD->friend_end())
+        ban(S, RD->getLocation(), "a monitor with friends",
+            "a friend reaches the fields without the lock");
+      for (const Decl *M : RD->decls())
+        if (const auto *Nested = dyn_cast<CXXRecordDecl>(M);
+            Nested && !Nested->isImplicit())
+          ban(S, Nested->getLocation(), "a class nested in a monitor",
+              "it reaches the fields without the lock; declare it outside");
+    }
+  }
   // A class of our own standing in for char_traits or an allocator is
   // trusted by the library for lengths and memory.
   if (!isTrusted(S, RD->getLocation()))

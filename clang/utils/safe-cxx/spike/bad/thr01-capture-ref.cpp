@@ -1,0 +1,9 @@
+#include <atomic>
+#include <condition_variable>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+int main() { int x = 0; std::jthread t([&x] { ++x; }); x = 2; }
