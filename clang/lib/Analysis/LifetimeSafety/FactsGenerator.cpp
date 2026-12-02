@@ -473,7 +473,20 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
       Object = Out.size();
     } else {
       QualType T = P->getType();
-      if (T->isReferenceType() && isPointerLikeType(T.getNonReferenceType())) {
+      const auto *LRD = T.getNonReferenceType()->getAsCXXRecordDecl();
+      if (LRD && LRD->isLambda()) {
+        // A lambda's captures are borrows the callee may read while it
+        // writes through the other arguments. A named one that captures by
+        // reference may also write through them each time it is called.
+        Kind = isSafeCXXBorrowingClosure(LRD) &&
+                       !isa<LambdaExpr>(Args[I]->IgnoreImplicit())
+                   ? K::Mutable
+                   : K::Shared;
+        if (T->isReferenceType() && Args[I]->isGLValue() &&
+            L->peelOuterOrigin())
+          L = L->peelOuterOrigin();
+      } else if (T->isReferenceType() &&
+                 isPointerLikeType(T.getNonReferenceType())) {
         // const span<T>& still writes through: judge by what it points at.
         Kind = viewIsConst(T.getNonReferenceType()) || !mayWriteThroughViews(FD)
                    ? K::Shared
@@ -492,11 +505,6 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
         // points at is const (span<const T>, string_view, const_iterator).
         Kind = viewIsConst(T) || !mayWriteThroughViews(FD) ? K::Shared
                                                            : K::Mutable;
-      } else if (const auto *RD = T->getAsCXXRecordDecl();
-                 RD && RD->isLambda()) {
-        // A lambda's captures are borrows the callee may read while it
-        // writes through the other arguments.
-        Kind = K::Shared;
       } else {
         continue;
       }
@@ -1531,7 +1539,12 @@ void FactsGenerator::handleInvalidatingCall(const Expr *Call,
         continue;
       QualType T = PVD->getType();
       QualType Target = T->isReferenceType() ? T.getNonReferenceType() : T;
-      if ((isPointerLikeType(Target) || isStdIteratorType(Target)) &&
+      // A named lambda handed to an algorithm: each call can write through
+      // its captures.
+      if (isSafeCXXBorrowingClosure(Target->getAsCXXRecordDecl())) {
+        if (!isa<LambdaExpr>(Args[I]->IgnoreImplicit()))
+          InvalidateTarget(Args[I]);
+      } else if ((isPointerLikeType(Target) || isStdIteratorType(Target)) &&
           !viewIsConst(Target)) {
         StringRef Alg = libraryAlgorithmName(FD);
         bool Reads =

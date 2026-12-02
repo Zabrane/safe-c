@@ -175,4 +175,15 @@ theorem named_lambda_called_twice :
 theorem named_lambda_other_var :
     check cap [bor 0 (pl v [.own]), bor 1 (pl w), modify ⟨.held 1, []⟩, use 0] = true := by decide +kernel
 
+/-- A named lambda handed to an algorithm is a mutable argument holding a loan on each capture:
+`auto f = [&v] {...}; std::for_each(v.begin(), v.end(), f);` overlaps the iterators. -/
+theorem named_lambda_algorithm_overlap :
+    callOk [⟨true, [ld v]⟩, ⟨false, [ld v [.own]]⟩, ⟨false, [ld v [.own]]⟩] = false := by decide +kernel
+/-- `auto f = [&w] {...}; std::for_each(v.begin(), v.end(), f);` -/
+theorem named_lambda_algorithm_other :
+    callOk [⟨true, [ld w]⟩, ⟨false, [ld v [.own]]⟩, ⟨false, [ld v [.own]]⟩] = true := by decide +kernel
+/-- Passing it is a call: `int& e = v[0]; std::for_each(w.begin(), w.end(), f); e;` with `f` capturing `v`. -/
+theorem named_lambda_passed_ends_elem :
+    check cap [bor 0 (pl v [.own]), bor 1 (pl v), modify ⟨.held 1, []⟩, use 0] = false := by decide +kernel
+
 end SafeCxx

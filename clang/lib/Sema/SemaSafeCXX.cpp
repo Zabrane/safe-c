@@ -133,6 +133,8 @@ static void ban(Sema &S, SourceLocation Loc, StringRef What, StringRef Fix) {
   S.Diag(Loc, diag::err_safe_cxx_banned) << What << Fix;
 }
 
+static bool inStd(const Decl *D);
+
 // Library functions that call a by-reference lambda before they return.
 static bool callsArgumentSynchronously(const FunctionDecl *FD) {
   // A wait's predicate runs inside the wait, with the lock held.
@@ -141,8 +143,18 @@ static bool callsArgumentSynchronously(const FunctionDecl *FD) {
       MD->getParent()->getIdentifier() &&
       MD->getParent()->getName() == "condition_variable_any")
     return true;
-  if (!FD || !FD->isInStdNamespace() || !FD->getIdentifier())
-    return false;
+  // std::ranges::count_if is a function object (libc++ names its class
+  // __count_if); its call operator runs the lambda the same way.
+  StringRef Name;
+  if (const auto *MD = dyn_cast_or_null<CXXMethodDecl>(FD);
+      MD && MD->getOverloadedOperator() == OO_Call &&
+      MD->getParent()->getIdentifier() && inStd(MD->getParent()))
+    Name = MD->getParent()->getName();
+  if (!Name.consume_front("__")) {
+    if (!FD || !FD->isInStdNamespace() || !FD->getIdentifier())
+      return false;
+    Name = FD->getName();
+  }
   static const llvm::StringSet<> Names = {
       "sort",           "stable_sort",    "partial_sort",   "nth_element",
       "for_each",       "for_each_n",     "find_if",        "find_if_not",
@@ -154,7 +166,7 @@ static bool callsArgumentSynchronously(const FunctionDecl *FD) {
       "binary_search",  "adjacent_find",  "unique",         "is_sorted",
       "mismatch",       "equal",          "inner_product",  "transform_reduce",
       "erase_if",       "is_partitioned", "partition_point"};
-  return Names.contains(FD->getName());
+  return Names.contains(Name);
 }
 
 static bool isStdMethod(const CXXMethodDecl *MD, StringRef Name) {
@@ -1073,7 +1085,8 @@ class BanVisitor : public RecursiveASTVisitor<BanVisitor> {
   // a monitor method, where no borrow exists yet, so it may change this.
   llvm::SmallPtrSet<const LambdaExpr *, 4> CVPredicates;
   // auto f = [&x] { ... }; f();  A local lambda that captures by reference
-  // and is only ever called. The borrow checker treats it like a view class:
+  // and is only ever called, or handed by name to a standard algorithm or a
+  // [[clang::noescape]] parameter (which only call it before returning). The borrow checker treats it like a view class:
   // it holds a borrow of each capture, and a call writes through them, so
   // the call ends borrows into what it captured and its arguments may not
   // overlap them. Captures it cannot follow that way are refused: this,
@@ -1113,6 +1126,29 @@ class BanVisitor : public RecursiveASTVisitor<BanVisitor> {
           if (const auto *D =
                   dyn_cast<DeclRefExpr>(E->getArg(0)->IgnoreParenImpCasts()))
             Calls += D->getDecl() == VD;
+        return true;
+      }
+      bool VisitCallExpr(CallExpr *E) {
+        const auto *FD = E->getDirectCallee();
+        if (!FD)
+          return true;
+        unsigned Shift = isa<CXXOperatorCallExpr>(E) && isa<CXXMethodDecl>(FD);
+        for (unsigned I = Shift; I < E->getNumArgs(); ++I) {
+          const Expr *A = E->getArg(I)->IgnoreImplicit();
+          // Passed by value: the copy constructor reads the variable.
+          if (const auto *CE = dyn_cast<CXXConstructExpr>(A);
+              CE && CE->getNumArgs() == 1 &&
+              CE->getConstructor()->isCopyOrMoveConstructor())
+            A = CE->getArg(0)->IgnoreImplicit();
+          const auto *D = dyn_cast<DeclRefExpr>(A);
+          if (!D || D->getDecl() != VD)
+            continue;
+          const ParmVarDecl *P = I - Shift < FD->getNumParams()
+                                     ? FD->getParamDecl(I - Shift)
+                                     : nullptr;
+          Calls += callsArgumentSynchronously(FD) ||
+                   (P && P->hasAttr<NoEscapeAttr>());
+        }
         return true;
       }
     } Vis;
