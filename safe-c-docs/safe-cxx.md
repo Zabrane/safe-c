@@ -1,7 +1,7 @@
 # Safe C++: a guide for testers
 
 `safec++` (`clang++ -fsafe-cxx`) accepts a subset of C++20 in which use after free, out-of-bounds access, use after
-move, overlapping mutable arguments and data races cannot happen. It is experimental. We want people to try it on real
+move, overlapping mutable arguments and data races cannot happen. We want people to try it on real
 files and tell us two things: code it accepts that is not safe (a hole), and safe code it refuses for no good reason (a
 false positive).
 

@@ -21,7 +21,7 @@ root=$(cd "$(dirname "$self")/.." && pwd)
 
 # Say what this is before the compiler's own version lines.
 case " $* " in
-  *" --version "*) echo "safec++: Safe C++ (experimental; building needs libc++)" ;;
+  *" --version "*) echo "safec++: Safe C++ (building needs libc++)" ;;
 esac
 
 if [ "$(uname)" = Darwin ]; then

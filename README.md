@@ -5,8 +5,8 @@
 **Goal:** if `safecc` or `safec++` compiles it, it is as safe as safe Rust: no use after free, double free,
 out-of-bounds access, null dereference or data race. It runs, or it stops with a panic message before memory goes wrong.
 
-**Status:** ready for testing. Safe C's language is frozen and ships in release packages; Safe C++ is experimental and
-built from source. Nobody ships code with it yet, and we need people to try it on real code
+**Status:** ready for testing. Safe C's language is frozen and ships in release packages; Safe C++ is
+built from source (no release package yet). Nobody ships code with it yet, and we need people to try it on real code
 ([status](safe-c-docs/status.md)).
 
 - **[Motivation](#motivation)**: Rust's safety without the cost and risk of a rewrite, and a codebase ready to port.
@@ -111,7 +111,7 @@ hardening. Ownership needs no new keywords in C++: `std::unique_ptr` and contain
 borrow, `std::move` moves. It checks borrows into containers (a reference into a `std::vector` used after `push_back`, an
 iterator after `erase`), use after `std::move`, overlapping arguments, null smart pointers, initialization order and more.
 
-It is experimental. The core borrow rules are proven in Lean ([safe-c-lean/SafeCxx](safe-c-lean/SafeCxx)); thirteen blind
+The core borrow rules are proven in Lean ([safe-c-lean/SafeCxx](safe-c-lean/SafeCxx)); thirteen blind
 attack rounds and an API generator that builds about 4,800 programs per run have found and closed every hole so far, and the
 attacks continue until rounds come back clean. [json11](clang/utils/safe-cxx/ports/json11), a C++ JSON parser, ports with 4.3% of
 its lines changed and passes its own tests; [argparse](clang/utils/safe-cxx/ports/argparse) ports with 25% changed, 4 `__unsafe`
