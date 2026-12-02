@@ -1382,6 +1382,34 @@ public:
         RD && lifetimes::isSafeCXXViewClass(RD))
       ban(S, E->getBeginLoc(), "building a view class without its constructor",
           "give the class a constructor taking what it borrows");
+    // std::array<string_view, 2>{...}: the analysis does not carry the
+    // elements' borrows into an aggregate built from a list.
+    else
+      checkBorrowTemporary(E);
+    return true;
+  }
+  // V v(t): aggregate initialization with parentheses, same as with braces.
+  bool VisitCXXParenListInitExpr(CXXParenListInitExpr *E) {
+    if (const auto *RD = E->getType()->getAsCXXRecordDecl();
+        RD && lifetimes::isSafeCXXViewClass(RD))
+      ban(S, E->getBeginLoc(), "building a view class without its constructor",
+          "give the class a constructor taking what it borrows");
+    else
+      checkBorrowTemporary(E);
+    return true;
+  }
+  // std::max({a, b}): what a function returns from the list is not tied to
+  // the elements.
+  bool VisitCXXStdInitializerListExpr(CXXStdInitializerListExpr *E) {
+    QualType T = E->getType();
+    if (const auto *CTSD = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+            T->getAsCXXRecordDecl());
+        CTSD && CTSD->getTemplateArgs().size() == 1 &&
+        CTSD->getTemplateArgs()[0].getKind() == TemplateArgument::Type &&
+        containsBorrow(CTSD->getTemplateArgs()[0].getAsType()))
+      ban(S, E->getBeginLoc(),
+          "an initializer list of references, views or iterators",
+          "pass them one by one, or put owned values in the list");
     return true;
   }
 
