@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Safe C playground</title>
-<meta name="description" content="C with a borrow checker and bounds checks, in clang. Compiler runs in your browser.">
+<title>Safe C and Safe C++ playground</title>
+<meta name="description" content="C and C++ with memory safety guarantees as strong as Rust. The compiler runs in your browser.">
 <style>
   :root {
     --bg: #0d1117; --panel: #161b22; --border: #30363d; --text: #c9d1d9; --dim: #8b949e;
@@ -29,6 +29,15 @@
     border: 1px solid var(--border); border-radius: 6px; padding: 5px 10px; }
   button { cursor: pointer; }
   button:hover, select:hover { border-color: var(--dim); }
+  /* C / C++ switch: the chosen language is filled solid, the other is plain. */
+  .langs { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+  .langs button { border: 0; border-radius: 0; background: var(--panel); color: var(--dim); font-weight: 600;
+    padding: 5px 14px; }
+  .langs button + button { border-left: 1px solid var(--border); }
+  .langs button[aria-pressed="true"] { background: var(--text); color: var(--bg); }
+  .cmd { margin: 0; padding: 6px 10px; border-bottom: 1px solid var(--border); font: 11.5px/1.45 var(--mono);
+    color: var(--dim); white-space: pre-wrap; word-break: break-all; }
+  .cmd::before { content: "$ "; }
   #status { color: var(--dim); font-size: 13px; font-family: var(--mono); }
   .editor { border: 1px solid var(--border); border-radius: 6px; height: 460px; overflow: hidden;
     --ce-font: 13.5px/20px var(--mono); --ce-pad: 10px; display: flex; background: var(--panel); }
@@ -91,24 +100,36 @@
 </head>
 <body>
 <header>
-  <h1>Safe C playground</h1>
-  <p>C with a borrow checker and bounds checks, in clang. Compiler runs in your browser.</p>
-  <p><a href="https://github.com/cs01/llvm-project/tree/safe-c">README and source</a>. Install on your machine:</p>
-  <code class="install">curl -fsSL https://raw.githubusercontent.com/cs01/llvm-project/safe-c/clang/utils/safe-c/install.sh | sh</code>
+  <h1>Safe C and Safe C++ playground</h1>
+  <p>C and C++ with memory safety guarantees as strong as Rust. The compiler runs in your browser.</p>
+  <p><a href="https://github.com/safe-c-project/safe-c">README, docs and source</a> ·
+    <a href="https://github.com/safe-c-project/safe-c/issues/new?template=hole.md">report a hole</a>.
+    Install Safe C on your machine:</p>
+  <code class="install">brew install safe-c-project/tap/safe-c</code>
 </header>
 <main>
   <section>
     <div class="toolbar">
+      <span class="langs" role="group" aria-label="Language">
+        <button type="button" data-lang-button="c" aria-pressed="true">C</button>
+        <button type="button" data-lang-button="cpp" aria-pressed="false">C++</button>
+      </span>
       <select id="examples" aria-label="Example">
-        <option value="move.c">use after move</option>
-        <option value="vec.c">pointer into a growing vector</option>
-        <option value="use_after_free.c">use after free</option>
-        <option value="leak.c">leak on one path</option>
-        <option value="double_free.c">double free</option>
-        <option value="text.c">text.h: strings and numbers (compiles)</option>
-        <option value="text_stale.c">text.h: a view kept past a change</option>
-        <option value="vec_std.c">vec.h: a pointer kept past a push</option>
-        <option value="json.c">json.h: parse and walk (compiles)</option>
+        <option data-lang="c" value="move.c">use after move</option>
+        <option data-lang="c" value="vec.c">pointer into a growing vector</option>
+        <option data-lang="c" value="use_after_free.c">use after free</option>
+        <option data-lang="c" value="leak.c">leak on one path</option>
+        <option data-lang="c" value="double_free.c">double free</option>
+        <option data-lang="c" value="text.c">text.h: strings and numbers (compiles)</option>
+        <option data-lang="c" value="text_stale.c">text.h: a view kept past a change</option>
+        <option data-lang="c" value="vec_std.c">vec.h: a pointer kept past a push</option>
+        <option data-lang="c" value="json.c">json.h: parse and walk (compiles)</option>
+        <option data-lang="cpp" value="vector_ref.cpp" hidden>reference kept past push_back</option>
+        <option data-lang="cpp" value="iterator_erase.cpp" hidden>iterator used after erase</option>
+        <option data-lang="cpp" value="use_after_move.cpp" hidden>use after std::move</option>
+        <option data-lang="cpp" value="dangling_view.cpp" hidden>string_view of a dead string</option>
+        <option data-lang="cpp" value="new_delete.cpp" hidden>new and delete</option>
+        <option data-lang="cpp" value="owners.cpp" hidden>owners, spans, at() (compiles)</option>
         <option value="" hidden>shared code</option>
       </select>
       <button id="share">Share</button>
@@ -118,15 +139,18 @@
   </section>
   <section class="outputs">
     <div class="panel safe">
-      <h2><span>clang -fsafe-c</span><span id="verdict-safe" class="verdict pending">waiting</span></h2>
+      <h2><span id="title-safe">Safe C</span><span id="verdict-safe" class="verdict pending">waiting</span></h2>
+      <p class="cmd" id="cmd-safe"></p>
       <pre id="out-safe"></pre>
     </div>
     <div class="panel">
-      <h2><span>plain clang (same code)</span><span id="verdict-plain" class="verdict pending">waiting</span></h2>
+      <h2><span id="title-plain">plain C (same code)</span><span id="verdict-plain" class="verdict pending">waiting</span></h2>
+      <p class="cmd" id="cmd-plain"></p>
       <pre id="out-plain"></pre>
     </div>
   </section>
 </main>
+<script src="args.js"></script>
 <script src="editor.js"></script>
 <script src="playground.js"></script>
 </body>

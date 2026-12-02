@@ -10,6 +10,11 @@
         'inline', 'register', 'restrict', 'return', 'sizeof', 'static',
         'static_assert', 'struct', 'switch', 'typedef', 'typeof', 'union',
         'volatile', 'while', 'true', 'false', 'NULL',
+        // C++
+        'class', 'namespace', 'template', 'typename', 'public', 'private',
+        'protected', 'using', 'new', 'delete', 'nullptr', 'this', 'try', 'catch',
+        'throw', 'operator', 'virtual', 'override', 'final', 'noexcept',
+        'friend', 'explicit', 'mutable', 'decltype', 'co_await', 'co_return',
     ]);
     const TYPES = new Set([
         'void', 'bool', '_Bool', 'char', 'short', 'int', 'long', 'float', 'double',

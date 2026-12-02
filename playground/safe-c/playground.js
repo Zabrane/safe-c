@@ -1,11 +1,52 @@
-// Safe C playground: loads clang.wasm.gz once, then compiles the editor contents twice per
-// change (with -fsafe-c, and as plain C) in short-lived workers (see worker.js).
+// Safe C and Safe C++ playground: loads clang.wasm.gz once, then compiles the editor contents
+// twice per change (with -fsafe-c or -fsafe-cxx, and as plain C or C++) in short-lived workers
+// (see worker.js). Each panel shows the exact command it ran (args.js).
 'use strict';
 
 const $ = (id) => document.getElementById(id);
 const editor = CodeEditor.create($('editor'), { tabSize: 2 });
 const statusEl = $('status');
 const picker = $('examples');
+
+// --- language ------------------------------------------------------------------------------
+
+let lang = 'c';
+const FIRST_EXAMPLE = { c: 'move.c', cpp: 'vector_ref.cpp' };
+const TITLES = {
+  c: { safe: 'Safe C', plain: 'plain C (same code)' },
+  cpp: { safe: 'Safe C++ (experimental)', plain: 'plain C++ (same code)' },
+};
+// The resource dir is only known inside the worker; until the first compile answers, the
+// command shows clang's current major version, then the real arguments the worker ran.
+const RESOURCE_DIR_GUESS = '/lib/clang/24';
+
+function showCommands() {
+  for (const k of ['safe', 'plain']) {
+    const a = compileArgs(RESOURCE_DIR_GUESS, k === 'safe', lang);
+    $(`cmd-${k}`).textContent = `clang ${a.join(' ')}`;
+  }
+}
+
+function setLang(l) {
+  lang = l;
+  for (const b of document.querySelectorAll('[data-lang-button]')) {
+    b.setAttribute('aria-pressed', String(b.dataset.langButton === l));
+  }
+  for (const o of picker.options) o.hidden = o.value === '' || o.dataset.lang !== l;
+  for (const k of ['safe', 'plain']) $(`title-${k}`).textContent = TITLES[l][k];
+  editor.setMarkers([]);
+  showCommands();
+}
+
+for (const b of document.querySelectorAll('[data-lang-button]')) {
+  b.addEventListener('click', async () => {
+    if (b.dataset.langButton === lang) return;
+    setLang(b.dataset.langButton);
+    history.replaceState(null, '', location.pathname + location.search);
+    picker.value = FIRST_EXAMPLE[lang];
+    await loadExample(picker.value);
+  });
+}
 
 // --- loading -------------------------------------------------------------------------------
 
@@ -73,7 +114,7 @@ function runOnce(source, safe, gen) {
     w.onmessage = (e) => finish(e.data);
     w.onerror = (e) => finish({ exitCode: -1, output: `worker error: ${e.message || 'unknown'}` });
     setTimeout(() => finish({ exitCode: -1, output: 'the compiler did not answer in 60 s; this browser may not have the memory for it (try a desktop browser)' }), 60000);
-    w.postMessage({ id: gen, safe, code: source, headers,
+    w.postMessage({ id: gen, safe, lang, code: source, headers,
       wasmModule: wasm.module, wasmBinary: wasm.bytes });
   });
 }
@@ -91,10 +132,12 @@ async function compileNow() {
   const safe = await runOnce(source, true, gen);
   if (gen !== generation) return; // a newer edit started its own compile
   show('safe', safe);
+  if (safe.args) $('cmd-safe').textContent = `clang ${safe.args.join(' ')}`;
   if (editor.getValue() === source) editor.setMarkers(parseMarkers(safe.output)); // skip if edited meanwhile
   const plain = await runOnce(source, false, gen);
   if (gen !== generation) return;
   show('plain', plain);
+  if (plain.args) $('cmd-plain').textContent = `clang ${plain.args.join(' ')}`;
   statusEl.textContent = `compiled in ${((performance.now() - t0) / 1000).toFixed(1)} s`;
 }
 
@@ -122,11 +165,11 @@ function render(text) {
   }).join('\n');
 }
 
-// Diagnostics in the user's file only (input.c); header diagnostics have another file name.
+// Diagnostics in the user's file only (input.c or input.cpp); header diagnostics have another file name.
 function parseMarkers(text) {
   const out = [];
   for (const line of text.split('\n')) {
-    const m = /^input\.c:(\d+):(\d+): (fatal error|error|warning|note): (.*)$/.exec(line);
+    const m = /^input\.(?:c|cpp):(\d+):(\d+): (fatal error|error|warning|note): (.*)$/.exec(line);
     if (m) out.push({ line: +m[1], column: +m[2], severity: m[3] === 'fatal error' ? 'error' : m[3], message: m[4] });
   }
   return out;
@@ -206,7 +249,7 @@ async function decodeShare(s) {
 }
 
 $('share').addEventListener('click', async () => {
-  const url = `${location.origin}${location.pathname}${location.search}#code=${await encodeShare(editor.getValue())}`;
+  const url = `${location.origin}${location.pathname}${location.search}#lang=${lang}&code=${await encodeShare(editor.getValue())}`;
   history.replaceState(null, '', url);
   picker.value = '';
   try {
@@ -217,15 +260,16 @@ $('share').addEventListener('click', async () => {
   }
 });
 
+// Links made before C++ was added have no lang= and are C.
 async function codeFromHash() {
-  const m = /^#code=(.+)$/.exec(location.hash);
+  const m = /^#(?:lang=(c|cpp)&)?code=(.+)$/.exec(location.hash);
   if (!m) return null;
-  try { return await decodeShare(m[1]); } catch (e) { return null; }
+  try { return { lang: m[1] || 'c', code: await decodeShare(m[2]) }; } catch (e) { return null; }
 }
 
 window.addEventListener('hashchange', async () => {
   const shared = await codeFromHash();
-  if (shared !== null) { picker.value = ''; setCode(shared); }
+  if (shared !== null) { setLang(shared.lang); picker.value = ''; setCode(shared.code); }
 });
 
 // --- start ---------------------------------------------------------------------------------
@@ -233,11 +277,13 @@ window.addEventListener('hashchange', async () => {
 (async () => {
   const shared = await codeFromHash();
   if (shared !== null) {
+    setLang(shared.lang);
     picker.value = '';
-    setCode(shared);
+    setCode(shared.code);
   } else {
-    picker.value = 'move.c';
-    await loadExample('move.c');
+    setLang('c');
+    picker.value = FIRST_EXAMPLE.c;
+    await loadExample(FIRST_EXAMPLE.c);
   }
   try {
     await loadCompiler();

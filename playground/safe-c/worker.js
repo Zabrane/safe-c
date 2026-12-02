@@ -22,7 +22,7 @@ importScripts('args.js');
 })();
 
 self.onmessage = (e) => {
-  const { wasmModule, wasmBinary, code, safe, id, headers } = e.data;
+  const { wasmModule, wasmBinary, code, safe, lang, id, headers } = e.data;
   const out = [];
   self.Module = {
     noInitialRun: true,
@@ -31,10 +31,10 @@ self.onmessage = (e) => {
     onRuntimeInitialized() {
       const FS = self.Module.FS || self.FS;
       try {
-        FS.writeFile('input.c', code);
+        FS.writeFile(LANGS[lang].file, code);
         // Newer safe-c-std headers from the page replace the copies built into the wasm.
         for (const [name, text] of Object.entries(headers || {})) FS.writeFile(`/safe-c-std/${name}`, text);
-        const args = compileArgs(findResourceDir(FS), safe);
+        const args = compileArgs(findResourceDir(FS), safe, lang);
         let exitCode;
         try {
           exitCode = self.Module.callMain(args);
@@ -43,7 +43,7 @@ self.onmessage = (e) => {
           exitCode = typeof err?.status === 'number' ? err.status : -1;
           if (exitCode === -1) out.push(`compiler crashed: ${err?.message || err}`);
         }
-        self.postMessage({ id, safe, exitCode, output: out.join('\n') });
+        self.postMessage({ id, safe, exitCode, output: out.join('\n'), args });
       } catch (err) {
         self.postMessage({ id, safe, exitCode: -1, output: `worker error: ${err?.message || err}` });
       }
