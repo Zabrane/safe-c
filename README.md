@@ -14,7 +14,7 @@ built from source. Nobody ships code with it yet, and we need people to try it o
 - **[Comparison](#comparison)**: Safe C and Safe C++ next to C, C++, Rust and Fil-C.
 - **[Adopting](#adopting)**: one file at a time, and the code still compiles with every other compiler.
 - **[Evidence](#evidence)**: real CVEs, NIST's Juliet suite, rounds of independent test programs, Lean proofs.
-- **[Playground](#playground)**: try Safe C in the browser, nothing to install.
+- **[Playground](#playground)**: try Safe C and Safe C++ in the browser, nothing to install.
 - **[Report a hole](#report-a-hole)**: a program that gets past the compiler and still breaks memory.
 - **[Docs](#docs)**: rules, annotations, library contracts, building.
 
@@ -264,8 +264,8 @@ Safe C++: the core borrow rules are proved in Lean ([safe-c-lean/SafeCxx](safe-c
 
 ## Playground
 
-[Try Safe C in the browser](https://safe-c-project.github.io/play/): the compiler runs in the page (WebAssembly), and
-each example compiles with `-fsafe-c` and as plain C side by side. Safe C++ is not in the playground yet.
+[Try Safe C and Safe C++ in the browser](https://safe-c-project.github.io/): the compiler runs in the page (WebAssembly), and
+each example compiles with `-fsafe-c` (or `-fsafe-cxx`) and as plain C (or C++) side by side, with the exact command shown. Safe C++ is checked only, not run.
 
 To install: `brew install safe-c-project/tap/safe-c`, then `safecc file.c`. Release packages for macOS arm64 and Linux
 x86_64, and building from source: [building](safe-c-docs/building.md).
@@ -285,6 +285,6 @@ thing anyone can do for the project.
   [annotations](safe-c-docs/annotations.md), [library types](safe-c-docs/types.md), [building](safe-c-docs/building.md)
 - [FFmpeg demo](safe-c-notes/demos/ffmpeg): a video thumbnailer against stock, unmodified FFmpeg, and six common FFmpeg
   mistakes it stops (five at compile time, one at run time)
-- Docs and playground: [safe-c-project.github.io](https://safe-c-project.github.io/)
+- Playground: [safe-c-project.github.io](https://safe-c-project.github.io/)
 
 Apache License v2.0 with LLVM Exceptions, like LLVM.
