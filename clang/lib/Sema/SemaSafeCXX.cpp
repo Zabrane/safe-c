@@ -997,7 +997,25 @@ public:
   }
 
   // A view class is built by its constructor, which says what it borrows.
+  // The constructors a braced list makes ({"ab", 100} as a std::string) are
+  // in its semantic form, which the traversal does not visit.
+  llvm::DenseSet<const CXXConstructExpr *> SeenConstructs;
+  void checkListConstructors(Expr *X) {
+    if (!X || isa<LambdaExpr>(X))
+      return;
+    if (auto *CE = dyn_cast<CXXConstructExpr>(X))
+      VisitCXXConstructExpr(CE);
+    for (Stmt *C : X->children())
+      if (auto *CX = dyn_cast_or_null<Expr>(C))
+        checkListConstructors(CX);
+    if (auto *IL = dyn_cast<InitListExpr>(X))
+      checkListConstructors(IL->getArrayFiller());
+  }
+
   bool VisitInitListExpr(InitListExpr *E) {
+    if (InitListExpr *Sem = E->isSemanticForm() ? E : E->getSemanticForm();
+        Sem && !Sem->isSyntacticForm())
+      checkListConstructors(Sem);
     if (const auto *RD = E->getType()->getAsCXXRecordDecl();
         RD && lifetimes::isSafeCXXViewClass(RD))
       ban(S, E->getBeginLoc(), "building a view class without its constructor",
@@ -1343,6 +1361,78 @@ public:
 
   void checkArgs(const FunctionDecl *FD, ArrayRef<const Expr *> Args,
                  unsigned Shift, SourceLocation Loc) {
+    if (inStd(FD))
+      checkLibraryPointerArgs(FD, Args, Shift);
+    checkArgsRest(FD, Args, Shift, Loc);
+  }
+
+  // Arguments the library keeps, owns or builds from, which its own checks
+  // cannot see.
+  void checkLibraryPointerArgs(const FunctionDecl *FD,
+                               ArrayRef<const Expr *> Args, unsigned Shift) {
+    // emplace_back, make_unique, optional(in_place, ...): the library
+    // forwards a pack to a constructor the rules here never see, so a pointer
+    // and a length, or two iterators, would build from anything.
+    const FunctionDecl *Pattern = FD->getTemplateInstantiationPattern();
+    if (Pattern) {
+      unsigned Pack = Pattern->getNumParams();
+      for (unsigned I = 0; I < Pattern->getNumParams(); ++I)
+        if (Pattern->getParamDecl(I)->isParameterPack()) {
+          Pack = I;
+          break;
+        }
+      for (unsigned I = Shift + Pack; I < Args.size(); ++I) {
+        QualType T = Args[I]->getType();
+        if (T->isArrayType() || T->isPointerType() ||
+            stdRecordName(T).contains("iter"))
+          ban(S, Args[I]->getBeginLoc(),
+              "a pointer, string literal or iterator forwarded to a "
+              "constructor",
+              "build the object first and pass it: "
+              "v.push_back(std::string(\"ab\")), not v.emplace_back(\"ab\")");
+      }
+    }
+    // c_str() and literals are C strings for the string and stream types
+    // only; anything else would keep, own or step back from the pointer
+    // (unique_ptr frees it, a shared_ptr alias outlives it,
+    // reverse_iterator reads before it).
+    if (const auto *MD = dyn_cast<CXXMethodDecl>(FD)) {
+      StringRef R = stdRecordName(MD->getParent());
+      // Exceptions copy their message.
+      bool CString = R == "basic_string" || R == "basic_string_view" ||
+                     R.contains("stream") || R == "char_traits" ||
+                     R.ends_with("_error") || R.ends_with("exception") ||
+                     R == "invalid_argument" || R == "out_of_range";
+      if (!CString)
+        for (unsigned I = Shift; I < Args.size(); ++I) {
+          QualType T = Args[I]->getType();
+          // p.reset() passes the library's default, a null pointer().
+          if (isa<CXXDefaultArgExpr>(Args[I]) ||
+              Args[I]->isNullPointerConstant(S.Context,
+                                             Expr::NPC_ValueDependentIsNotNull))
+            continue;
+          if ((T->isPointerType() && !T->isFunctionPointerType()) ||
+              T->isArrayType())
+            ban(S, Args[I]->getBeginLoc(),
+                ("a raw pointer handed to std::" + R.str()).c_str(),
+                "only std::string, std::string_view and streams take a C "
+                "string; copy it into a std::string");
+        }
+    }
+    // std::inserter(v, pos) inserts at a position nothing checks, and
+    // v.end() as pos overlaps v itself: refused, like insert at an iterator.
+    if (calledName(FD) == "inserter" ||
+        (isa<CXXConstructorDecl>(FD) &&
+         stdRecordName(cast<CXXConstructorDecl>(FD)->getParent()) ==
+             "insert_iterator"))
+      ban(S, Args.empty() ? FD->getLocation() : Args[0]->getBeginLoc(),
+          "std::inserter",
+          "its position is not checked; use "
+          "std::back_inserter, or insert in a loop");
+  }
+
+  void checkArgsRest(const FunctionDecl *FD, ArrayRef<const Expr *> Args,
+                     unsigned Shift, SourceLocation Loc) {
     for (unsigned I = 0; I < Args.size(); ++I) {
       const Expr *Arg = Args[I];
       const ParmVarDecl *P = I >= Shift && I - Shift < FD->getNumParams()
@@ -1862,6 +1952,8 @@ public:
     return true;
   }
   bool VisitCXXConstructExpr(CXXConstructExpr *CE) {
+    if (!SeenConstructs.insert(CE).second)
+      return true;
     if (!CE->getConstructor()->isCopyOrMoveConstructor())
       checkBorrowTemporary(CE);
     SmallVector<const Expr *, 4> Args(CE->arguments());
