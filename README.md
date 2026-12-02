@@ -123,12 +123,12 @@ types and library functions, a borrow checker over references, views and iterato
 hardening. Ownership needs no new keywords in C++: `std::unique_ptr` and containers own, references, views and iterators
 borrow, `std::move` moves. It checks borrows into containers (a reference into a `std::vector` used after `push_back`, an
 iterator after `erase`), use after `std::move`, overlapping arguments, null smart pointers, initialization order and more.
-macOS only for now: its bounds checks are libc++'s, which Linux's default library does not have.
 
 It is experimental. The core borrow rules are proven in Lean ([safe-c-lean/SafeCxx](safe-c-lean/SafeCxx)); thirteen blind
 attack rounds and an API generator that builds about 4,800 programs per run have found and closed every hole so far, and the
 attacks continue until rounds come back clean. [json11](clang/utils/safe-cxx/ports/json11), a C++ JSON parser, ports with 4.3% of
-its lines changed and passes its own tests. These are refused:
+its lines changed and passes its own tests. Checking (`safec++ -fsyntax-only`) works anywhere; a built program's bounds checks are
+libc++'s, so building needs libc++ (the macOS default, or `-stdlib=libc++`). These are refused:
 
 | Refused | Use instead |
 |---|---|

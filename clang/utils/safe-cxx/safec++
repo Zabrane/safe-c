@@ -4,9 +4,10 @@
 # libc++, so `safec++ foo.cpp` works like `c++ foo.cpp`. Lives in bin/ of a
 # release package; install.sh links it onto PATH.
 #
-# Safe C++'s bounds checks come from libc++'s hardening, so it needs libc++:
-# the macOS default. On Linux, libstdc++ ignores those macros; this refuses
-# to run there unless -stdlib=libc++ is given.
+# The compile-time checks work anywhere (safec++ -fsyntax-only, as a checker
+# in CI). A built program's bounds checks come from libc++'s hardening, the
+# macOS default; on Linux, libstdc++ ignores those macros, so building there
+# needs -stdlib=libc++.
 
 self=$0
 while [ -L "$self" ]; do
@@ -20,7 +21,7 @@ root=$(cd "$(dirname "$self")/.." && pwd)
 
 # Say what this is before the compiler's own version lines.
 case " $* " in
-  *" --version "*) echo "safec++: Safe C++ (experimental; macOS and libc++ only)" ;;
+  *" --version "*) echo "safec++: Safe C++ (experimental; building needs libc++)" ;;
 esac
 
 if [ "$(uname)" = Darwin ]; then
@@ -30,8 +31,8 @@ if [ "$(uname)" = Darwin ]; then
     -isystem "$SDKROOT/usr/include/c++/v1" "$@"
 fi
 case " $* " in
-  *" -stdlib=libc++ "*) ;;
-  *) echo "safec++: Safe C++ needs libc++ (its bounds checks are libc++'s); pass -stdlib=libc++" >&2
+  *" -stdlib=libc++ "* | *" -fsyntax-only "*) ;;
+  *) echo "safec++: building needs libc++ (its run-time bounds checks are libc++'s); pass -stdlib=libc++, or check only with -fsyntax-only" >&2
      exit 2 ;;
 esac
 exec "$root/bin/clang++" -fsafe-cxx -std=c++20 "$@"
