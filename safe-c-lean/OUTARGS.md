@@ -1,7 +1,8 @@
 # Out arguments and view arrays in safe-c-lean
 
 A Lean model of Safe C's rules for a callee that stores a borrow where another
-argument points, and for heap arrays of `_View` structs:
+argument points, for owner out parameters, and for heap arrays of `_View`
+structs:
 
 ```c
 void set(int **out, int *in) { *out = in; }
@@ -9,6 +10,9 @@ set(&o, b); free(b); *o;                        /* rejected at the caller */
 
 struct tok *_Owned t = calloc(n, sizeof *t);    /* struct _View tok { const char *text; } */
 t[0].text = b; free(b); *t[0].text;             /* rejected */
+
+void av_packet_free(int *_Owned _Nullable *p) { free(_Take(*p)); }
+b = x; av_packet_free(&x); *b;                  /* rejected: x is null now */
 ```
 
 Programs are lists of functions. A call is checked from the callee's
@@ -50,10 +54,20 @@ Memory is a list of one-cell blocks, and a variable's storage is a block, so
 `&x` and a heap pointer are the same kind of value. Variables are `int`,
 `int *`, `int *_Owned` (also a struct whose field `p` that is), `struct tok
 *_Owned`, an alias `struct tok *q` of one such variable, and the parameters
-`int *`, `out` (`int **` or `struct tok *`), `struct own *` and `struct own
-*_Exclusive`. An out argument is `&x`, a view array `t`, or the caller's own
-out parameter. Every free is `free(_Take(...))`, which leaves null behind.
-There is one global owner, and one global pointer to views.
+`int *`, `out` (`int **` or `struct tok *`), `struct own *`, `struct own
+*_Exclusive`, and the owner out parameter `int *_Owned _Nullable *p`. An out
+argument is `&x`, a view array `t`, or the caller's own out parameter. Every
+free is `free(_Take(...))`, which leaves null behind. There is one global
+owner, and one global pointer to views.
+
+An owner out parameter has its own type (`Ty.oout`) and means what `struct own
+*_Exclusive` with field `p` means, without the struct. The callee reads `*p` (a
+borrow of what it holds), frees it with `free(_Take(*p))`, refills it with
+`*p = malloc(...)`, and passes `p` on to another owner out or `struct own`
+parameter. The argument is `&x` for a local `int *_Owned _Nullable x`, or the
+caller's own owner out (or `struct own *_Exclusive`) parameter passed on.
+After the call `x` holds null or an owner, and the caller may use it as any
+owner: free it, refill it, borrow it again.
 
 ### Proof idea
 
@@ -96,13 +110,38 @@ The proof needed five more rules that the list of eight does not state:
 | 12 `exitLive` | What an out parameter points to must still be usable at return | `need_exitLive` |
 | 13 `aliasCurrent` | A read through an alias of a view array sees what the array borrows now, not what it did when the alias was made | `need_aliasCurrent` |
 
+### Owner out parameters
+
+| Rule | What it says | Counterexamples | UB |
+|---|---|---|---|
+| 14 `callEndsOwned` | A call ends every borrow of what its `struct own *_Exclusive` and owner out arguments own (the callee may have freed it) | `need_callEndsOwned` | use after free |
+| 15 `ooutOwner` | An owner out argument is `&x` of an owner or a passed-on owner parameter, never `&b` for a plain borrow `b` (the callee would free the block `b` borrows) | `need_ooutOwner` | double free |
+| 9 `argsApart` | Also covers owner out arguments: no other argument of the call is `&x` again or a borrow of what `x` owns | `need_argsApart_oout`, `need_argsApart_oout_twice` | use after free |
+| 3 `interior` | What `*p` holds may be stored through an out parameter or returned, so the argument carries `x`'s block | `need_interior_oout` | use after free |
+| 2 `noEscapeChecked` | With `p` `_Noescape`, the body may not store or return what `*p` holds | `need_noEscapeChecked_oout` | use after free |
+
+Rule 14 existed before as an unconditional step for `struct own *_Exclusive`
+arguments; it now has a switch, and its hole uses an owner out argument. Two
+conditions on owner out arguments are built into the syntax, as for struct
+arguments: the argument is never the address of a global (arguments are
+variables, and the global owner is not one), and `p` itself never escapes
+(`p` is not an `int *`, so it cannot be copied, stored through an out
+parameter or returned; only what `*p` holds can, and rules 2 and 3 cover that).
+The compiler has to enforce both.
+
 Two conditions are built into the types rather than rules with a switch: an
 out argument or a struct argument always names the variable it reaches, and a
 global is never passed as a struct argument. The compiler has neither (see
 below).
 
 Idioms accepted under the full rules: `use_first_ok`, `not_kept_ok`,
-`field_ok`, `views_ok`, `fill_ok`, `alias_read_ok`, `id_ok`, `relay_ok`.
+`field_ok`, `views_ok`, `fill_ok`, `alias_read_ok`, `id_ok`, `relay_ok`. For
+owner out parameters: `packet_free_ok` (`av_packet_free(&x)`; afterwards `x` is
+null and the block is freed), `alloc_into_ok` (`*p = malloc(...)` in the
+callee), `oout_relay_ok` (passing `p` on), `oout_reuse_ok` (the caller refills
+and uses `x` after the call), `oout_ex_ok` (to and from `struct own
+*_Exclusive`), `oout_return_ok` (a returned borrow of the new owner, ended
+when `x` is freed: `oout_return_rejected`).
 
 ## Programs the compiler accepts (2026-11-24, before any fix)
 
@@ -149,7 +188,12 @@ after free (or, for the last variant of the first row, after return). `N` is
   argument, so the result is treated like one more out cell.
 - **No owned parameters.** Moving ownership into a call or out through a
   return, moving a view array to another variable, and `realloc` are not
-  modeled.
+  modeled. For owner out parameters this means `*p = _Take(q)` (moving an
+  owner the callee holds into `*p`) and `x = _Take(*p)` are not modeled; the
+  callee fills `*p` only with `malloc` or by freeing it.
+- **Leaks are not checked.** `*p = malloc(...)` over a non-null `*p`, or a
+  caller that never frees `x`, leaks; the model has no leak rule, so those
+  programs pass.
 - **`_Noescape` exempts the pointer and, for a struct pointer, its interior.**
   What an out parameter points to is always a source.
 - **A borrow is a pointer to an int.** Arrays have one element, views one

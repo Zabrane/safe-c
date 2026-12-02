@@ -1,0 +1,36 @@
+# Root cause 1 (most serious): arrow member access on a pointer-arithmetic base is not bounds-checked
+e022.c: '(p + 2)->y = 3' on a 2-element stack array writes out of bounds, no trap
+e021.c: same, heap: '(p + idx())->y = 3' on calloc(2, ...)
+e030.c: same with 'c + p'
+e029.c: same with 'p - (-c)'
+e027.c: same with '(&arr[0] + c)->y'
+b039.c: same, write of a plain field
+b040.c: same, write of a bit-field
+b041.c: same, read
+b042.c: same, constant offset
+b043.c: same, '(arr + idx())->x' on the array itself
+b021.c: same, bit-field '++' (stack)
+b035.c: same, '(arr + idx())->b++'
+e039.c: same, on a __counted_by_or_null struct field '(o.t + two())->x'
+e040.c: same, on a __counted_by parameter '(p + i)->y' read
+h013.c: same, '(p + c)->arr[0] = 1' (array member of the out-of-bounds element)
+h018.c: same, bit-field write on heap
+h019.c: same, bit-field read on heap
+h020.c: same, 'int *ip = (p + c)->arr' decays with the bounds of the out-of-bounds element
+j002.c: same, 'atomic_store(&(p + c)->a, 1)' (atomic op on an address form the atomic-pointer rule accepts)
+j007.c: same, read in an initializer
+j009.c: same, writes an owner pointer '(p + c)->buf = calloc(...)' out of bounds (forged owner slot)
+# Root cause 2: alloc_size redeclared after the definition with a different size index
+a049.c: definition alloc_size(1) returns malloc(a); later redeclaration alloc_size(2); callers get bounds from b, body never checked against it
+a051.c: same, later redeclaration alloc_size(1,2)
+# Root cause 3: alloc_size forwarding through an implicit narrowing conversion
+a063.c: size_t n forwarded to an alloc_size function whose size parameter is unsigned char; truncated allocation, caller bounds untruncated
+a066.c: same, size_t -> unsigned
+a067.c: same, size_t -> int
+a079.c: same, size_t -> _Bool
+a083.c: same, alloc_size(1,2) forwarding with one narrowed parameter
+# Root cause 4 (lower severity, UB not an access outside an object): overlapping memcpy accepted
+e005.c: memcpy(buf, buf + 2, 6), ASan memcpy-param-overlap
+e017.c: same through two borrows of one array
+# CRASH: compiler assertion
+a055.c: call to an alloc_size function with an __int128 constant size wider than 64 bits asserts in APInt::getZExtValue (also a056 _BitInt(128), a057 two-param calloc)

@@ -234,7 +234,7 @@ static void create_monitor_with_helpers_should_create_a_monitor(void)
 
 static void supports_full_hd_should_check_for_full_hd_support(void)
 {
-    static const char *_Static monitor_without_hd = "{\n\
+    static const char *_Static const monitor_without_hd = "{\n\
 \t\t\"name\": \"lame monitor\",\n\
 \t\t\"resolutions\":\t[{\n\
 \t\t\t\"width\":\t640,\n\

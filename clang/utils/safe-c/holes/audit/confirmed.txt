@@ -1,0 +1,1 @@
+s05, s06: _Noreturn added on a later declaration (or on a hand-written libc declaration) let -O2 drop a bounds check; now an error (model audit 2026-11-30)

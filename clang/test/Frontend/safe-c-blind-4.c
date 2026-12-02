@@ -12,7 +12,7 @@ void count(struct fam *f, struct h z) { f->h = z; } // expected-error {{holds th
 typedef int v4 __attribute__((vector_size(16)));
 int vla(int n, int m, int a[n][m]) { return a[n - 1][m - 1]; } // expected-error {{whose row length is another parameter}}
 void alias(int *restrict a, int *b) { *a = *b; } // expected-error {{nothing checks it; leave it out}}
-void library(void) { timezone = 3; }
+void library(void) { timezone = 3; } // expected-error {{'timezone' is a variable of the C library that any thread may change}}
 void member(void) { x.a = 1; } // expected-error {{accessed without synchronization}} expected-error 0+ {{}} expected-warning 0+ {{}}
 int lanes(v4 v, int i) { return v[i] + v[2]; } // expected-error {{the lane index of a vector}}
 int align(char *__counted_by(n) b, int n) {

@@ -81,7 +81,8 @@ public:
   AnalysisImpl(const CFG &C, AnalysisDeclContext &AC, FactManager &F,
                OriginLoanMap::Factory &OriginLoanMapFactory,
                LoanSet::Factory &LoanSetFactory)
-      : DataflowAnalysis(C, AC, F), OriginLoanMapFactory(OriginLoanMapFactory),
+      : DataflowAnalysis(C, AC, F), LoanMgr(F.getLoanMgr()),
+        OriginLoanMapFactory(OriginLoanMapFactory),
         LoanSetFactory(LoanSetFactory),
         PersistentOrigins(F.getPersistentOrigins()) {}
 
@@ -137,6 +138,15 @@ public:
     LoanSet DestLoans =
         F.getKillDest() ? LoanSetFactory.getEmptySet() : getLoans(In, DestOID);
     LoanSet SrcLoans = getLoans(In, SrcOID);
+    if (F.isInterior() || F.getField()) {
+      PathElement E = F.getField()     ? PathElement::getField(*F.getField())
+                      : F.isAnyDepth() ? PathElement::getAnyDepth()
+                                       : PathElement::getInterior();
+      LoanSet Parts = LoanSetFactory.getEmptySet();
+      for (LoanID L : SrcLoans)
+        Parts = LoanSetFactory.add(Parts, LoanMgr.getExtendedLoan(L, E));
+      SrcLoans = Parts;
+    }
     LoanSet MergedLoans = utils::join(DestLoans, SrcLoans, LoanSetFactory);
 
     return setLoans(In, DestOID, MergedLoans);
@@ -162,6 +172,10 @@ public:
                                                    const CFG *Cfg) const {
     assert(getLoans(StartOID, StartPoint).contains(TargetLoan) &&
            "TargetLoan must be present in the StartOID at the StartPoint");
+    // A Safe C++ field or interior loan is derived inside a flow, never issued,
+    // so there is no issue point to trace back to. The chain only adds notes.
+    if (!LoanMgr.getLoan(TargetLoan)->getAccessPath().getElements().empty())
+      return {};
 
     // Locate the CFG block containing the StartPoint
     const CFGBlock *EndBlock = nullptr;
@@ -339,6 +353,7 @@ private:
     return {OriginFlowChain, false};
   }
 
+  LoanManager &LoanMgr;
   OriginLoanMap::Factory &OriginLoanMapFactory;
   LoanSet::Factory &LoanSetFactory;
   /// Origins referenced from more than one basic block; see

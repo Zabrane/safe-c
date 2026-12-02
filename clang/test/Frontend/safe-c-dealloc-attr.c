@@ -46,7 +46,7 @@ int twice(void) {
 
 int wrong_free(void) {
   struct conn *_Owned c = conn_open("a");
-  free(c); // expected-error {{the library made this and only its own function closes it}}
+  free(c); // expected-error {{this was made by 'conn_open', so 'conn_close' must free it, not 'free'}}
   return 0;
 }
 

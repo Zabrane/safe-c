@@ -1,0 +1,104 @@
+# Library types
+
+A C library's header says what its functions take and return, but not who frees what or how much memory a pointer
+reaches. Safe C needs both, so out of the box it rejects most calls into a library it knows nothing about. A **types
+file** supplies them without changing the library or your code, like a TypeScript `.d.ts` file.
+
+```c
+// safe-c-types/zlib.h
+#include_next <zlib.h>            // the library's own header, unchanged
+#pragma clang safe_c types        // what follows is believed: one line to audit
+
+const char *_Static zlibVersion(void);
+int compress(Bytef *__counted_by(*destLen) dest, uLongf *destLen,
+             const Bytef *__counted_by(sourceLen) source, uLong sourceLen);
+```
+
+Your program still writes `#include <zlib.h>`. `safecc` searches the types directories before the system headers, so it
+finds the types file, which includes the real header and then declares each function again with the annotations it
+lacks. That second declaration is what calls are checked against.
+
+A library like FFmpeg, whose objects are made and freed by its own functions:
+
+```c
+// safe-c-types/libavutil/frame.h
+#include_next <libavutil/frame.h>
+#pragma clang safe_c types
+
+void av_frame_free(AVFrame *_Owned _Nullable *_Empties frame);
+AVFrame *_Owned _Nullable av_frame_alloc(void)
+    __attribute__((malloc(av_frame_free, 1)));
+```
+
+A program then writes `AVFrame *__single _Owned _Nullable f = av_frame_alloc();` and `av_frame_free(&f);`. Leaving out
+the free, using `f` after it, or freeing it with `free()` does not compile. (`__single` because the library stores a
+plain pointer in `f`: a local pointer otherwise carries bounds.)
+
+A struct the library defines is described by restating it, field for field, with its pointers annotated. zlib's
+stream, in [zlib.h](../safe-c-types/zlib.h):
+
+```c
+struct _View z_stream_s {
+    z_const Bytef *_Nullable __counted_by(avail_in) next_in;
+    uInt     avail_in;
+    ...
+};
+```
+
+The compiler checks that every field has the library's name, type and size, and differs only in its annotations; then
+the library's own struct takes them. This is accepted in any C version, C89 to C23, and only for a struct from a system
+header, so the program itself stays plain C. Then `inflate` can be called from checked code: setting `avail_in`
+without `next_in` does not compile, and reading past `avail_out` stops at run time.
+
+## Where safecc looks
+
+1. `~/.safe-c/types/`: your own, searched first, so it can add a library or replace a bundled file.
+2. `share/safe-c-types/` in the installed package: the ones in this repo's [safe-c-types](../safe-c-types).
+
+A project can pass its own with `-I path/to/types`.
+
+## Writing one
+
+Declare again every function your programs call. Each declaration says:
+
+| Write | Meaning |
+|---|---|
+| the declaration as it is | frees nothing, keeps no pointer past the call, returns a borrow of its first pointer argument (or a number) |
+| `T *_Owned` result | the caller owns the result and frees it with `free()` |
+| `T *_Owned` result with `__attribute__((malloc(lib_free, 1)))` | the caller owns the result and frees it with `lib_free`, not `free()` |
+| `T *_Owned _Nullable *_Empties p` parameter | the function frees `*p` and sets it to null, as FFmpeg's `av_frame_free(&f)` does |
+| `T *_Owned` parameter | the function takes ownership (frees it, or keeps it until another call frees it) |
+| `T *_Static` result | the result points at storage that lives as long as the program, such as a version string |
+| `_Until_next_call` after the declaration | the result points into the library's own buffer, which its next call may change (`dlerror`, `inet_ntoa`; the compiler already knows `getenv` and `strerror`). A read-only call (`strcmp`, `strlen`) does not end it |
+| `__counted_by(n)` on a pointer | the function reads or writes `n` elements there; Safe C checks the buffer is that big before the call |
+| `_Nullable` | may be null (otherwise never null) |
+| `__attribute__((unavailable("use f2")))` | calling it is an error that names the replacement (`deprecated` makes it a warning) |
+
+A function the compiler already has a contract for (`malloc`, `fopen`, the rest of the C library it knows) cannot be
+declared again with different annotations.
+
+When a library header includes another of the library's headers that has a types file, include that types file first,
+before `#include_next` (see [libavcodec/avcodec.h](../safe-c-types/libavcodec/avcodec.h)). A header the library's
+header reaches itself is either found in its own directory, skipping the types file, or counts as a system header,
+whose declarations give no contract. Either way its calls are rejected, not let through.
+
+Only a header that says `#pragma clang safe_c types` is believed. The same declaration or restated struct anywhere
+else is an error, and a plain redeclaration there gives no contract, so `grep "safe_c types"` lists every one, as
+`grep __unsafe` lists every trusted function. (Until 2026-11-30 a program's own file could restate `struct tm` with an
+`_Owned` field and free what `gmtime_r` set; the fifth round of outside test programs found it.)
+
+A types file is trusted, like an `__unsafe` function: if it says a function frees nothing and the function does free, a
+use after free compiles. Write each declaration from the library's documentation, and add a test program.
+
+## Testing one
+
+Each library has programs in [safe-c-types/tests](../safe-c-types/tests): `zlib.c` builds against the system's own
+`zlib.h`, links with `-lz` and runs; a program whose first line is `// stops:` must stop at a Safe C check (here, a
+length larger than the buffer). `bash safe-c-types/check.sh` runs them; it is the `types` gate in `check-all.sh`.
+
+## Limits
+
+- **A struct whose buffer lengths are not a field** (FFmpeg's `AVFrame.data[i]`, `linesize[i]` bytes per row for a
+  number of rows) cannot be described; read it in an `__unsafe` function.
+- **`_Empties` owner out parameters** are for declarations only: a function body with one is not yet checked, so it must
+  be `__unsafe`.

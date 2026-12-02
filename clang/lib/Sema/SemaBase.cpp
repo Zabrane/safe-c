@@ -1,7 +1,8 @@
 #include "clang/Sema/SemaBase.h"
 #include "SafeCState.h"
-#include "clang/Basic/SourceManager.h"
+#include "SemaSafeCXX.h"
 #include "clang/Basic/DiagnosticSema.h"
+#include "clang/Basic/SourceManager.h"
 #include "clang/Sema/Sema.h"
 #include "clang/Sema/SemaCUDA.h"
 
@@ -149,6 +150,9 @@ static bool isSafeCSafetyDiag(DiagnosticIDs &IDs, unsigned DiagID) {
 
 Sema::SemaDiagnosticBuilder SemaBase::Diag(SourceLocation Loc,
                                            unsigned DiagID) {
+  if (getLangOpts().SafeCXX && isSafeCXXDiag(DiagID) &&
+      !(Loc.isValid() && SemaRef.getSourceManager().isInSystemHeader(Loc)))
+    ++SemaRef.NumSafeCSafetyErrors;
   if (getLangOpts().SafeC) {
     DiagnosticIDs &IDs = *getDiagnostics().getDiagnosticIDs();
     if (isSafeCSafetyDiag(IDs, DiagID) &&

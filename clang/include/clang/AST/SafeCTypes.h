@@ -15,6 +15,7 @@
 
 namespace clang {
 class Expr;
+class FunctionDecl;
 class ValueDecl;
 class VarDecl;
 namespace safec {
@@ -22,6 +23,19 @@ namespace safec {
 /// The mark written on a pointer, without its "safec_": "owned", "static",
 /// "unchecked"... Empty if there is none.
 llvm::StringRef pointerKind(QualType T);
+
+/// A variable any thread can change, with nothing to order the changes: a
+/// data race waiting to happen, as Rust's 'static mut' is. Not one that is
+/// '_Atomic', guarded by a lock, a lock itself, one per thread, or const.
+bool sharedGlobal(const VarDecl *VD);
+
+/// T (or its element type) is a struct or union holding an '_Atomic' or a
+/// lock, at any depth: copying, assigning or clearing it whole touches those
+/// without the atomic operations or the lock.
+bool holdsSync(const ASTContext &Ctx, QualType T);
+/// A struct (or array of them) with an '_Unchecked' pointer field: state a
+/// library or an '__unsafe' function manages, which a copy would share.
+bool holdsUnchecked(const ASTContext &Ctx, QualType T);
 
 /// What a pointer type promises beyond its C type: its mark and its bounds.
 std::string promise(QualType T);
@@ -34,9 +48,26 @@ std::string signature(const ValueDecl *VD);
 std::vector<std::pair<std::string, std::string>>
 pointedStructs(const ValueDecl *VD);
 
+/// A named struct or union an interface reaches, by pointer or by value,
+/// through function types and the fields of the ones this file defines.
+struct ReachedTag {
+  std::string Name;
+  /// Its contents, as pointedStructs gives them; empty if Opaque.
+  std::string Contents;
+  /// This file sees only a declaration of it.
+  bool Opaque;
+  /// Declared in a system header, which is trusted.
+  bool System;
+};
+std::vector<ReachedTag> reachedTags(const ValueDecl *VD);
+
 /// E without parentheses, implicit casts and the opaque values bounds safety
 /// wraps call arguments in.
 const Expr *peel(const Expr *E);
+/// What an argument is under every cast and every node bounds safety wraps
+/// around it (promotions, checks, terminator conversions, the opaque values a
+/// counted call evaluates once).
+const Expr *peelBounds(const Expr *E);
 
 /// The local a place is reached from ('l' in 'l->head->next'), or null.
 const VarDecl *rootVar(const Expr *E);
@@ -46,6 +77,41 @@ const VarDecl *rootVar(const Expr *E);
 /// mark ('_Owned', '__counted_by', nullability) and bit-field width. Clang's
 /// own compatibility check ignores the marks.
 bool sameStructWritten(const RecordDecl *A, const RecordDecl *B);
+
+enum class Lib {
+  None,
+  Frees,        // takes the owner in the first argument
+  Owner,        // returns a new owner
+  ZeroedOwner,  // the same, zero-filled
+  Reads,        // accesses memory during the call only, returns no pointer
+  InsideFirst,  // the same, and the result is null or inside the first argument
+  InsideSecond, // the same, the second
+  Callback,     // reads, and calls the function it is given during the call or,
+                // when that takes no pointer, at any time
+  EndOut,       // reads, and sets *arg 2 to null or inside the first argument
+  OwnerOut,     // reads, and sets *arg 1 to a new owner, or null, or not at all
+  Reallocs,     // takes the owner in the first argument, returns a new one
+  Stops,        // never returns
+  Static, // returns a pointer to storage that lives as long as the program
+  UntilNextCall // returns a pointer into storage a later call may change
+};
+
+/// A C library name without its builtin or fortified spelling
+/// ("__builtin___memcpy_chk" is memcpy).
+llvm::StringRef libName(llvm::StringRef N);
+
+/// errno is '(*f())' for one of these: the address of each thread's own.
+bool errnoFunction(llvm::StringRef N);
+
+/// What a C library function does with pointers (SafeCTypes.cpp has the
+/// table); Lib::None for one Safe C has no rule for.
+Lib libraryContract(llvm::StringRef N);
+
+/// A call to F returns memory the caller owns: F's result is '_Owned' in some
+/// declaration (the program's, or a types file's), F is a C library function
+/// the table says allocates, or a declaration names its free function
+/// (GCC's 'malloc(dealloc, 1)', Clang's 'ownership_returns').
+bool returnsOwner(const FunctionDecl *F);
 
 } // namespace safec
 } // namespace clang

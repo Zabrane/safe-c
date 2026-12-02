@@ -1,6 +1,6 @@
 ---
 name: Hole
-about: A program -fsafe-c accepts that has a memory error
+about: A program -fsafe-c accepts that has a memory error or a data race
 labels: hole
 ---
 
@@ -9,13 +9,19 @@ labels: hole
 ```c
 ```
 
-**Compiler:** commit or release, and the exact command (`clang -fsafe-c ...`).
+**Compiler:** the output of `safecc --version` (or the commit), and the exact command you built with.
 
-**What -fsafe-c does:** accepts it, and the Safe C build runs without trapping (paste its output and exit status).
-
-**ASan output** for the same program built with `/usr/bin/clang -fsanitize=address,undefined -include safe-c-std/safec.h`:
+**Judge output** (`clang/utils/safe-c/holes/blind3/judge.sh` for memory, `clang/utils/safe-c/races/judge.sh` for races):
 
 ```
 ```
 
-Programs using `__unsafe`, `_Trusted`, `#pragma clang safe_c legacy`, inline assembly, `setjmp`, threads or signals are out of scope.
+If you could not run a judge: the Safe C build's output and exit status, and the sanitizer report for the same program
+built as plain C with `/usr/bin/clang -fsanitize=address,undefined -include safe-c-std/safec.h` (memory) or
+`-fsanitize=thread` (races):
+
+```
+```
+
+Out of scope: programs using `__unsafe`, `#pragma clang safe_c legacy`, edited `safe-c-types`
+files, or inline assembly; false positives (file those as a normal issue); leaks and logic bugs; a run-time trap (that is Safe C working).

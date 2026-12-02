@@ -26,6 +26,7 @@
 #include "clang/AST/DeclTemplate.h"
 #include "clang/AST/StmtVisitor.h"
 #include "clang/CodeGenUtils/ExprUtils.h"
+#include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/GlobalVariable.h"
@@ -3221,6 +3222,29 @@ void CodeGenFunction::EmitAggregateCopy(LValue Dest, LValue Src, QualType Ty,
     }
   }
 
+  // Safe C: a struct copy between overlapping union members ('u.a = u.b.a')
+  // is a memcpy whose ranges overlap, which is undefined (memory round 11).
+  // Trap unless the ranges are apart or the very same ('s = s').
+  // Two different locals or globals cannot overlap: no check, which keeps
+  // the copies of bounds temporaries free.
+  auto Distinct = [](llvm::Value *A, llvm::Value *B) {
+    const llvm::Value *UA = llvm::getUnderlyingObject(A),
+                      *UB = llvm::getUnderlyingObject(B);
+    auto Known = [](const llvm::Value *V) {
+      return isa<llvm::AllocaInst, llvm::GlobalVariable>(V);
+    };
+    return UA != UB && Known(UA) && Known(UB);
+  };
+  if (getLangOpts().SafeC &&
+      !Distinct(DestPtr.emitRawPointer(*this), SrcPtr.emitRawPointer(*this))) {
+    SanitizerDebugLocation SanScope(this, {SanitizerKind::SO_Builtin},
+                                    SanitizerHandler::InvalidBuiltin);
+    llvm::Value *DP = DestPtr.emitRawPointer(*this);
+    llvm::Value *SP = SrcPtr.emitRawPointer(*this);
+    llvm::Value *Ok = Builder.CreateOr(EmitSafeCRangesApart(DP, SP, SizeVal),
+                                       Builder.CreateICmpEQ(DP, SP));
+    EmitTrapCheck(Ok, SanitizerHandler::InvalidBuiltin);
+  }
   auto *Inst = Builder.CreateMemCpy(DestPtr, SrcPtr, SizeVal, isVolatile);
   addInstToCurrentSourceAtom(Inst, nullptr);
   emitPFPPostCopyUpdates(DestPtr, SrcPtr, Ty);

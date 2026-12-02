@@ -1,0 +1,2 @@
+n113, n114: struct assignment between overlapping union members is an overlapping memcpy (now traps)
+n177, n181: #pragma pack(1) and pack(push,1) structs the packed-field rule did not count as packed (now it does)

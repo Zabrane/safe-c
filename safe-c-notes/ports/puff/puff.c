@@ -552,8 +552,8 @@ local int codes(struct state *s,
  */
 local int fixed(struct state *s)
 {
-    static int virgin = 1;
-    static struct huffman lencode, distcode;
+    static _Thread_local int virgin = 1;  /* Safe C: one set of tables per thread, which also makes this thread safe */
+    static _Thread_local struct huffman lencode, distcode;
 
     /* build fixed huffman tables if first call (may not be thread safe) */
     if (virgin) {
@@ -849,7 +849,7 @@ struct puff_result puff_n(unsigned char *_Nullable __counted_by_or_null(destlen)
 /* Safe C: the original interface, for C callers. The counts behind pointers are
    the only thing unchecked: the caller vouches that dest and source hold
    *destlen and *sourcelen bytes, as with the original. */
-_Trusted __unsafe int puff(unsigned char *_Nullable __unsafe_indexable dest,
+__unsafe int puff(unsigned char *_Nullable __unsafe_indexable dest,
                            unsigned long *destlen,
                            const unsigned char *__unsafe_indexable source,
                            unsigned long *sourcelen)

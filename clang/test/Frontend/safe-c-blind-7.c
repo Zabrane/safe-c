@@ -7,7 +7,7 @@
 #include <string.h>
 
 // Order of evaluation.
-static int gg[4];
+static _Thread_local int gg[4];
 struct X { int *_Static __counted_by(4) p; long pad[4]; };
 int kill(struct X *_Owned x);
 int look(const struct X *x);
@@ -98,4 +98,4 @@ struct term { char g[__null_terminated 4]; };
 void bytes(struct term *t) { memset(t, 'x', sizeof *t); } // expected-error {{can forge a pointer}}
 enum e : _Bool { E0 };
 void narrow(enum e *x) { memset(x, 200, 1); } // expected-error {{can forge a pointer}}
-void error(void) { char *__null_terminated _Nullable e = strerror(2); } // expected-error {{drops the 'const'}}
+void error(void) { const char *__null_terminated _Nullable e = strerror(2); } // expected-error {{'strerror' may write its text into one buffer every thread shares}}

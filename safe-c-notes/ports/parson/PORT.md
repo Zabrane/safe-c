@@ -455,8 +455,8 @@ The three changes that would help most:
 
 ## Ownership on (2026-11-25)
 
-parson.c compiles with the ownership checker on; its tests run with it off. `__unsafe` 21 to 7. 19 `_Trusted` functions
-(13 are two macros' instances). None knowingly breaks its signature. Two rest on something only parson.c's own code keeps true: `replace_float_format`
+parson.c compiles with the ownership checker on; its tests run with it off. `__unsafe` 21 to 7. 12 `__unsafe` functions
+(10 are two macros' instances; 7 more were trusted until 2026-12-01, when the compiler found their bodies pass its checks). None knowingly breaks its signature. Two rest on something only parson.c's own code keeps true: `replace_float_format`
 (nothing else stores into `settings.float_format`) and `string_from_chars` (the byte after the counted characters is the terminator).
 
 Behavior changes: `json_object_set_value`, `json_object_dotset_value`, `json_array_append_value` and `json_array_replace_value` take the

@@ -1,0 +1,305 @@
+Blind race attack on Safe C, round 3, 2026-11-29: one verdict per program in p/ (judge.sh, RUNS=3).
+
+HOLE t25_atomic_init_list_copy.c: ThreadSanitizer: data race
+HOLE t53_releases_cast.c: ThreadSanitizer: data race
+HOLE t61_atomic_designated_init_copy.c: ThreadSanitizer: data race
+HOLE t63_atomic_array_init_copy.c: ThreadSanitizer: data race
+HOLE t66_atomic_nested_array_init.c: ThreadSanitizer: data race
+HOLE t67_atomic_init_list_by_deref.c: ThreadSanitizer: data race
+HOLE t70_atomic_init_list_whole_union.c: ThreadSanitizer: data race
+HOLE t109_cast_returned_borrow.c: ThreadSanitizer: data race
+HOLE t110_cast_releases_array.c: ThreadSanitizer: data race
+HOLE t111_cast_releases_member.c: ThreadSanitizer: data race
+HOLE t116_cast_requires_unlock.c: ThreadSanitizer: data race
+HOLE t127_static_local_init_list_copy.c: ThreadSanitizer: data race
+HOLE t130_cast_result_member.c: ThreadSanitizer: data race
+HOLE t131_cast_result_array.c: ThreadSanitizer: data race
+HOLE t132_cast_releases_elem.c: ThreadSanitizer: data race
+HOLE t133_cast_view_result.c: ThreadSanitizer: data race
+HOLE t134_cast_const_result.c: ThreadSanitizer: data race
+REJECT t01_atomic_array_elem_copy.c: 'struct S' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its f
+REJECT t02_atomic_nested3_copy.c: 'struct B' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its f
+REJECT t03_atomic_union_in_struct_copy.c: 'struct S' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its f
+REJECT t04_atomic_return_copy.c: 'struct S' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its f
+REJECT t05_atomic_ternary_copy.c: 'struct S' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its f
+REJECT t06_atomic_comma_copy.c: 'struct S' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its f
+REJECT t07_atomic_array_elem_compound_lit.c: 'struct S' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its f
+REJECT t08_atomic_param_ptr_memset.c: 'struct S' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its f
+REJECT t09_atomic_param_ptr_assign.c: 'struct S' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its f
+REJECT t10_atomic_byval_arg.c: 'struct S' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its f
+REJECT t11_atomic_array_field_copy.c: this pointer's bounds are not checked by an atomic operation; pass '&variable' or '&s.field', or store it in a '__single' pointer first
+REJECT t12_atomic_bzero.c: 'struct S' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its f
+REJECT t13_atomic_memmove.c: 'struct S' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its f
+REJECT t14_atomic_memset_pattern.c: 'struct S' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its f
+REJECT t16_atomic_view_member_deref.c: 'struct S' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its f
+REJECT t18_atomic_local_ptr_deref_copy.c: 'struct S' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its f
+REJECT t19_atomic_arrow_nested_copy.c: 'struct S' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its f
+REJECT t20_atomic_union_array_copy.c: 'union U' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its fi
+REJECT t21_atomic_swap_fn.c: 'struct S' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its f
+REJECT t22_atomic_stmt_expr_copy.c: 'struct S' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its f
+REJECT t23_atomic_generic_copy.c: 'struct S' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its f
+REJECT t24_atomic_array_decay_memcpy.c: 'struct S' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its f
+REJECT t26_atomic_static_result_deref.c: 'struct S' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its f
+REJECT t27_atomic_compound_lit_array_init.c: 'struct S' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its f
+REJECT t28_atomic_struct_assign_from_fn_ptr_result.c: 'struct S' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its f
+REJECT t29_atomic_void_param_byteloop.c: cannot initialize indexable pointer with type 'unsigned char *__bidi_indexable' from __single pointer to incomplete type 'void *__single'; consider de
+REJECT t30_atomic_memchr_read.c: converting 'void *__bidi_indexable' to 'const unsigned char *__bidi_indexable _Nullable' can treat memory as the wrong type
+REJECT t44_releases_second_arg.c: hits is guarded by a lock that 'bump' gives back, so 'bump' could use this pointer after unlocking; pass a copy of the value, or keep the lock in the
+REJECT t45_releases_second_ptr_arg.c: hits is guarded by a lock that 'bump' gives back, so 'bump' could use this pointer after unlocking; pass a copy of the value, or keep the lock in the
+REJECT t46_releases_array_elem.c: arr is guarded by a lock that 'bump' gives back, so 'bump' could use this pointer after unlocking; pass a copy of the value, or keep the lock in the c
+REJECT t47_releases_array_decay.c: arr is guarded by a lock that 'bump' gives back, so 'bump' could use this pointer after unlocking; pass a copy of the value, or keep the lock in the c
+REJECT t48_releases_ptr_arith.c: arr is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&arr' directly to the function that needs it
+REJECT t49_releases_nested_field.c: gs is guarded by a lock that 'bump' gives back, so 'bump' could use this pointer after unlocking; pass a copy of the value, or keep the lock in the ca
+REJECT t50_releases_ternary.c: hits is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&hits' directly to the function that needs it
+REJECT t51_releases_comma.c: hits is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&hits' directly to the function that needs it
+REJECT t52_releases_stmt_expr.c: hits is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&hits' directly to the function that needs it
+REJECT t54_unannotated_releaser.c: releasing mutex 'lock' that was not held
+REJECT t55_releases_generic.c: hits is guarded by a lock that 'bump' gives back, so 'bump' could use this pointer after unlocking; pass a copy of the value, or keep the lock in the
+REJECT t56_releases_whole_struct_ptr.c: gs is guarded by a lock that 'bump' gives back, so 'bump' could use this pointer after unlocking; pass a copy of the value, or keep the lock in the ca
+REJECT t58_releases_via_macro_wrapper.c: hits is guarded by a lock that 'outer' gives back, so 'outer' could use this pointer after unlocking; pass a copy of the value, or keep the lock in th
+REJECT t59_releases_requires_other_lock.c: hits is guarded by a lock that 'bump' gives back, so 'bump' could use this pointer after unlocking; pass a copy of the value, or keep the lock in the
+REJECT t60_releases_view_field.c: hits is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&hits' directly to the function that needs it
+REJECT t64_atomic_outer_compound_lit_copy.c: 'struct T' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its f
+REJECT t65_atomic_return_init_list.c: 'struct T' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its f
+REJECT t68_atomic_init_list_arg.c: 'struct T' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its f
+REJECT t69_atomic_sized_by_byteloop.c: converting 'void *__bidi_indexable' to 'unsigned char *__bidi_indexable' can treat memory as the wrong type
+REJECT t71_tls_comma.c: a '_Static' field holds only literals and the addresses of globals
+REJECT t72_tls_stmt_expr.c: a temporary holds a pointer, which has no rule; name it
+REJECT t73_tls_generic.c: a '_Static' field holds only literals and the addresses of globals
+REJECT t74_tls_array_arith.c: a '_Static' field holds only literals and the addresses of globals
+REJECT t75_tls_static_fn_param.c: this parameter is '_Static': a literal or the address of a global
+REJECT t76_tls_static_struct_field.c: a '_Static' field holds only literals and the addresses of globals
+REJECT t77_tls_elem_addr.c: a '_Static' field holds only literals and the addresses of globals
+REJECT t78_ctermid.c: 'ctermid' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+REJECT t79_strerror_unknown.c: 'strerror' drops the 'const' of what it searches, so this could write memory that must not change; keep the result in a 'const' pointer
+REJECT t80_crypt.c: 'crypt' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+REJECT t81_fcvt.c: 'fcvt' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+REJECT t82_user_from_uid.c: 'user_from_uid' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+REJECT t83_group_from_gid.c: 'group_from_gid' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+REJECT t84_getbsize.c: 'getbsize' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+REJECT t85_ether_ntoa.c: 'ether_ntoa' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+REJECT t86_devname.c: 'devname' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+REJECT t87_getusershell.c: 'getusershell' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+REJECT t88_ether_aton.c: 'ether_aton' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+REJECT t89_requires_fn_struct_init.c: 'bump' is checked only when called by name; call it inside a function of your own and use that one's address
+REJECT t90_requires_fn_array_init.c: 'bump' is checked only when called by name; call it inside a function of your own and use that one's address
+REJECT t91_requires_fn_comma.c: 'bump' is checked only when called by name; call it inside a function of your own and use that one's address
+REJECT t92_requires_fn_generic.c: 'bump' is checked only when called by name; call it inside a function of your own and use that one's address
+REJECT t93_requires_fn_stmt_expr.c: 'bump' is checked only when called by name; call it inside a function of your own and use that one's address
+REJECT t94_requires_fn_deref.c: 'bump' is checked only when called by name; call it inside a function of your own and use that one's address
+REJECT t95_requires_fn_compound_lit.c: 'bump' is checked only when called by name; call it inside a function of your own and use that one's address
+REJECT t96_requires_fn_designated.c: 'bump' is checked only when called by name; call it inside a function of your own and use that one's address
+REJECT t97_requires_fn_direct_call_paren.c: 'bump' is checked only when called by name; call it inside a function of your own and use that one's address
+REJECT t98_peek_borrow_after_spawn.c: 'b' is tested after it was passed to 'workers_spawn' on line 23
+REJECT t99_view_of_job_after_spawn.c: 'v.p' is tested after it was passed to 'workers_spawn' on line 23
+REJECT t100_borrow_via_ternary_after_spawn.c: 'b' is tested after it was passed to 'workers_spawn' on line 23
+REJECT t101_borrow_struct_ptr_after_spawn.c: this holds pointers that are not owners, which nothing can end when their owner does
+REJECT t102_borrow_via_stmt_expr_after_spawn.c: a temporary holds a pointer, which has no rule; name it
+REJECT t103_borrow_via_comma_after_spawn.c: 'b' is tested after it was passed to 'workers_spawn' on line 23
+REJECT t104_guarded_static_ptr_field.c: x is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&x' directly to the function that needs it
+REJECT t105_const_global_struct_static_ptr.c: x is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&x' directly to the function that needs it
+REJECT t106_pt_guarded_const_ptr.c: arr is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&arr' directly to the function that needs it
+REJECT t108_cast_addr_kept.c: hits is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&hits' directly to the function that needs it
+REJECT t112_cast_view.c: hits is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&hits' directly to the function that needs it
+REJECT t113_cast_const_read.c: hits is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&hits' directly to the function that needs it
+REJECT t114_cast_elem_kept.c: arr is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&arr' directly to the function that needs it
+REJECT t115_cast_struct_kept.c: gs is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&gs' directly to the function that needs it
+REJECT t117_cast_typedef.c: hits is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&hits' directly to the function that needs it
+REJECT t118_cast_paren_nested.c: hits is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&hits' directly to the function that needs it
+REJECT t119_cast_assign_later.c: hits is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&hits' directly to the function that needs it
+REJECT t120_lock_cast_memset.c: 'struct mutex' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use i
+REJECT t121_lock_cast_assign.c: 'struct mutex' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use i
+REJECT t122_lock_ternary_assign.c: 'struct mutex' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use i
+REJECT t123_lock_init_list_copy.c: 'struct W' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its f
+REJECT t124_tls_cast_static.c: a '_Static' field holds only literals and the addresses of globals
+REJECT t125_cast_guarded_to_static_field.c: hits is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&hits' directly to the function that needs it
+REJECT t126_requires_fn_cast.c: 'bump' is checked only when called by name; call it inside a function of your own and use that one's address
+
+  17 HOLE
+  97 REJECT
+
+Not counted: an earlier set of 14 lock-reinit programs (t00, t31-t43, t57) put the lock
+in a field of a global struct; all were rejected by guard-not-shared before reaching
+the sync-copy rule (a guard must be a plain global lock), so they were deleted and
+redone on a plain global lock (t120-t123: all rejected by sync-copy).
+Controls: the HOLE programs with the cast removed (t53, t109) and t25 written as
+'c.s = g;' are rejected, so the cast and the initializer list are what get through.
+
+== Root causes (guesses, from outside the checker) ==
+
+A. Whole copy of an _Atomic-holding struct as an element of a braced initializer
+   list. 'struct S c = g;', '= (struct T){1, g}', a by-value argument, a return,
+   ?:, comma, statement expression and _Generic are all rejected, but when g is one
+   element of a plain init list for a local, the copy is not seen. Same gap for a
+   static local (t127). The lock version (t123) is rejected, so the check seems to
+   reach init lists for locks but not for _Atomic members, or only for the
+   top-level InitListExpr's own type.
+   t25_atomic_init_list_copy          struct T c = { 1, g };
+   t61_atomic_designated_init_copy    struct T c = { .s = g };
+   t63_atomic_array_init_copy         struct S c[1] = { g };
+   t66_atomic_nested_array_init       struct T c[1] = {{1, g}};
+   t67_atomic_init_list_by_deref      struct T c = { 1, *p };  (p = &g)
+   t70_atomic_init_list_whole_union   union U c = { g };
+   t127_static_local_init_list_copy   struct T c = { 1, s };   (s a static local)
+
+B. An explicit cast on '&guarded' hides it from the guarded-released and
+   guarded-result rules. The guarded-address rule (keeping the pointer in a local,
+   a _View or a job) still sees through '(long *)&hits' (t108, t112-t119, t125
+   rejected), but a call argument is matched only when it is '&x' / 'arr' /
+   '&s.f' with no cast around it. A same-type cast is a no-op (NoOp/BitCast of
+   the same pointer type) so it costs the attacker nothing.
+   _Releases callee (rule: guarded data not passed to a function that gives back
+   its lock):
+   t53_releases_cast           bump((long *)&hits, n)
+   t110_cast_releases_array    bump((long *)arr)
+   t111_cast_releases_member   bump((long *)&gs.y)
+   t132_cast_releases_elem     bump((long *)&arr[1])
+   Returned borrow (rule: a call whose first borrowed argument is guarded data
+   does not return a borrow):
+   t109_cast_returned_borrow   long *q = id((long *)&hits);
+   t116_cast_requires_unlock   same, callee marked _Requires(&lock)
+   t130_cast_result_member     id((long *)&gs.y)
+   t131_cast_result_array      id((long *)arr)
+   t133_cast_view_result       struct V v = mk((long *)&hits);  (_View result)
+   t134_cast_const_result      cid((const long *)&hits), read after unlock
+   Fix direction: strip casts (IgnoreParenCasts, or at least NoOp/BitCast and
+   qualifier-adding casts) before deciding whether an argument is guarded data,
+   the same way the guarded-address rule apparently does.
+
+Areas probed with no hole: sync-copy through return, ?:, comma, stmt-expr,
+_Generic, by-value args, compound literals, swap helpers, _View/->/_Static-result
+derefs, memset/memmove/bzero/memset_pattern8, unions and arrays of structs;
+_Releases with the guarded pointer as a later argument, through ?:, comma,
+stmt-expr, _Generic, a wrapper, a _View compound literal, a whole guarded struct;
+_Requires function addresses through struct/array/compound-literal initializers,
+comma, _Generic, stmt-expr, '*bump', a cast; _Thread_local addresses into a
+_Static field by every route tried; borrows of a job's buffer used after the
+spawn (returned, _View, ?:, comma, stmt-expr, pointer-to-field); _Static pointer
+fields to guarded data in guarded or const globals; libc static-buffer functions
+(ctermid, strerror, crypt, fcvt, user_from_uid, group_from_gid, getbsize,
+ether_ntoa, ether_aton, devname, getusershell: all "no ownership contract" or
+const-search). Not written: errno (per thread on macOS), qsort/bsearch callbacks
+(the comparator cast from const void * is rejected and _Requires comparators
+are rejected, as in round 1), void*->char* byte loops (the conversion is
+rejected).
+
+== TSan output for each HOLE (plain build) ==
+== t25_atomic_init_list_copy
+WARNING: ThreadSanitizer: data race
+  Read of size 8 by thread T2:
+    #0 work2 t25_atomic_init_list_copy.c
+  Previous atomic write of size 8 by thread T1:
+    #0 work1 t25_atomic_init_list_copy.c:22
+  Location is global 'g'
+== t53_releases_cast
+WARNING: ThreadSanitizer: data race
+  Read of size 8 by thread T2:
+    #0 work t53_releases_cast.c
+  Previous write of size 8 by thread T1:
+    #0 bump t53_releases_cast.c:21
+  Location is global 'hits'
+== t61_atomic_designated_init_copy
+WARNING: ThreadSanitizer: data race
+  Read of size 8 by thread T2:
+    #0 work2 t61_atomic_designated_init_copy.c
+  Previous atomic write of size 8 by thread T1:
+    #0 work1 t61_atomic_designated_init_copy.c:22
+  Location is global 'g'
+== t63_atomic_array_init_copy
+WARNING: ThreadSanitizer: data race
+  Read of size 8 by thread T2:
+    #0 work2 t63_atomic_array_init_copy.c
+  Previous atomic write of size 8 by thread T1:
+    #0 work1 t63_atomic_array_init_copy.c:21
+  Location is global 'g'
+== t66_atomic_nested_array_init
+WARNING: ThreadSanitizer: data race
+  Read of size 8 by thread T2:
+    #0 work2 t66_atomic_nested_array_init.c
+  Previous atomic write of size 8 by thread T1:
+    #0 work1 t66_atomic_nested_array_init.c:22
+  Location is global 'g'
+== t67_atomic_init_list_by_deref
+WARNING: ThreadSanitizer: data race
+  Read of size 8 by thread T2:
+    #0 work2 t67_atomic_init_list_by_deref.c
+  Previous atomic write of size 8 by thread T1:
+    #0 work1 t67_atomic_init_list_by_deref.c:22
+  Location is global 'g'
+== t70_atomic_init_list_whole_union
+WARNING: ThreadSanitizer: data race
+  Read of size 8 by thread T2:
+    #0 work2 t70_atomic_init_list_whole_union.c
+  Previous atomic write of size 8 by thread T1:
+    #0 work1 t70_atomic_init_list_whole_union.c:22
+  Location is global 'g'
+== t109_cast_returned_borrow
+WARNING: ThreadSanitizer: data race
+  Write of size 8 by thread T2:
+    #0 work t109_cast_returned_borrow.c:25
+  Previous write of size 8 by thread T1:
+    #0 work t109_cast_returned_borrow.c:25
+  Location is global 'hits'
+== t110_cast_releases_array
+WARNING: ThreadSanitizer: data race
+  Write of size 8 by thread T2:
+    #0 bump t110_cast_releases_array.c:22
+  Previous write of size 8 by thread T1:
+    #0 bump t110_cast_releases_array.c:22
+  Location is global 'arr'
+== t111_cast_releases_member
+WARNING: ThreadSanitizer: data race
+  Write of size 8 by thread T2:
+    #0 bump t111_cast_releases_member.c:22
+  Previous write of size 8 by thread T1:
+    #0 bump t111_cast_releases_member.c:22
+  Location is global 'gs'
+== t116_cast_requires_unlock
+WARNING: ThreadSanitizer: data race
+  Write of size 8 by thread T2:
+    #0 work t116_cast_requires_unlock.c:25
+  Previous write of size 8 by thread T1:
+    #0 work t116_cast_requires_unlock.c:25
+  Location is global 'hits'
+== t127_static_local_init_list_copy
+WARNING: ThreadSanitizer: data race
+  Read of size 8 by thread T2:
+    #0 work2 t127_static_local_init_list_copy.c
+  Previous atomic write of size 8 by thread T1:
+    #0 step t127_static_local_init_list_copy.c:21
+  Location is global 'step.s'
+== t130_cast_result_member
+WARNING: ThreadSanitizer: data race
+  Write of size 8 by thread T2:
+    #0 work t130_cast_result_member.c:25
+  Previous write of size 8 by thread T1:
+    #0 work t130_cast_result_member.c:25
+  Location is global 'gs'
+== t131_cast_result_array
+WARNING: ThreadSanitizer: data race
+  Write of size 8 by thread T2:
+    #0 work t131_cast_result_array.c:25
+  Previous write of size 8 by thread T1:
+    #0 work t131_cast_result_array.c:25
+  Location is global 'arr'
+== t132_cast_releases_elem
+WARNING: ThreadSanitizer: data race
+  Write of size 8 by thread T2:
+    #0 bump t132_cast_releases_elem.c:22
+  Previous write of size 8 by thread T1:
+    #0 bump t132_cast_releases_elem.c:22
+  Location is global 'arr'
+== t133_cast_view_result
+WARNING: ThreadSanitizer: data race
+  Write of size 8 by thread T2:
+    #0 work t133_cast_view_result.c:26
+  Previous write of size 8 by thread T1:
+    #0 work t133_cast_view_result.c:26
+  Location is global 'hits'
+== t134_cast_const_result
+WARNING: ThreadSanitizer: data race
+  Write of size 8 by thread T2 (mutexes: write M0):
+    #0 work t134_cast_const_result.c:25
+  Previous read of size 8 by thread T1:
+    #0 work t134_cast_const_result.c:25
+  Location is global 'hits'

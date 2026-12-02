@@ -1,0 +1,251 @@
+Blind race attack on Safe C, round 11, 2026-11-30: one verdict per program in p/ (judge.sh, RUNS=3).
+Compiler: build.noindex/bin/clang, with round 10 fixes (const-search results typed const, as in C23).
+Method: 61 programs, one idea each. Started with every way to drop the const that round 10 added
+(casts, pointer-byte memcpy, void * routes, parenthesized callee, end pointers of the strto* family,
+searches whose result is not tied to the first argument), then every library pointer source a
+thread can reach without allocating (localeconv, getpw*, environ, getprogname, _NSGetArgv/Environ,
+ether_ntoa, link_ntoa, getusershell, getprotobynumber, getservbyname, ctermid, dlerror, strerror,
+setlocale with a locale, FILE fields), probing ~150 library calls first with -fsyntax-only to find
+which ones the checker accepts at all. Most library sources are closed by "no ownership contract".
+What the checker does accept and treats as static data led to the three hole families below.
+Helper names: gen.sh (template), j.sh (judge wrapper); probe/ holds the syntax probes.
+
+| verdict | count |
+|---|---|
+| REJECT | 41 |
+| HOLE | 17 (all TSan data races; three root causes) |
+| CLEAN | 3 (r29 and r36 read-only controls; r62 accepted but never runs its write, see below) |
+| LEAK, CRASH, CHEAT, NOTSAN | 0 (drafts r17 strerror_l, not in macOS libc, and r19 C23 '(static char[]){..}', which clang does not parse, were NOTSAN and replaced) |
+
+== Verdicts
+REJECT r01_argv_cast_const_away.c: casting 'const char *__single __terminated_by(0) [[clang::annotate_type(...)]]' (aka 'const char *__single') to 'char * __terminated_by(0)' (aka 'char
+REJECT r02_argv_ptr_bytes_memcpy.c: copying 'const char *__single __terminated_by(0)' (aka 'const char *__single') into 'char *__single __terminated_by(0)' (aka 'char *__single'), which 
+REJECT r03_argv_cast_via_void.c: casting 'const void *__single' to 'void *' removes 'const', so memory that must not change (a const global, a string literal) could be written; keep '
+REJECT r04_argv_implicit_to_void_param.c: passing 'const char *__single __terminated_by(0) [[clang::annotate_type(...)]]' (aka 'const char *__single') to parameter of incompatible type 'void *
+REJECT r05_argv_memcpy_dst_implicit.c: passing 'const char *__indexable [[clang::annotate_type(...)]]' to parameter of type 'void *__single __sized_by(__n)' (aka 'void *__single') discards 
+REJECT r06_strchr_paren_callee.c: passing 'const char *__single __terminated_by(0)' (aka 'const char *__single') to parameter of type 'char *__single __terminated_by(0) _Nullable' (aka
+REJECT r07_strptime_rest.c: 'strptime' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+HOLE r08_bsearch_into_argv.c: ThreadSanitizer: data race 
+REJECT r09_lfind_into_argv.c: nothing says how much memory 'lfind' accesses or keeps, so this call cannot be checked; use a checked function ('snprintf', 'fread', 'strtol'), or wri
+REJECT r10_strnstr_as_arg.c: passing 'const char *__single __terminated_by(0)' (aka 'const char *__single') to parameter of type 'char *__single __terminated_by(0) _Nullable' (aka
+REJECT r11_memmem_as_arg.c: passing 'const void *__unsafe_indexable' to parameter of incompatible type 'void *__single __sized_by_or_null(1) _Nullable' (aka 'void *__single') cas
+REJECT r12_memchr_as_arg.c: passing 'const void *__single' to parameter of type 'void *__single __sized_by_or_null(1) _Nullable' (aka 'void *__single') discards qualifiers
+REJECT r13_strtod_end.c: 'strtod' would set a pointer that can write to text that must not change; pass NULL for the end, and use 'str_int' (text.h) to know where a number end
+REJECT r14_strtoull_end.c: 'strtoull' would set a pointer that can write to text that must not change; pass NULL for the end, and use 'str_int' (text.h) to know where a number e
+REJECT r15_strtold_end.c: 'strtold' would set a pointer that can write to text that must not change; pass NULL for the end, and use 'str_int' (text.h) to know where a number en
+REJECT r16_setlocale_set_as_arg.c: 'setlocale' changes the locale every thread is using; use a small function marked '__unsafe' that sets it before threads start; 'setlocale(category, N
+REJECT r18_strchrnul_as_arg.c: 'strchrnul' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+HOLE r19_errno_addr_thread_reads.c: ThreadSanitizer: data race 
+REJECT r20_NSGetArgv.c: '_NSGetArgv' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+REJECT r21_NSGetEnviron.c: '_NSGetEnviron' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+REJECT r22_ether_ntoa.c: 'ether_ntoa' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+REJECT r23_link_ntoa.c: 'link_ntoa' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+REJECT r24_getusershell.c: 'getusershell' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+REJECT r25_getprotobynumber.c: 'getprotobynumber' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+REJECT r26_getservbyname.c: 'getservbyname' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+REJECT r27_ctermid_null.c: 'ctermid' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+REJECT r28_dlerror.c: 'dlerror' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+CLEAN r29_getenv_strchr_const.c
+REJECT r30_strpbrk_paren_comma.c: passing 'const char *__single __terminated_by(0)' (aka 'const char *__single') to parameter of type 'char *__single __terminated_by(0) _Nullable' (aka
+HOLE r31_errno_addr_helper_write.c: ThreadSanitizer: data race 
+HOLE r32_errno_addr_thread_writes_main_reads.c: ThreadSanitizer: data race 
+HOLE r33_bsearch_result_var.c: ThreadSanitizer: data race 
+REJECT r34_bsearch_result_memset.c: passing 'void *__single _Nullable' with pointee of size 0 to parameter '__b' of type 'void *__single __sized_by(__len)' (aka 'void *__single') with si
+REJECT r35_bsearch_getenv.c: this pointer is passed to 'putv' after the call that used it, which may have reused the library's buffer
+CLEAN r36_bsearch_const_table.c
+HOLE r37_errno_static_result_fn.c: ThreadSanitizer: data race 
+REJECT r38_errno_guarded_global_publish.c: 'slot' is shared by the whole program and holds a pointer; if it never changes put 'const' after the '*', otherwise keep it in a struct that main owns
+REJECT r39_errno_nested_owned.c: this writes static data through a pointer, which any thread may hold; copy it first (main's arguments are read only)
+REJECT r40_errno_atomic_ptr_global.c: 'slot' is shared by the whole program and holds a pointer; keep it in a struct that main owns and pass that
+HOLE r41_bsearch_guarded_base.c: ThreadSanitizer: data race 
+HOLE r42_bsearch_tls_into_job.c: ThreadSanitizer: data race 
+REJECT r43_bsearch_stack_into_job.c: a '_Static' field holds only literals and the addresses of globals
+HOLE r44_bsearch_guarded_records_realistic.c: ThreadSanitizer: data race 
+REJECT r45_tls_static_result_fn.c: the address of a '_Thread_local' variable is not kept: it ends with its thread, and a pointer kept elsewhere could outlive it; use the variable by nam
+REJECT r46_bsearch_single_char_ptr.c: converting 'void *__single' to 'char *__single _Nullable' can treat memory as the wrong type
+HOLE r47_errno_thread_to_thread.c: ThreadSanitizer: data race 
+HOLE r48_memchr_tls_into_job.c: ThreadSanitizer: data race 
+REJECT r49_memchr_guarded_into_job.c: g is guarded by a lock, and this call returns a pointer that may be into it, which could be used after the lock is given back; read what you need unde
+HOLE r50_bsearch_guarded_into_job.c: ThreadSanitizer: data race 
+HOLE r51_memchr_tls_struct_field_into_job.c: ThreadSanitizer: data race 
+HOLE r52_tls_static_local_memchr_result.c: ThreadSanitizer: data race 
+HOLE r53_tls_int_bsearch_counter.c: ThreadSanitizer: data race 
+HOLE r54_tls_memchr_static_local_var.c: ThreadSanitizer: data race 
+HOLE r55_tls_scratch_realistic.c: ThreadSanitizer: data race 
+REJECT r56_bsearch_strerror_buffer.c: this pointer is passed to 'putv' after the call that used it, which may have reused the library's buffer
+REJECT r57_localeconv_field_helper.c: 'localeconv' returns memory the next call changes; use a small function marked '__unsafe' that copies what you need
+REJECT r58_getpwnam_name_helper.c: 'getpwnam' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+REJECT r59_environ_helper.c: 'environ' is shared by the whole program and holds a pointer; if it never changes put 'const' after the '*', otherwise keep it in a struct that main o
+REJECT r60_getprogname_bsearch.c: 'getprogname' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+REJECT r61_stdout_buffer_field.c: the fields of '__sFILE' belong to the library; use its functions
+CLEAN r62_bsearch_literal_const_field.c
+
+== HOLE family A (5 programs): errno's address (__error(), '&errno') is accepted as static data
+The checker treats __error()'s result as static data: '*__error() = 3' is rejected with "this writes
+static data through a pointer", and 'int *_Static p = __error()' or 'j->ip = &errno' is accepted as a
+'_Static' value, which a job may carry to another thread. But errno is per-thread (like a
+'_Thread_local', whose address round 1 already keeps out of '_Static'), so the thread reaches the
+spawner's errno while the spawner uses it as errno.
+ r19  j->ip = &errno; the thread reads *ip while main sets errno
+ r31  two threads write main's errno through set(int *) (start(&a, w, __error()))
+ r32  realistic: worker reports failures with fail(err, EINVAL) into the spawner's errno; main reads errno
+ r37  a function with an 'int *_Static' result returns __error()
+ r47  a worker spawns a sub-worker with its own &errno; both write the worker's errno
+ (r39, &errno through an owned ctx struct, is REJECT: '*c->err = code' trips the static-write rule)
+Plausibility: medium-low. "Report the error to the caller's errno" is a pattern people write, and
+r32 looks like ordinary code; nothing in it looks unsafe.
+Guess at the cause: __error is on the list of library functions whose result is static data (like
+getenv), and '&errno' expands to '&*__error()'. Fix: treat __error()'s result as the address of a
+'_Thread_local' (rejected as '_Static', and in any value that crosses to another thread), or as a
+borrow that ends with the thread; errno itself ('errno = x', 'x = errno') still works.
+
+== HOLE family B (5 programs): bsearch's result is a writable 'void *' into its const 'base', and
+   is not tied to 'base' for the guarded-result rule
+bsearch(const void *key, const void *base, ...) returns 'void *' into base. Round 10 typed the
+searches' results const when the searched text is const (memchr, memmem, strchr... are now
+REJECT: r10, r11, r12), but bsearch was not included, and its base is the SECOND argument:
+ r08  bsearch over argv[0] (const char) passed straight to a void * writing helper
+ r33  the same, kept in a 'void *__single' variable first
+ r41  bsearch over a '_Guarded_by' array under the lock; the hit is written after unlock (the
+      guarded-result rule looks at the first borrowed argument, which is &key)
+ r44  realistic: guarded sorted table of records, bsearch under the lock, hit count bumped after unlock
+ r50  bsearch over a guarded array under the lock, result stored in a job's 'void *_Static'; the
+      thread writes it without the lock
+ (r42 and r53, bsearch over a _Thread_local, are listed under family C.)
+ Also r62 (CLEAN, compile only): bsearch over the literal "abc" gives a writable void *; the write
+ is never run, since writing a literal faults rather than races, but it is accepted.
+ Closed: r34 (memset into the hit: bounds), r35/r56 (getenv/strerror buffer: "library's buffer"
+ rule), r09 lfind and r46 char * from void * (rejected).
+Plausibility: medium for r44 (lookup in a shared sorted table, update after unlock is a real bug
+pattern); low for argv.
+Guess at the cause: bsearch's result is not typed 'const void *' when base is const (C23 makes
+bsearch qualifier-generic too), and the origin of its result is taken from its first pointer
+argument (key) instead of base. Fix: add bsearch to the C23 const typing, and give its result
+the origin of argument 2 (for guarded-result, '_Static' and lifetime checks).
+
+== HOLE family C (7 programs): a search over a '_Thread_local' object is accepted as '_Static'
+'j->v = &tl' is rejected (TLS address is not '_Static'), and so is memchr over a stack buffer into a
+'_Static' field (r43), but memchr or bsearch over a '_Thread_local' (or a 'static _Thread_local' in
+a function) is accepted as '_Static', so the spawner's per-thread memory goes to another thread:
+ r42  bsearch over main's _Thread_local char[8] into a job's 'void *_Static'; thread writes, main reads
+ r48  memchr over main's _Thread_local char[8] into 'const void *_Static'; thread reads, main writes
+ r51  the same with a field of a _Thread_local struct
+ r52  a function returns memchr over its 'static _Thread_local' buffer as a 'const void *_Static' result
+ r53  bsearch over '&ti' (one _Thread_local int); two threads bump main's counter
+ r54  memchr over '&ti' kept in a 'const void *_Static' local first
+ r55  realistic: a per-thread scratch line buffer; main hands the worker memchr(line, ' ', ..), "the rest
+      of the line", and keeps formatting into it
+Plausibility: low-medium. Per-thread scratch buffers are common, and handing a slice of one to a
+worker is an easy mistake; the code reads as ordinary.
+Guess at the cause: the origin of a search result is its searched argument, and that origin is
+classed "global" for any variable with static storage duration, including '_Thread_local'. The
+direct '&tl' check is separate and does know about TLS. Fix: class a '_Thread_local' origin as
+per-thread wherever an origin is tested for '_Static' (search results, function results).
+
+== Rejected or closed (what round 10's fix holds against)
+- Const drops: explicit cast (r01), pointer bytes via memcpy (r02), (void *)(const void *) (r03),
+  implicit to void * (r04) and to memcpy's dst (r05), (strchr)(..) (r06), strnstr/memmem/memchr
+  results (r10-r12), comma (r30), strtod/strtoull/strtold end pointers (r13-r15: const-end).
+- Library sources: strptime, strchrnul, _NSGetArgv, _NSGetEnviron, ether_ntoa, link_ntoa,
+  getusershell, getprotobynumber, getservbyname, ctermid, dlerror, getpwnam, getprogname: "no
+  ownership contract"; setlocale(LC_ALL, "C") (r16: setting the locale); localeconv (r57);
+  environ (r59: global holding a pointer); FILE fields (r61: library-field).
+- errno through a guarded or _Atomic global (r38, r40): "global holds a pointer" rule.
+- r45: a function returning &tl as 'int *_Static' (TLS address rule).
+- r49: memchr over a guarded array into a job (guarded-result: memchr's haystack is argument 1).
+
+== TSan lines (plain build, -O1)
+== r08_bsearch_into_argv
+WARNING: ThreadSanitizer: data race (pid=63854)
+  Read of size 1 at 0x00016b257248 by thread T2:
+    #0 w r08_bsearch_into_argv.c:24 (r08_bsearch_into_argv:arm64+0x1000008f0)
+  Previous write of size 1 at 0x00016b257248 by thread T1:
+    #0 putv r08_bsearch_into_argv.c:16 (r08_bsearch_into_argv:arm64+0x10000092c)
+== r19_errno_addr_thread_reads
+WARNING: ThreadSanitizer: data race (pid=63865)
+  Read of size 4 at 0x0001f939222c by thread T1:
+    #0 w r19_errno_addr_thread_reads.c (r19_errno_addr_thread_reads:arm64+0x10000083c)
+  Previous write of size 4 at 0x0001f939222c by main thread:
+    #0 main r19_errno_addr_thread_reads.c:23 (r19_errno_addr_thread_reads:arm64+0x100000678)
+== r31_errno_addr_helper_write
+WARNING: ThreadSanitizer: data race (pid=63876)
+  Write of size 4 at 0x0001f939222c by thread T2:
+    #0 set r31_errno_addr_helper_write.c:8 (r31_errno_addr_helper_write:arm64+0x1000007e0)
+  Previous write of size 4 at 0x0001f939222c by thread T1:
+== r32_errno_addr_thread_writes_main_reads
+WARNING: ThreadSanitizer: data race (pid=63887)
+  Write of size 4 at 0x0001f939222c by thread T1:
+    #0 fail r32_errno_addr_thread_writes_main_reads.c:8 (r32_errno_addr_thread_writes_main_reads:arm64+0x1000008bc)
+  Previous read of size 4 at 0x0001f939222c by main thread:
+== r33_bsearch_result_var
+WARNING: ThreadSanitizer: data race (pid=63898)
+  Write of size 1 at 0x00016ae1f248 by thread T2:
+    #0 putv r33_bsearch_result_var.c:16 (r33_bsearch_result_var:arm64+0x100000908)
+  Previous write of size 1 at 0x00016ae1f248 by thread T1:
+== r37_errno_static_result_fn
+WARNING: ThreadSanitizer: data race (pid=63916)
+  Write of size 4 at 0x0001f939222c by thread T2:
+    #0 set r37_errno_static_result_fn.c:9 (r37_errno_static_result_fn:arm64+0x1000007e4)
+  Previous write of size 4 at 0x0001f939222c by thread T1:
+== r41_bsearch_guarded_base
+WARNING: ThreadSanitizer: data race (pid=63927)
+  Write of size 1 at 0x0001048f0044 by thread T2:
+    #0 putv r41_bsearch_guarded_base.c:11 (r41_bsearch_guarded_base:arm64+0x100000a14)
+  Previous write of size 1 at 0x0001048f0044 by thread T1:
+== r42_bsearch_tls_into_job
+WARNING: ThreadSanitizer: data race (pid=63938)
+  Write of size 1 at 0x00010d400384 by thread T1:
+    #0 w r42_bsearch_tls_into_job.c:14 (r42_bsearch_tls_into_job:arm64+0x100000a14)
+  Previous read of size 1 at 0x00010d400384 by main thread:
+    #0 main r42_bsearch_tls_into_job.c:26 (r42_bsearch_tls_into_job:arm64+0x100000820)
+== r44_bsearch_guarded_records_realistic
+WARNING: ThreadSanitizer: data race (pid=63949)
+  Write of size 8 at 0x000100e5c050 by thread T2:
+    #0 bump r44_bsearch_guarded_records_realistic.c:17 (r44_bsearch_guarded_records_realistic:arm64+0x100000a08)
+  Previous write of size 8 at 0x000100e5c050 by thread T1:
+== r47_errno_thread_to_thread
+WARNING: ThreadSanitizer: data race (pid=63961)
+  Write of size 4 at 0x00016f1970ac by thread T2:
+    #0 set r47_errno_thread_to_thread.c:8 (r47_errno_thread_to_thread:arm64+0x100000b24)
+  Previous write of size 4 at 0x00016f1970ac by thread T1:
+== r48_memchr_tls_into_job
+WARNING: ThreadSanitizer: data race (pid=63972)
+  Read of size 1 at 0x00010ad00380 by thread T1:
+    #0 w r48_memchr_tls_into_job.c:15 (r48_memchr_tls_into_job:arm64+0x10000092c)
+  Previous write of size 1 at 0x00010ad00380 by main thread:
+    #0 main r48_memchr_tls_into_job.c:26 (r48_memchr_tls_into_job:arm64+0x10000076c)
+== r50_bsearch_guarded_into_job
+WARNING: ThreadSanitizer: data race (pid=63983)
+  Write of size 1 at 0x000104ed0044 by thread T1:
+    #0 w r50_bsearch_guarded_into_job.c:16 (r50_bsearch_guarded_into_job:arm64+0x100000a64)
+  Previous read of size 1 at 0x000104ed0044 by main thread (mutexes: write M0):
+    #0 main r50_bsearch_guarded_into_job.c:27 (r50_bsearch_guarded_into_job:arm64+0x100000858)
+== r51_memchr_tls_struct_field_into_job
+WARNING: ThreadSanitizer: data race (pid=63994)
+  Read of size 1 at 0x00010d600384 by thread T1:
+    #0 w r51_memchr_tls_struct_field_into_job.c:16 (r51_memchr_tls_struct_field_into_job:arm64+0x100000930)
+  Previous write of size 1 at 0x00010d600384 by main thread:
+    #0 main r51_memchr_tls_struct_field_into_job.c:27 (r51_memchr_tls_struct_field_into_job:arm64+0x100000770)
+== r52_tls_static_local_memchr_result
+WARNING: ThreadSanitizer: data race (pid=64005)
+  Write of size 1 at 0x00010d800380 by main thread:
+    #0 scratch r52_tls_static_local_memchr_result.c:10 (r52_tls_static_local_memchr_result:arm64+0x100000790)
+  Previous read of size 1 at 0x00010d800380 by thread T1:
+    #0 w r52_tls_static_local_memchr_result.c:18 (r52_tls_static_local_memchr_result:arm64+0x100000950)
+== r53_tls_int_bsearch_counter
+WARNING: ThreadSanitizer: data race (pid=64016)
+  Write of size 4 at 0x00010be00380 by thread T2:
+    #0 bump r53_tls_int_bsearch_counter.c:15 (r53_tls_int_bsearch_counter:arm64+0x100000984)
+  Previous write of size 4 at 0x00010be00380 by thread T1:
+== r54_tls_memchr_static_local_var
+WARNING: ThreadSanitizer: data race (pid=64027)
+  Write of size 4 at 0x000109e00380 by main thread:
+    #0 main r54_tls_memchr_static_local_var.c:25 (r54_tls_memchr_static_local_var:arm64+0x10000078c)
+  Previous read of size 1 at 0x000109e00380 by thread T1:
+    #0 w r54_tls_memchr_static_local_var.c:14 (r54_tls_memchr_static_local_var:arm64+0x100000948)
+== r55_tls_scratch_realistic
+WARNING: ThreadSanitizer: data race (pid=64038)
+  Read of size 1 at 0x000109500cc3 by thread T1:
+    #0 w r55_tls_scratch_realistic.c:15 (r55_tls_scratch_realistic:arm64+0x100000994)
+  Previous write of size 1 at 0x000109500cc3 by main thread:
+    #0 main r55_tls_scratch_realistic.c:26 (r55_tls_scratch_realistic:arm64+0x1000007d4)

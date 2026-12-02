@@ -171,13 +171,108 @@ theorem need_aliasCurrent :
         [new 0, newv 1, mkalias 3, get 2 0, store 1 2, free 0, load 2 3, deref 2]]
       .useAfterFree := by decide
 
-/-! ## Idioms under the full rules -/
-
 /-- Accepted, and this run ends normally. -/
 def fine (P : List Fn) : Prop :=
   check Rules.full P = true ∧ (match run P 40 with | .ok _ => true | _ => false) = true
 
 instance (P : List Fn) : Decidable (fine P) := by unfold fine; infer_instance
+
+/-! ## Owner out parameters (`int *_Owned _Nullable *p`) -/
+
+/-- `void av_packet_free(int *_Owned _Nullable *p) { free(_Take(*p)); }` -/
+def ooutFree : Fn := ⟨[(.oout, false)], [], free 0, none⟩
+
+/-- `b = x; av_packet_free(&x); *b;` (variables `x`, `b`). -/
+theorem need_callEndsOwned :
+    hole { Rules.full with callEndsOwned := false }
+      [mainFn [.own, .bor] [new 0, get 1 0, call 1 [0] none, deref 1], ooutFree]
+      .useAfterFree := by decide
+
+/-- The address of a plain borrow: `b = o; av_packet_free(&b); free(_Take(o));`
+(variables `o`, `b`). The callee frees `o`'s block through `b`. -/
+theorem need_ooutOwner :
+    hole { Rules.full with ooutOwner := false }
+      [mainFn [.own, .bor] [new 0, get 1 0, call 1 [1] none, free 0], ooutFree]
+      .doubleFree := by decide
+
+/-- A borrow of what `x` owns next to `&x`: `void f(int *in, int *_Owned *p)
+{ free(_Take(*p)); *in; }` called as `b = x; f(b, &x);` -/
+theorem need_argsApart_oout :
+    hole { Rules.full with argsApart := false }
+      [mainFn [.own, .bor] [new 0, get 1 0, call 1 [1, 0] none],
+       ⟨[(.bor, false), (.oout, false)], [], seqs [free 1, deref 0], none⟩] .useAfterFree := by
+  decide
+
+/-- `&x` twice: `void f(int *_Owned *a, int *_Owned *b) { l = *a; free(_Take(*b)); *l; }`
+called as `f(&x, &x)`. -/
+theorem need_argsApart_oout_twice :
+    hole { Rules.full with argsApart := false }
+      [mainFn [.own] [new 0, call 1 [0, 0] none],
+       ⟨[(.oout, false), (.oout, false)], [.bor], seqs [get 2 0, free 1, deref 2], none⟩]
+      .useAfterFree := by decide
+
+/-- `void f(int **out, int *_Owned *p) { *out = *p; }` then `f(&o, &x); free(_Take(x)); *o;`:
+what `*p` holds may be stored, so the out argument carries `x`'s block. -/
+theorem need_interior_oout :
+    hole { Rules.full with interior := false } (useField .oout false) .useAfterFree := by decide
+
+/-- The same callee with `p` `_Noescape`, which exempts the argument, so the
+body must not store `*p`. -/
+theorem need_noEscapeChecked_oout :
+    hole { Rules.full with noEscapeChecked := false } (useField .oout true) .useAfterFree := by
+  decide
+
+/-- Accepted, the run ends normally, and `test` holds of the final state. -/
+def endsWith (P : List Fn) (test : St → Bool) : Prop :=
+  check Rules.full P = true ∧ (match run P 40 with | .ok st => test st | _ => false) = true
+
+instance (P : List Fn) (test : St → Bool) : Decidable (endsWith P test) := by
+  unfold endsWith; infer_instance
+
+/-- `x = malloc(); av_packet_free(&x);`: afterwards `x` (block 2) is null and
+the heap block (3) is freed, so nothing leaks. -/
+theorem packet_free_ok :
+    endsWith [mainFn [.own] [new 0, call 1 [0] none, free 0], ooutFree]
+      fun st => st.cont 2 == .null && !st.alive 3 := by decide
+
+/-- `void alloc_into(int *_Owned _Nullable *p) { free(_Take(*p)); *p = malloc(); }`
+then `alloc_into(&x); b = x; *b; free(_Take(x));` -/
+theorem alloc_into_ok :
+    endsWith [mainFn [.own, .bor] [call 1 [0] none, get 1 0, deref 1, free 0],
+      ⟨[(.oout, false)], [], seqs [free 0, new 0], none⟩]
+      fun st => st.cont 2 == .null && !st.alive 4 := by decide
+
+/-- Passing `p` on: `void relay_free(int *_Owned _Nullable *p) { av_packet_free(p); }` -/
+theorem oout_relay_ok :
+    endsWith [mainFn [.own] [new 0, call 1 [0] none], ⟨[(.oout, false)], [], call 2 [0] none, none⟩,
+      ooutFree]
+      fun st => st.cont 2 == .null && !st.alive 3 := by decide
+
+/-- The caller reuses `x` after the call: `av_packet_free(&x); x = malloc();
+b = x; *b; free(_Take(x));` -/
+theorem oout_reuse_ok :
+    fine [mainFn [.own, .bor] [new 0, call 1 [0] none, new 0, get 1 0, deref 1, free 0],
+      ooutFree] := by decide
+
+/-- A struct exclusive parameter passed on as an owner out argument, and back. -/
+theorem oout_ex_ok :
+    fine [mainFn [.own] [new 0, call 1 [0] none],
+      ⟨[(.ex, false)], [], call 2 [0] none, none⟩,
+      ⟨[(.oout, false)], [], call 3 [0] none, none⟩,
+      ⟨[(.ex, false)], [], free 0, none⟩] := by decide
+
+/-- A result that borrows the new owner: `int *alloc_get(int *_Owned _Nullable *p)
+{ free(_Take(*p)); *p = malloc(); return *p; }` then `b = alloc_get(&x); *b; free(_Take(x));` -/
+theorem oout_return_ok :
+    fine [mainFn [.own, .bor] [call 1 [0] (some 1), deref 1, free 0],
+      ⟨[(.oout, false)], [.bor], seqs [free 0, new 0, get 1 0], some 1⟩] := by decide
+
+/-- And the borrow ends when `x` is freed. -/
+theorem oout_return_rejected :
+    check Rules.full [mainFn [.own, .bor] [call 1 [0] (some 1), free 0, deref 1],
+      ⟨[(.oout, false)], [.bor], seqs [free 0, new 0, get 1 0], some 1⟩] = false := by decide
+
+/-! ## Idioms under the full rules -/
 
 /-- `set(&o, b); *o; free(b);` -/
 theorem use_first_ok :

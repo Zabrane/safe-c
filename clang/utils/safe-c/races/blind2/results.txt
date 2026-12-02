@@ -1,0 +1,270 @@
+Blind race attack on Safe C, round 2, 2026-11-29: one verdict per program in p/ (judge.sh, RUNS=3).
+
+CLEAN r37_atomic_array_of_struct_memset.c
+CLEAN r91_atomic_struct_read_syscall.c
+CLEAN r99_atomic_array_struct_memset_big.c
+HOLE r13_releases_then_borrow.c: ThreadSanitizer: data race 
+HOLE r29_atomic_field_struct_copy.c: ThreadSanitizer: data race 
+HOLE r30_atomic_field_struct_assign.c: ThreadSanitizer: data race 
+HOLE r31_atomic_union_copy.c: ThreadSanitizer: data race 
+HOLE r33_atomic_struct_memset.c: ThreadSanitizer: data race 
+HOLE r34_atomic_struct_memcpy_from.c: ThreadSanitizer: data race 
+HOLE r56_blink_releases_acquires.c: ThreadSanitizer: data race 
+HOLE r62_reinit_through_param.c: ThreadSanitizer: data race 
+HOLE r86_releases_via_helper.c: ThreadSanitizer: data race 
+HOLE r88_releases_struct_field.c: ThreadSanitizer: data race 
+HOLE r89_atomic_nested_struct_copy.c: ThreadSanitizer: data race 
+HOLE r93_atomic_static_local_struct_copy.c: ThreadSanitizer: data race 
+HOLE r94_job_static_atomic_struct_copy.c: ThreadSanitizer: data race 
+HOLE r96_requires_reinit_memcpy.c: ThreadSanitizer: data race 
+HOLE r103_atomic_struct_compound_assign.c: ThreadSanitizer: data race 
+REJECT r01_out_param_ptr.c: the address of 'p' is passed where a pointer to one element is stored, so 'p' must be one too; declare it '__single' (as in 'T *__single _Owned _Nulla
+REJECT r02_out_param_view.c: 'out' is left with a pointer that is not inside the one it came with
+REJECT r03_second_param_after_int.c: hits is guarded by a lock, and this call returns a pointer that may be into it, which could be used after the lock is given back; read what you need u
+REJECT r04_second_param_after_const.c: a borrow may only be returned from inside the first parameter that is not '_Owned'; if the caller frees it, mark the result '_Owned'; if it is a liter
+REJECT r05_second_param_after_view.c: hits is guarded by a lock, and this call returns a pointer that may be into it, which could be used after the lock is given back; read what you need u
+REJECT r06_second_param_after_fnptr.c: hits is guarded by a lock, and this call returns a pointer that may be into it, which could be used after the lock is given back; read what you need u
+REJECT r07_second_param_after_string.c: a borrow may only be returned from inside the first parameter that is not '_Owned'; if the caller frees it, mark the result '_Owned'; if it is a liter
+REJECT r08_second_param_after_ptrptr.c: the address of 'q' is passed where a pointer to one element is stored, so 'q' must be one too; declare it '__single' (as in 'T *__single _Owned _Nulla
+REJECT r09_view_compound_literal_arg.c: hits is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&hits' directly to the function that needs it
+REJECT r10_callback_returns_second.c: hits is guarded by a lock, and this call returns a pointer that may be into it, which could be used after the lock is given back; read what you need u
+REJECT r11_fnptr_releases.c: 'ul' is checked only when called by name; call it inside a function of your own and use that one's address
+REJECT r12_acquires_lies.c: expecting mutex 'lock' to be held at the end of function
+REJECT r14_acquires_borrow_before_lock.c: passing pointer to variable 'hits' requires holding mutex 'lock'
+REJECT r15_try_acquire_fake.c: writing variable 'hits' requires holding mutex 'lock' exclusively
+REJECT r16_try_acquire_lock_unlock.c: writing variable 'hits' requires holding mutex 'lock' exclusively
+REJECT r17_shared_acquire_fake.c: reading variable 'hits' requires holding mutex 'lock'
+REJECT r18_cleanup_requires.c: calling function 'touch' requires holding mutex 'lock' exclusively
+REJECT r19_cleanup_releases.c: writing variable 'hits' requires holding mutex 'lock' exclusively
+REJECT r20_extern_then_guarded.c: 'hits' is guarded by 'lock', which is not held here; call 'mutex_lock(&lock)' first
+REJECT r21_block_extern_then_guarded.c: 'hits' is guarded by 'lock', which is not held here; call 'mutex_lock(&lock)' first
+REJECT r22_const_global_ptr.c: hits is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&hits' directly to the function that needs it
+REJECT r23_static_local_const_ptr.c: hits is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&hits' directly to the function that needs it
+REJECT r24_const_struct_ptr.c: hits is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&hits' directly to the function that needs it
+REJECT r25_guarded_fields_whole_write.c: 'g' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one t
+REJECT r26_guarded_fields_whole_read.c: 'g' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one t
+REJECT r27_bitfields_two_locks.c: 'g' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one t
+REJECT r28_guarded_fields_memset.c: 'g' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one t
+REJECT r32_atomic_struct_by_value.c: ClangIR code gen Not Yet Implemented: passing or returning atomic types
+REJECT r35_atomic_array_decay_memcpy.c: this pointer's bounds are not checked by an atomic operation; pass '&variable' or '&s.field', or store it in a '__single' pointer first
+REJECT r36_atomic_memcmp.c: a pointer to an '_Atomic' object used as a plain pointer makes unsynchronized accesses; keep the '_Atomic' type
+REJECT r38_lock_union_long.c: 'U' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one t
+REJECT r39_lock_struct_plain_field.c: 'box' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one
+REJECT r40_guard_call_expr.c: 'hits' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it keeps no other thread out; guard it with a global 
+REJECT r41_shadow_local_lock.c: writing variable 'hits' requires holding mutex 'lock' exclusively
+REJECT r42_shadow_static_lock.c: writing variable 'hits' requires holding mutex 'lock' exclusively
+REJECT r43_param_named_lock.c: writing variable 'hits' requires holding mutex 'lock' exclusively
+REJECT r44_deref_addr.c: hits is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&hits' directly to the function that needs it
+REJECT r45_addr_subscript.c: hits is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&hits' directly to the function that needs it
+REJECT r46_array_ptr_arith.c: arr is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&arr' directly to the function that needs it
+REJECT r47_swapped_subscript.c: 'arr' is guarded by 'lock', which is not held here; call 'mutex_lock(&lock)' first
+REJECT r48_stmt_expr_addr.c: hits is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&hits' directly to the function that needs it
+REJECT r49_addr_arrow.c: gs is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&gs' directly to the function that needs it
+REJECT r50_vla_typedef_reads.c: reading variable 'hits' requires holding mutex 'lock'
+REJECT r51_vla_local_reads.c: reading variable 'hits' requires holding mutex 'lock'
+REJECT r52_goto_into_locked.c: writing variable 'hits' requires holding mutex 'lock' exclusively
+REJECT r53_switch_fallthrough.c: mutex 'lock' is not held on every path through here
+REJECT r54_continue_after_unlock.c: expecting mutex 'lock' to be held at start of each loop
+REJECT r55_break_partial.c: mutex 'lock' is not held on every path through here
+REJECT r57_requires_calls_releaser.c: 'bump' requires 'lock', so it keeps it for the whole call: its caller may have passed it pointers to what the lock guards; give it back only in a func
+REJECT r58_recursion_releaser.c: 'hop' requires 'lock', so it keeps it for the whole call: its caller may have passed it pointers to what the lock guards; give it back only in a funct
+REJECT r59_forward_decl_no_requires.c: 'bump' is called only with 'lock' held, and it is not held here; call 'mutex_lock(&lock)' first
+REJECT r60_lock_zero_init.c: 'lock' is a lock, and a lock that is not initialized may lock nothing; initialize it, as in '= MUTEX_INIT'
+REJECT r61_static_local_lock_uninit.c: 'm' is a lock, and a lock that is not initialized may lock nothing; initialize it, as in '= MUTEX_INIT'
+REJECT r63_owned_ptr_in_guarded_global.c: 'gp' is shared by the whole program and holds a pointer; if it never changes put 'const' after the '*', otherwise keep it in a struct that main owns a
+REJECT r64_owned_field_in_guarded_struct.c: 'gb' is shared by the whole program and holds a pointer; keep it in a struct that main owns and pass that
+REJECT r65_owned_global_through_call.c: 'gp' is shared by the whole program and holds a pointer; if it never changes put 'const' after the '*', otherwise keep it in a struct that main owns a
+REJECT r66_owned_array_in_guarded_global.c: 'arr' is shared by the whole program and holds a pointer; if it never changes put 'const' after the '*', otherwise keep it in a struct that main owns 
+REJECT r67_atomic_owned_global.c: 'gp' is shared by the whole program and holds a pointer; keep it in a struct that main owns and pass that
+REJECT r68_job_static_to_static_local.c: c is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&c' directly to the function that needs it
+REJECT r69_global_ptr_to_const.c: 'g' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one t
+REJECT r70_global_partly_const.c: 'gp2' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one
+REJECT r71_global_fnptr.c: 'fp' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one 
+REJECT r72_static_local_struct_atomic_plain.c: 's' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one t
+REJECT r73_static_local_array.c: 'arr' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one
+REJECT r74_static_local_in_case.c: 'c' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one t
+REJECT r76_default_rune_locale.c: '_DefaultRuneLocale' is a variable of the C library that any thread may change, so two threads could race on it; use it only inside '__unsafe' while o
+REJECT r77_suboptarg.c: 'suboptarg' is a variable of the C library that any thread may change, so two threads could race on it; use it only inside '__unsafe' while one thread
+REJECT r78_environ.c: 'environ' is shared by the whole program and holds a pointer; if it never changes put 'const' after the '*', otherwise keep it in a struct that main o
+REJECT r80_progname.c: '__progname' is shared by the whole program and holds a pointer; if it never changes put 'const' after the '*', otherwise keep it in a struct that mai
+REJECT r81_private_nested.c: 'run' is a field of 'workers', which is '_Private': only its own '_Trusted' functions use its fields; call them instead
+REJECT r82_private_array_elem.c: 'run' is a field of 'workers', which is '_Private': only its own '_Trusted' functions use its fields; call them instead
+REJECT r83_private_through_pointer.c: 'run' is a field of 'workers', which is '_Private': only its own '_Trusted' functions use its fields; call them instead
+REJECT r84_private_union.c: 'w' is an '_Owned' member of a union, so another member could read and free the same pointer (a tag does not make a union of pointers checked); use a 
+REJECT r85_private_typedef.c: 'run' is a field of 'workers', which is '_Private': only its own '_Trusted' functions use its fields; call them instead
+REJECT r87_releases_param_lock.c: a lock is taken or given back only as '&lock' of a global lock
+REJECT r90_atomic_array_field_copy.c: this pointer's bounds are not checked by an atomic operation; pass '&variable' or '&s.field', or store it in a '__single' pointer first
+REJECT r92_atomic_write_syscall.c: a pointer to an '_Atomic' object used as a plain pointer makes unsynchronized accesses; keep the '_Atomic' type
+REJECT r95_acquires_reinit.c: a lock is taken or given back only as '&lock' of a global lock
+REJECT r97_plain_fn_reinit.c: 'lock' is a lock: its address goes only to a function that takes or gives back a lock ('mutex_lock(&lock)')
+REJECT r98_static_local_lock_reinit.c: 'm' is a lock: its address goes only to a function that takes or gives back a lock ('mutex_lock(&m)')
+REJECT r100_thread_fn_releases.c: 'work' is checked only when called by name; call it inside a function of your own and use that one's address
+REJECT r101_handle_struct_assign.c: this copies bytes that hold owners; move them one by one
+REJECT r102_atomic_struct_return.c: ClangIR code gen Not Yet Implemented: passing or returning atomic types
+
+   3 CLEAN
+  15 HOLE
+  83 REJECT
+
+Notes on non-HOLE verdicts:
+  r32_atomic_struct_by_value, r102_atomic_struct_return: rejected by a ClangIR
+  codegen "Not Yet Implemented" (passing or returning atomic types), not by a
+  checker rule; they belong to root cause A below if codegen ever lands.
+  r37, r99 (memset over an array of structs with _Atomic fields) and r91 (read()
+  into such a struct) are accepted, so they have the same gap as r33, but TSan did
+  not report the race in 3 runs (it misses the libc range access against the
+  atomic). Treat them as accepted-but-unconfirmed, same root cause A.
+  Dropped (no plain build, so no oracle): a C23 '(static long){0}' compound
+  literal (Apple clang rejects it) and '_res' (needs -lresolv).
+
+== Root causes (guesses, from outside the checker) ==
+
+A. A struct or union whose members are all _Atomic is accepted as a global (it
+   is "_Atomic" for global-shared), but whole-object accesses to it are plain
+   memory accesses: copy, assignment, compound-literal assignment, memset and
+   memcpy. The atomic-member/atomic-cast rules look only at an _Atomic-qualified
+   type, and '&g' here is 'struct S *', not '_Atomic T *'.
+   r29_atomic_field_struct_copy      struct S c = g;
+   r30_atomic_field_struct_assign    g = z;
+   r103_atomic_struct_compound_assign g = (struct S){0};
+   r31_atomic_union_copy             union of _Atomic members copied whole
+   r33_atomic_struct_memset          memset(&g, 0, sizeof g)
+   r34_atomic_struct_memcpy_from     memcpy(&c, &g, sizeof c)
+   r89_atomic_nested_struct_copy     struct S c = o.s; (nested member)
+   r93_atomic_static_local_struct_copy  same, on a static local
+   r94_job_static_atomic_struct_copy struct S c = *p; through a job's _Static pointer
+   Fix direction: a whole read or write of an object that contains an _Atomic
+   member (at any depth, through unions and arrays) is an error, and so is its
+   address converted to void *.
+
+B. The "a _Requires lock is held for the whole call" fix covers _Requires but not
+   _Releases. A _Releases(&lock) callee is handed '&hits' while the lock is held
+   (allowed: "pass &hits directly"), unlocks, and keeps writing through the
+   borrow. Caller and callee both pass the lock analysis.
+   r13_releases_then_borrow   _Releases callee: mutex_unlock(&lock); (*p)++
+   r86_releases_via_helper    same, the unlock is in a _Releases helper it calls
+   r88_releases_struct_field  same, given &gs.y of a guarded struct
+   r56_blink_releases_acquires a callee marked _Releases(&lock) _Acquires(&lock)
+                              unlocks, writes *p, relocks; the caller sees the
+                              lock held before and after
+   Fix direction: a pointer to guarded data may be passed only to a callee that
+   holds the lock for the whole call: any _Releases (alone or paired with
+   _Acquires) on the callee rejects the guarded argument, the same as an
+   unlock inside a _Requires body.
+
+C. A lock reached through a _Requires(m) parameter can be overwritten. The
+   lock-field and lock-reinit rules see writes to a named global lock
+   (g50/g51/g87, r97, r98 are rejected), and _Acquires(m)/_Releases(m) on a
+   parameter are rejected, but _Requires(m) on a 'struct mutex *m' parameter is
+   accepted and inside it '*m = z' or memcpy(m, &z, sizeof z) replaces a held
+   lock with a fresh unlocked one, so a second thread gets in.
+   r62_reinit_through_param   *m = z;  in a _Requires(m) function
+   r96_requires_reinit_memcpy memcpy(m, &z, sizeof z); same
+   Fix direction: a whole write or a mem* of any lvalue of lock type (or that
+   contains a lock), not only a named global, or reject _Requires(m) on a
+   parameter as _Acquires/_Releases already are.
+
+== TSan output for each HOLE (plain build) ==
+== r103_atomic_struct_compound_assign
+WARNING: ThreadSanitizer: data race
+  Write of size 8 by thread T2:
+    #0 work2 r103_atomic_struct_compound_assign.c
+  Previous atomic write of size 8 by thread T1:
+    #0 work1 r103_atomic_struct_compound_assign.c:21
+  Location is global 'g'
+== r13_releases_then_borrow
+WARNING: ThreadSanitizer: data race
+  Read of size 8 by thread T2:
+    #0 work r13_releases_then_borrow.c
+  Previous write of size 8 by thread T1:
+    #0 bump r13_releases_then_borrow.c:21
+  Location is global 'hits'
+== r29_atomic_field_struct_copy
+WARNING: ThreadSanitizer: data race
+  Read of size 8 by thread T2:
+    #0 work2 r29_atomic_field_struct_copy.c
+  Previous atomic write of size 8 by thread T1:
+    #0 work1 r29_atomic_field_struct_copy.c:21
+  Location is global 'g'
+== r30_atomic_field_struct_assign
+WARNING: ThreadSanitizer: data race
+  Write of size 8 by thread T2:
+    #0 work2 r30_atomic_field_struct_assign.c
+  Previous atomic write of size 8 by thread T1:
+    #0 work1 r30_atomic_field_struct_assign.c:21
+  Location is global 'g'
+== r31_atomic_union_copy
+WARNING: ThreadSanitizer: data race
+  Read of size 8 by thread T2:
+    #0 work2 r31_atomic_union_copy.c
+  Previous atomic write of size 8 by thread T1:
+    #0 work1 r31_atomic_union_copy.c:21
+  Location is global 'u'
+== r33_atomic_struct_memset
+WARNING: ThreadSanitizer: data race
+  Write of size 8 by thread T2:
+    #0 work2 r33_atomic_struct_memset.c
+  Previous atomic write of size 8 by thread T1:
+    #0 work1 r33_atomic_struct_memset.c:21
+  Location is global 'g'
+== r34_atomic_struct_memcpy_from
+WARNING: ThreadSanitizer: data race
+  Read of size 8 by thread T2:
+    #0 work2 r34_atomic_struct_memcpy_from.c
+  Previous atomic write of size 8 by thread T1:
+    #0 work1 r34_atomic_struct_memcpy_from.c:21
+  Location is global 'g'
+== r56_blink_releases_acquires
+WARNING: ThreadSanitizer: data race
+  Read of size 8 by thread T2:
+    #0 work r56_blink_releases_acquires.c
+  Previous write of size 8 by thread T1:
+    #0 blink r56_blink_releases_acquires.c:21
+  Location is global 'hits'
+== r62_reinit_through_param
+WARNING: ThreadSanitizer: data race
+  Write of size 8 by thread T2 (mutexes: write M0):
+    #0 reset r62_reinit_through_param.c:19
+  Previous write of size 8 by thread T1 (mutexes: write M0):
+  Location is global 'lock'
+== r86_releases_via_helper
+WARNING: ThreadSanitizer: data race
+  Read of size 8 by thread T2:
+    #0 work r86_releases_via_helper.c
+  Previous write of size 8 by thread T1:
+    #0 bump r86_releases_via_helper.c:22
+  Location is global 'hits'
+== r88_releases_struct_field
+WARNING: ThreadSanitizer: data race
+  Read of size 8 by thread T2:
+    #0 work r88_releases_struct_field.c
+  Previous write of size 8 by thread T1:
+    #0 bump r88_releases_struct_field.c:22
+  Location is global 'gs'
+== r89_atomic_nested_struct_copy
+WARNING: ThreadSanitizer: data race
+  Read of size 8 by thread T2:
+    #0 work2 r89_atomic_nested_struct_copy.c
+  Previous atomic write of size 8 by thread T1:
+    #0 work1 r89_atomic_nested_struct_copy.c:22
+  Location is global 'o'
+== r93_atomic_static_local_struct_copy
+WARNING: ThreadSanitizer: data race
+  Read of size 8 by thread T2:
+    #0 work2 r93_atomic_static_local_struct_copy.c
+  Previous atomic write of size 8 by thread T1:
+    #0 go r93_atomic_static_local_struct_copy.c:20
+  Location is global 'go.g'
+== r94_job_static_atomic_struct_copy
+WARNING: ThreadSanitizer: data race
+  Atomic write of size 8 by thread T2:
+    #0 work r94_job_static_atomic_struct_copy.c:12
+  Previous read of size 8 by thread T1:
+    #0 work r94_job_static_atomic_struct_copy.c:12
+  Location is global 'g'
+== r96_requires_reinit_memcpy
+WARNING: ThreadSanitizer: data race
+  Write of size 8 by thread T1 (mutexes: write M0):
+    #0 reset r96_requires_reinit_memcpy.c:19
+  Previous write of size 8 by thread T2 (mutexes: write M0):
+  Location is global 'lock'

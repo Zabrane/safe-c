@@ -5,5 +5,5 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
-static int counter;
+static _Atomic int counter;
 int main(void){ counter++; printf("%d\n",counter); }

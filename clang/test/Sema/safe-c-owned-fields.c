@@ -14,7 +14,7 @@ void free(void *_Nullable);
 
 struct node { int v; struct node *_Nullable _Owned next; };
 struct list { struct node *_Nullable _Owned head; size_t len; };
-struct node *_Nullable _Owned spare;
+_Thread_local struct node *_Nullable _Owned spare;
 
 void push(struct list * l, struct node *_Nullable _Owned n) {
   if (!n)

@@ -180,21 +180,21 @@ struct sb_with_other_data global_sb_with_other_data_side_effect_init =
 struct sb_with_other_data side_effects_in_ptr(struct sb_with_other_data* s) {
   *s = (struct sb_with_other_data){
     0,
-    // expected-error@+1{{initalizer for '__sized_by' pointer with side effects is not yet supported}}
+    // expected-error@+1{{initializer for '__sized_by' pointer with side effects is not yet supported}}
     get_single_ptr(),
     0x0
   };
 
   consume_sb_with_other_data((struct sb_with_other_data){
     0,
-    // expected-error@+1{{initalizer for '__sized_by' pointer with side effects is not yet supported}}
+    // expected-error@+1{{initializer for '__sized_by' pointer with side effects is not yet supported}}
     get_single_ptr(),
     0x0}
   );
 
   (void) (struct sb_with_other_data){
     0,
-    // expected-error@+1{{initalizer for '__sized_by' pointer with side effects is not yet supported}}
+    // expected-error@+1{{initializer for '__sized_by' pointer with side effects is not yet supported}}
     get_single_ptr(),
     0x0
   };
@@ -202,19 +202,19 @@ struct sb_with_other_data side_effects_in_ptr(struct sb_with_other_data* s) {
   (void)(struct NestedSB) {
     .inner = (struct sb_with_other_data) {
       .count = 0,
-      // expected-error@+1{{initalizer for '__sized_by' pointer with side effects is not yet supported}}
+      // expected-error@+1{{initializer for '__sized_by' pointer with side effects is not yet supported}}
       .buf = get_single_ptr(),
       .other = 0
     },
     .count = 0,
-    // expected-error@+1{{initalizer for '__sized_by' pointer with side effects is not yet supported}}
+    // expected-error@+1{{initializer for '__sized_by' pointer with side effects is not yet supported}}
     .buf = get_single_ptr(),
     .other = 0
   };
 
   return (struct sb_with_other_data ){
     0,
-    // expected-error@+1{{initalizer for '__sized_by' pointer with side effects is not yet supported}}
+    // expected-error@+1{{initializer for '__sized_by' pointer with side effects is not yet supported}}
     get_single_ptr(),
     0x0
   };
@@ -222,21 +222,21 @@ struct sb_with_other_data side_effects_in_ptr(struct sb_with_other_data* s) {
 
 struct sb_with_other_data side_effects_in_count(struct sb_with_other_data* s) {
   *s = (struct sb_with_other_data){
-    // expected-error@+1{{initalizer for size with side effects is not yet supported}}
+    // expected-error@+1{{initializer for size with side effects is not yet supported}}
     get_count(),
     0x0,
     0x0
   };
 
   consume_sb_with_other_data((struct sb_with_other_data){
-    // expected-error@+1{{initalizer for size with side effects is not yet supported}}
+    // expected-error@+1{{initializer for size with side effects is not yet supported}}
     get_count(),
     0x0,
     0x0}
   );
 
   (void) (struct sb_with_other_data){
-    // expected-error@+1{{initalizer for size with side effects is not yet supported}}
+    // expected-error@+1{{initializer for size with side effects is not yet supported}}
     get_count(),
     0x0,
     0x0
@@ -244,19 +244,19 @@ struct sb_with_other_data side_effects_in_count(struct sb_with_other_data* s) {
 
   (void)(struct NestedSB) {
     .inner = (struct sb_with_other_data) {
-      // expected-error@+1{{initalizer for size with side effects is not yet supported}}
+      // expected-error@+1{{initializer for size with side effects is not yet supported}}
       .count = get_count(),
       .buf = 0x0,
       .other = 0
     },
-    // expected-error@+1{{initalizer for size with side effects is not yet supported}}
+    // expected-error@+1{{initializer for size with side effects is not yet supported}}
     .count = get_count(),
     .buf = 0x0,
     .other = 0
   };
 
   return (struct sb_with_other_data ){
-    // expected-error@+1{{initalizer for size with side effects is not yet supported}}
+    // expected-error@+1{{initializer for size with side effects is not yet supported}}
     get_count(),
     0x0,
     0x0

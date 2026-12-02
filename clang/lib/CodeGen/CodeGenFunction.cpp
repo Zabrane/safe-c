@@ -1679,8 +1679,12 @@ void CodeGenFunction::GenerateCode(GlobalDecl GD, llvm::Function *Fn,
   //   function call is used by the caller, the behavior is undefined.
   if (getLangOpts().CPlusPlus && !FD->hasImplicitReturnZero() && !SawAsmBlock &&
       !FD->getReturnType()->isVoidType() && Builder.GetInsertBlock()) {
+    // Safe C++: falling off the end traps at every optimization level
+    // (Darwin defaults to -fno-strict-return, which returns garbage).
+    bool SafeCXXTrap = getLangOpts().SafeCXX;
     bool ShouldEmitUnreachable =
         CGM.getCodeGenOpts().StrictReturn ||
+        SafeCXXTrap ||
         !CGM.MayDropFunctionReturn(FD->getASTContext(), FD->getReturnType());
     if (SanOpts.has(SanitizerKind::Return)) {
       auto CheckOrdinal = SanitizerKind::SO_Return;
@@ -1690,7 +1694,7 @@ void CodeGenFunction::GenerateCode(GlobalDecl GD, llvm::Function *Fn,
       EmitCheck(std::make_pair(IsFalse, CheckOrdinal), CheckHandler,
                 EmitCheckSourceLocation(FD->getLocation()), {});
     } else if (ShouldEmitUnreachable) {
-      if (CGM.getCodeGenOpts().OptimizationLevel == 0)
+      if (CGM.getCodeGenOpts().OptimizationLevel == 0 || SafeCXXTrap)
         EmitTrapCall(llvm::Intrinsic::trap);
     }
     if (SanOpts.has(SanitizerKind::Return) || ShouldEmitUnreachable) {

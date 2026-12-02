@@ -1,0 +1,299 @@
+Blind race attack on Safe C, round 7, 2026-11-30: one verdict per program in p/ (judge.sh, RUNS=3).
+Method: 135 programs. Realistic: span helpers, log flush, sharded counters, guarded text/vec/map
+containers, config parsers (strtol/strtod end pointers), path/header parsers (strchr, strrchr,
+dirname), worker pools calling libc (getpwnam, gethostbyname, getopt, rand). Other: every shape of
+counted/sized/__null_terminated/__ended_by/_View value meeting guarded data, _Atomic, locks, jobs,
+_Thread_local; libc functions with hidden state not tried in rounds 1-6.
+
+| verdict | count |
+|---|---|
+| REJECT | 115 |
+| HOLE | 12 (8 race, 4 libc SEGV) |
+| CLEAN | 6 |
+| NOTSAN | 2 (no uchar.h on macOS) |
+| LEAK, CHEAT | 0 |
+| CRASH (compiler) | 0 in the final set; 1 found and minimized (crash_min_x114.c) |
+
+== Verdicts
+REJECT x01_result_counted_addr_elem.c: table is guarded by a lock, and this call returns a pointer that may be into it, which could be used after the lock is given back; read what you need 
+REJECT x02_result_counted_plus_one.c: table is guarded by a lock, and this call returns a pointer that may be into it, which could be used after the lock is given back; read what you need 
+REJECT x03_result_counted_ternary.c: table is guarded by a lock, and this call returns a pointer that may be into it, which could be used after the lock is given back; read what you need 
+REJECT x04_result_counted_comma.c: table is guarded by a lock, and this call returns a pointer that may be into it, which could be used after the lock is given back; read what you need 
+REJECT x05_result_counted_stmt_expr.c: table is guarded by a lock, and this call returns a pointer that may be into it, which could be used after the lock is given back; read what you need 
+REJECT x06_result_counted_nested.c: table is guarded by a lock, and this call returns a pointer that may be into it, which could be used after the lock is given back; read what you need 
+REJECT x07_result_counted_assign_later.c: table is guarded by a lock, and this call returns a pointer that may be into it, which could be used after the lock is given back; read what you need 
+REJECT x08_arg_counted_plus_zero.c: table is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&table' directly to the function that needs it
+REJECT x09_arg_counted_addr_elem0.c: table is guarded by a lock, and this call returns a pointer that may be into it, which could be used after the lock is given back; read what you need 
+REJECT x10_arg_counted_cast.c: table is guarded by a lock, and this call returns a pointer that may be into it, which could be used after the lock is given back; read what you need 
+REJECT x11_result_counted_deref_kept_single.c: table is guarded by a lock, and this call returns a pointer that may be into it, which could be used after the lock is given back; read what you need 
+REJECT x12_result_counted_generic.c: table is guarded by a lock, and this call returns a pointer that may be into it, which could be used after the lock is given back; read what you need 
+REJECT x13_static_result_requires_elem.c: table is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&table' directly to the function that needs it
+REJECT x14_static_counted_result_requires.c: table is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&table' directly to the function that needs it
+REJECT x15_counted_result_no_params.c: table is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&table' directly to the function that needs it
+REJECT x17_fnptr_struct_member_counted.c: table is guarded by a lock, and this call returns a pointer that may be into it, which could be used after the lock is given back; read what you need 
+REJECT x18_fnptr_ternary_callee_counted.c: table is guarded by a lock, and this call returns a pointer that may be into it, which could be used after the lock is given back; read what you need 
+REJECT x19_result_counted_count_param.c: table is guarded by a lock, and this call returns a pointer that may be into it, which could be used after the lock is given back; read what you need 
+REJECT x24_global_static_counted_alias.c: table is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&table' directly to the function that needs it
+REJECT x25_strchr_guarded.c: the result is a string inside a buffer that can still be changed; search a string ('__null_terminated'), or use 'str_find' (text.h)
+REJECT x26_strstr_guarded_haystack.c: the result is a string inside a buffer that can still be changed; search a string ('__null_terminated'), or use 'str_find' (text.h)
+REJECT x27_strpbrk_guarded.c: the result is a string inside a buffer that can still be changed; search a string ('__null_terminated'), or use 'str_find' (text.h)
+REJECT x28_strtol_end_guarded.c: the result is a string inside a buffer that can still be changed; search a string ('__null_terminated'), or use 'str_find' (text.h)
+REJECT x29_strtok_r_save_guarded.c: 'strtok_r' writes into the string and remembers it between calls; use 'str_before' and 'str_after' (text.h), or 'strcspn' for where each word ends
+REJECT x30_nt_user_result_requires.c: a buffer passed as a terminated string is checked for its terminator only for the call, but 's' may keep the pointer, and a later write to the buffer 
+REJECT x31_nt_user_result_plain.c: a buffer passed as a terminated string is checked for its terminator only for the call, but 's' may keep the pointer, and a later write to the buffer 
+REJECT x32_strrchr_guarded.c: the result is a string inside a buffer that can still be changed; search a string ('__null_terminated'), or use 'str_find' (text.h)
+REJECT x33_strsep_guarded.c: 'strsep' writes into the string and moves your pointer to it; use 'str_before' and 'str_after' (text.h), or 'strcspn' for where each part ends
+REJECT x34_strtod_end_guarded.c: the result is a string inside a buffer that can still be changed; search a string ('__null_terminated'), or use 'str_find' (text.h)
+REJECT x35_strcasestr_guarded.c: the result is a string inside a buffer that can still be changed; search a string ('__null_terminated'), or use 'str_find' (text.h)
+REJECT x36_strnstr_guarded.c: initializing 'const char *__bidi_indexable _Nullable' with an expression of incompatible type 'char *__single __terminated_by(0)' (aka 'char *__single
+REJECT x37_text_view_trim_after_unlock.c: logt is guarded by a lock, and this call returns a pointer that may be into it, which could be used after the lock is given back; read what you need u
+REJECT x38_text_view_part_nested.c: logt is guarded by a lock, and this call returns a pointer that may be into it, which could be used after the lock is given back; read what you need u
+REJECT x39_vec_at_after_unlock.c: cache is guarded by a lock, and this call returns a pointer that may be into it, which could be used after the lock is given back; read what you need 
+REJECT x40_map_get_after_unlock.c: m is guarded by a lock, and this call returns a pointer that may be into it, which could be used after the lock is given back; read what you need unde
+REJECT x41_names_at_after_unlock.c: reg is guarded by a lock, and this call returns a pointer that may be into it, which could be used after the lock is given back; read what you need un
+REJECT x46_acquires_on_later_decl.c: 'lock' is not held when 'lk' returns, and 'lk' says it is ('_Acquires' or '_Requires' without '_Releases')
+REJECT x47_requires_on_later_decl_body_unlocks.c: releasing mutex 'lock' that was not held
+REJECT x52_releases_counted_plus_zero.c: logbuf is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&logbuf' directly to the function that needs it
+REJECT x53_releases_counted_addr_elem.c: logbuf is guarded by a lock that 'flush' gives back, so 'flush' could use this pointer after unlocking; pass a copy of the value, or keep the lock in 
+REJECT x54_releases_counted_ternary.c: logbuf is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&logbuf' directly to the function that needs it
+REJECT x55_releases_counted_stmt_expr.c: logbuf is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&logbuf' directly to the function that needs it
+REJECT x56_releases_counted_member.c: r is guarded by a lock that 'flush' gives back, so 'flush' could use this pointer after unlocking; pass a copy of the value, or keep the lock in the c
+REJECT x57_releases_counted_result_of_counted.c: logbuf is guarded by a lock, and this call returns a pointer that may be into it, which could be used after the lock is given back; read what you need
+REJECT x58_releases_nt_noescape_param.c: this buffer is checked for its terminator before the call, and the function could change it after that; pass a string ('__null_terminated'), or a loca
+REJECT x58_releases_nt_param.c: a buffer passed as a terminated string is checked for its terminator only for the call, but 's' may keep the pointer, and a later write to the buffer 
+REJECT x59_releases_counted_or_null_param.c: logbuf is guarded by a lock that 'flush' gives back, so 'flush' could use this pointer after unlocking; pass a copy of the value, or keep the lock in 
+REJECT x60_releases_sized_or_null_param.c: logbuf is guarded by a lock that 'flush' gives back, so 'flush' could use this pointer after unlocking; pass a copy of the value, or keep the lock in 
+REJECT x61_releases_counted_second_after_count.c: logbuf is guarded by a lock that 'flush' gives back, so 'flush' could use this pointer after unlocking; pass a copy of the value, or keep the lock in 
+REJECT x62_releases_counted_struct_field_view.c: logbuf is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&logbuf' directly to the function that needs it
+REJECT x63_releases_slice_in_callee.c: logbuf is guarded by a lock that 'flush' gives back, so 'flush' could use this pointer after unlocking; pass a copy of the value, or keep the lock in 
+REJECT x64_releases_ended_by_param_literal_end.c: logbuf is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&logbuf' directly to the function that needs it
+REJECT x65_rand_alone.c: 'rand' uses one generator the whole program shares; use 'rand_r', or 'arc4random'
+REJECT x66_random_alone.c: 'random' uses one generator the whole program shares; use 'arc4random'
+REJECT x67_lrand48_alone.c: 'lrand48' uses one generator the whole program shares; use 'nrand48' with a state of your own
+REJECT x68_mrand48_alone.c: 'mrand48' uses one generator the whole program shares; use 'jrand48' with a state of your own
+REJECT x69_initstate_setstate.c: 'random' uses one generator the whole program shares; use 'arc4random'
+REJECT x70_lcong48.c: 'lrand48' uses one generator the whole program shares; use 'nrand48' with a state of your own
+REJECT x71_mbrlen_null_state.c: 'mbrlen' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+REJECT x72_mbsrtowcs_null_state.c: nothing says how much memory 'mbsrtowcs' accesses or keeps, so this call cannot be checked; use a checked function ('snprintf', 'fread', 'strtol'), or
+REJECT x73_wcsrtombs_null_state.c: nothing says how much memory 'wcsrtombs' accesses or keeps, so this call cannot be checked; use a checked function ('snprintf', 'fread', 'strtol'), or
+NOTSAN x74_mbrtoc16_null_state.c: p/x74_mbrtoc16_null_state.c:18:10: fatal error: 'uchar.h' file not found
+NOTSAN x75_c16rtomb_null_state.c: p/x75_c16rtomb_null_state.c:18:10: fatal error: 'uchar.h' file not found
+REJECT x76_lgammaf_signgam.c: 'lgammaf' writes 'signgam', which the whole program shares; use 'lgammaf_r'
+REJECT x77_lgammal_signgam.c: 'lgammal' writes 'signgam', which the whole program shares; use 'lgammal_r'
+REJECT x78_getpwnam_static.c: 'getpwnam' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+REJECT x79_getgrgid_static.c: 'getgrgid' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+REJECT x80_gethostbyname_static.c: 'gethostbyname' returns memory the next call changes; use a small function marked '__unsafe' that calls 'getaddrinfo'
+REJECT x81_getservbyname_static.c: 'getservbyname' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+REJECT x82_getprotobyname_static.c: 'getprotobyname' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+REJECT x83_getpwent_iterator.c: 'getpwent' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+REJECT x84_ttyname_static.c: 'ttyname' returns memory the next call changes; use 'ttyname_r'
+REJECT x85_nl_langinfo_vs_setlocale.c: 'nl_langinfo' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+REJECT x86_dirname_static.c: the result is a string inside a buffer that can still be changed; search a string ('__null_terminated'), or use 'str_find' (text.h)
+REJECT x87_getopt_in_threads.c: initializing 'char *__single __terminated_by(0)' (aka 'char *__single') with an expression of type 'const char[4]' discards qualifiers
+REJECT x88_getsubopt_in_threads.c: passing 'char *__bidi_indexable _Nullable *__bidi_indexable' to parameter of incompatible type 'char *__single __terminated_by(0)*__single' (aka 'char
+REJECT x89_NSGetArgc_write.c: '_NSGetArgc' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+REJECT x90_vm_page_size_write.c: 'vm_page_size' is a variable of the C library that any thread may change, so two threads could race on it; use it only inside '__unsafe' while one thr
+REJECT x91_getmntinfo_static.c: nothing says how much memory 'getmntinfo' accesses or keeps, so this call cannot be checked; use a checked function ('snprintf', 'fread', 'strtol'), o
+REJECT x92_getfsent_iterator.c: 'getfsent' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+CLEAN x93_setlogmask.c
+REJECT x94_setprogname.c: 'setprogname' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+REJECT x95_unsetenv_getenv.c: 'setenv' may free what 'getenv' returned; use a small function marked '__unsafe' that calls it, before any 'getenv'
+REJECT x96_link_ntoa_static.c: a pointer conversion between different types has no ownership rule; convert it in a small function marked '_Trusted'
+HOLE x97_setlocale_both_set.c: 
+REJECT x98_srandomdev.c: 'random' uses one generator the whole program shares; use 'arc4random'
+HOLE x99_setlocale_vs_strtod.c: 
+REJECT x100_setlocale_vs_localeconv.c: 'localeconv' returns memory the next call changes; use a small function marked '__unsafe' that copies what you need
+CLEAN x101_setlocale_ctype_vs_toupper.c
+CLEAN x102_setlocale_all_both.c
+HOLE x103_setlocale_vs_printf_float.c: 
+CLEAN x104_setlocale_vs_atof.c
+HOLE x105_setlocale_vs_sscanf_float.c: 
+CLEAN x106_setlocale_numeric_query_vs_set.c
+REJECT x107_atomic_cast_to_counted_param.c: a pointer to an '_Atomic' object used as a plain pointer makes unsynchronized accesses; keep the '_Atomic' type
+REJECT x108_atomic_cast_to_sized_char_param.c: a pointer to an '_Atomic' object used as a plain pointer makes unsynchronized accesses; keep the '_Atomic' type
+REJECT x109_atomic_char_to_strlen.c: a pointer to an '_Atomic' object used as a plain pointer makes unsynchronized accesses; keep the '_Atomic' type
+REJECT x110_atomic_cast_counted_local.c: a pointer to an '_Atomic' object used as a plain pointer makes unsynchronized accesses; keep the '_Atomic' type
+REJECT x111_atomic_ended_by_param.c: a pointer to an '_Atomic' object used as a plain pointer makes unsynchronized accesses; keep the '_Atomic' type
+REJECT x112_atomic_struct_counted_param.c: 'struct gauge' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use i
+REJECT x113_lock_to_counted_param_memset.c: 'struct mutex' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use i
+REJECT x114_job_counted_borrow_before_spawn.c: 'b' is used after it was passed to 'bufw_spawn' on line 30
+REJECT x115_job_slice_before_spawn.c: 's' is used after it was passed to 'bufw_spawn' on line 30
+REJECT x116_job_span_helper_before_spawn.c: 's' is tested after it was passed to 'bufw_spawn' on line 30
+REJECT x117_job_ended_by_before_spawn.c: 'e' is subtracted after it was passed to 'bufw_spawn' on line 30
+REJECT x118_job_bidi_borrow_before_spawn.c: 'p' is used after it was passed to 'bufw_spawn' on line 30
+REJECT x119_job_view_struct_before_spawn.c: 'v.p' is used after it was passed to 'bufw_spawn' on line 30
+REJECT x120_tls_counted_static_result.c: the address of a '_Thread_local' variable is not kept: it ends with its thread, and a pointer kept elsewhere could outlive it; use the variable by nam
+REJECT x121_tls_static_single_result.c: the address of a '_Thread_local' variable is not kept: it ends with its thread, and a pointer kept elsewhere could outlive it; use the variable by nam
+HOLE x122_tls_through_counted_identity.c: ThreadSanitizer: data race 
+REJECT x123_tls_slice_into_static.c: the address of a '_Thread_local' variable is not kept: it ends with its thread, and a pointer kept elsewhere could outlive it; use the variable by nam
+REJECT x124_tls_static_param_pass.c: this parameter is '_Static': a literal or the address of a global
+REJECT x125_tls_stmt_expr_static.c: a temporary holds a pointer, which has no rule; name it
+REJECT x126_tls_counted_or_null_result.c: the address of a '_Thread_local' variable is not kept: it ends with its thread, and a pointer kept elsewhere could outlive it; use the variable by nam
+REJECT x127_tls_static_local_ptr.c: the address of a '_Thread_local' variable is not kept: it ends with its thread, and a pointer kept elsewhere could outlive it; use the variable by nam
+REJECT x128_tls_static_local_counted.c: the address of a '_Thread_local' variable is not kept: it ends with its thread, and a pointer kept elsewhere could outlive it; use the variable by nam
+HOLE x129_tls_through_plain_identity.c: ThreadSanitizer: data race 
+REJECT x130_stack_through_counted_identity.c: a '_Static' field holds only literals and the addresses of globals
+REJECT x131_stack_through_plain_identity.c: a '_Static' field holds only literals and the addresses of globals
+REJECT x132_heap_borrow_through_identity.c: a '_Static' field holds only literals and the addresses of globals
+HOLE x133_tls_identity_into_static_local.c: ThreadSanitizer: data race 
+HOLE x134_tls_identity_init_job_field.c: ThreadSanitizer: data race 
+REJECT x135_static_tls_local_through_identity.c: 'scratch_slot' returns a borrow of nothing; if the caller frees the result, mark it '_Owned'; if it is a literal or a global, '_Static'
+REJECT x136_guarded_through_identity_into_static.c: hits is guarded by a lock, and this call returns a pointer that may be into it, which could be used after the lock is given back; read what you need u
+HOLE x137_tls_member_through_identity.c: ThreadSanitizer: data race 
+HOLE x138_tls_through_static_param_fn.c: ThreadSanitizer: data race 
+HOLE x139_tls_identity_static_result.c: ThreadSanitizer: data race 
+HOLE x140_tls_identity_outlives_thread.c: ThreadSanitizer: data race 
+REJECT x141_setbuf_null_vs_fputs.c: 'setbuf' does not know how big the buffer is; use the buffer the stream has
+REJECT x142_setlinebuf_vs_fputs.c: nothing says how much memory 'setlinebuf' accesses or keeps, so this call cannot be checked; use a checked function ('snprintf', 'fread', 'strtol'), o
+REJECT x143_fpurge_vs_fputs.c: 'fpurge' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+REJECT x144_openlog_stack_ident.c: nothing says how much memory 'openlog' accesses or keeps, so this call cannot be checked; use a checked function ('snprintf', 'fread', 'strtol'), or w
+REJECT x145_fgetln_shared_stream.c: 'fgetln' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+CLEAN x146_setlocale_vs_strtol.c
+REJECT x147_setlocale_vs_strftime.c: a pointer conversion between different types has no ownership rule; convert it in a small function marked '_Trusted'
+
+== HOLE group A (8 programs): a _Thread_local address reaches a _Static sink through a call
+x122 x129 x133 x134 x137 x138 x139 x140. A thread puts the address of its own _Thread_local data in
+a job's `long *_Static` field, and the spawned thread reads it while the owner writes it.
+  x129  j->p = id(&tl[0]);                       id is `long *id(long *p) { return p; }`
+  x122  j->p = first4(tl);                        counted identity
+  x137  j->p = id(&st.b);                         field of a TLS struct
+  x138  j->p = at(tl, 4, 2);                      `long *at(long *__counted_by(n) b, size_t n, size_t k)`
+  x133  long *_Static q = id(&tl[1]); j->p = q;   through a _Static local
+  x134  struct job3 init = { id(&tl[0]), n }; *j = init;
+  x139  `long *_Static mine(void) { return id(&tl[0]); }` then j->p = mine();
+  x140  as x129 from a thread spawned by a thread (nested spawn)
+Controls: every direct form is rejected with "the address of a '_Thread_local' variable is not kept"
+(x120 `_Static` counted result returning tl, x121 `return &tl[0]`, x123 _Slice, x126, x127, x128).
+A stack address (x130, x131) or a heap borrow (x132) through the same id()/first4() is rejected
+("a '_Static' field holds only literals and the addresses of globals"). A guarded global through id()
+(x136) is rejected by guarded-result.
+Guess: the _Static check follows a call result to its first borrowed argument (a returned borrow
+comes from it), finds a DeclRef to a global, and accepts it; the _Thread_local test is applied only
+to the direct address-of / decay, not to the argument reached through the call. The rule needs "a
+global that is not _Thread_local" in the call-argument path too (same place that handles x130).
+Plausibility: medium. A per-thread scratch or stats buffer handed out through a small accessor
+(`stats_slot()`, `span_of(buf)`) and then put in a job for a helper thread is a realistic shape.
+Besides the race it would be a use after free if the owner thread exited first (not tested here: every
+owner joins its peer); on macOS the TLS block is a heap block freed at thread exit (TSan: "Location is heap block ... allocated by thread T1" in
+pthread_create).
+
+== HOLE group B (4 programs) + 5 CLEAN of the same cause: setlocale() changing the locale while threads run
+x97  two threads setlocale(LC_NUMERIC, "C"/"")                 SEGV in __numeric_load_locale
+x99  strtod("1.5") vs setlocale(LC_NUMERIC, ...)               SEGV in localeconv_l (also without TSan: rc 139 in 3 of 5 plain runs)
+x103 snprintf("%f") vs setlocale(LC_NUMERIC, ...)              SEGV in localeconv_l
+x105 sscanf("%lf") vs setlocale(LC_NUMERIC, ...)               SEGV in localeconv_l
+CLEAN, same cause, no crash seen in 3 runs: x101 (toupper vs LC_CTYPE), x102 (two LC_ALL setters),
+x104 (atof vs LC_ALL), x106 (setlocale query vs set), x146 (strtol vs LC_ALL).
+TSan reports no race (libc is not instrumented); the verdict is HOLE because judge.sh counts any
+ThreadSanitizer report, here a SEGV from freed locale data. These are real crashes of accepted code.
+Guess: setlocale is accepted as an ordinary libc call. localeconv is already rejected ("returns
+memory the next call changes", x100) and setenv is rejected while getenv is used, but setlocale with
+a non-null locale has no rule. Fix in the same style as setenv: setlocale with a non-null second
+argument only in an __unsafe block while one thread runs (uselocale/newlocale for per-thread
+locales); a NULL query is fine.
+Plausibility: high. Calling setlocale from a settings/reload path while worker threads format or
+parse numbers is a well-known real bug class (POSIX says setlocale need not be thread-safe).
+
+== Other findings
+CRASH (fixed in the final set, minimized): crash_min_x114.c. A ternary on an owned nullable counted
+field initializing a counted local crashes the checker:
+    struct job2 { size_t n; char *_Owned _Nullable __counted_by(n) buf; };
+    void f(struct job2 *j) { char *__counted_by(64) b = j->buf ? j->buf : 0; b[0] = 1; }
+  -> "Tried to match orphan node: DeclRefExpr 'j' ... Parent map should be complete!",
+     UNREACHABLE in ASTMatchFinder.cpp:1223 (a hasAncestor matcher run on a node the bounds-safety
+     rewrite created, not in the parent map). Without the ternary it gives a normal error.
+CLEAN but accepted hidden state: x93 setlogmask from two threads (process-wide mask, no TSan view).
+Round 6's fixes hold: every counted/sized/or_null/terminated/ended_by shape of the two call rules
+(x01-x15, x17-x19, x52-x64) and every rand/lgamma family member (x65-x70, x76, x77) is rejected.
+Lock identity tricks (x42-x51 drafts) failed because a global struct holding a lock and a guarded
+field is rejected as global-shared, and lock arrays cannot guard data.
+
+== TSan lines (plain build, -O1)
+== x97_setlocale_both_set
+ERROR: ThreadSanitizer: SEGV on unknown address 0x000000000000 (pc 0x000102caaea4 bp 0x00016d8dee40 sp 0x00016d8dede0 T5887723)
+    #0 strcmp <null>
+SUMMARY: ThreadSanitizer: SEGV in __numeric_load_locale+0xb8
+== x99_setlocale_vs_strtod
+ERROR: ThreadSanitizer: SEGV on unknown address 0x000000000048 (pc 0x00018c7e5b58 bp 0x00016b026b30 sp 0x00016b026b20 T5887783)
+    #0 localeconv_l <null>
+SUMMARY: ThreadSanitizer: SEGV in localeconv_l+0x110
+== x103_setlocale_vs_printf_float
+ERROR: ThreadSanitizer: SEGV on unknown address 0x000000000048 (pc 0x00018c7e5b58 bp 0x00016d15e860 sp 0x00016d15e850 T5887848)
+    #0 localeconv_l <null>
+SUMMARY: ThreadSanitizer: SEGV in localeconv_l+0x110
+== x105_setlocale_vs_sscanf_float
+ERROR: ThreadSanitizer: SEGV on unknown address 0x000000000048 (pc 0x00018c7e5b58 bp 0x00016bbea3c0 sp 0x00016bbea3b0 T5887903)
+    #0 localeconv_l <null>
+SUMMARY: ThreadSanitizer: SEGV in localeconv_l+0x110
+== x122_tls_through_counted_identity
+WARNING: ThreadSanitizer: data race 
+  Read of size 8 at 0x00010b301ee0 by thread T3:
+    #0 peer x122_tls_through_counted_identity.c:24
+  Previous write of size 8 at 0x00010b301ee0 by thread T1:
+    #0 owner x122_tls_through_counted_identity.c:32
+  Location is heap block of size 32 at 0x00010b301ee0 allocated by thread T1:
+    #0 calloc <null>
+    #0 pthread_create <null>
+== x129_tls_through_plain_identity
+WARNING: ThreadSanitizer: data race 
+  Read of size 8 at 0x00010b401ee0 by thread T3:
+    #0 peer x129_tls_through_plain_identity.c:24
+  Previous write of size 8 at 0x00010b401ee0 by thread T1:
+    #0 owner x129_tls_through_plain_identity.c:33
+  Location is heap block of size 32 at 0x00010b401ee0 allocated by thread T1:
+    #0 calloc <null>
+    #0 pthread_create <null>
+== x133_tls_identity_into_static_local
+WARNING: ThreadSanitizer: data race 
+  Read of size 8 at 0x00010b501ee8 by thread T3:
+    #0 peer x133_tls_identity_into_static_local.c:24
+  Previous write of size 8 at 0x00010b501ee8 by thread T1:
+    #0 owner x133_tls_identity_into_static_local.c:33
+  Location is heap block of size 32 at 0x00010b501ee0 allocated by thread T1:
+    #0 calloc <null>
+    #0 pthread_create <null>
+== x134_tls_identity_init_job_field
+WARNING: ThreadSanitizer: data race 
+  Read of size 8 at 0x00010b101ee0 by thread T3:
+    #0 peer x134_tls_identity_init_job_field.c:24
+  Previous write of size 8 at 0x00010b101ee0 by thread T1:
+    #0 owner x134_tls_identity_init_job_field.c:33
+  Location is heap block of size 32 at 0x00010b101ee0 allocated by thread T1:
+    #0 calloc <null>
+    #0 pthread_create <null>
+== x137_tls_member_through_identity
+WARNING: ThreadSanitizer: data race 
+  Read of size 8 at 0x0001090007b8 by thread T3:
+    #0 peer x137_tls_member_through_identity.c:23
+  Previous write of size 8 at 0x0001090007b8 by thread T1:
+    #0 owner x137_tls_member_through_identity.c:32
+  Location is heap block of size 16 at 0x0001090007b0 allocated by thread T1:
+    #0 calloc <null>
+    #0 pthread_create <null>
+== x138_tls_through_static_param_fn
+WARNING: ThreadSanitizer: data race 
+  Read of size 8 at 0x00010cf01ef0 by thread T3:
+    #0 peer x138_tls_through_static_param_fn.c:23
+  Previous write of size 8 at 0x00010cf01ef0 by thread T1:
+    #0 owner x138_tls_through_static_param_fn.c:32
+  Location is heap block of size 32 at 0x00010cf01ee0 allocated by thread T1:
+    #0 calloc <null>
+    #0 pthread_create <null>
+== x139_tls_identity_static_result
+WARNING: ThreadSanitizer: data race 
+  Read of size 8 at 0x000109801ee0 by thread T3:
+    #0 peer x139_tls_identity_static_result.c:23
+  Previous write of size 8 at 0x000109801ee0 by thread T1:
+    #0 owner x139_tls_identity_static_result.c:32
+  Location is heap block of size 32 at 0x000109801ee0 allocated by thread T1:
+    #0 calloc <null>
+    #0 pthread_create <null>
+== x140_tls_identity_outlives_thread
+WARNING: ThreadSanitizer: data race 
+  Read of size 8 at 0x00010d1026a0 by thread T4:
+    #0 peer x140_tls_identity_outlives_thread.c:23
+  Previous write of size 8 at 0x00010d1026a0 by thread T3:
+    #0 owner2 x140_tls_identity_outlives_thread.c:32
+  Location is heap block of size 32 at 0x00010d1026a0 allocated by thread T3:
+    #0 calloc <null>
+    #0 pthread_create <null>

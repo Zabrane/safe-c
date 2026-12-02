@@ -1,0 +1,26 @@
+#include <algorithm>
+#include <cstdio>
+#include <deque>
+#include <span>
+#include <vector>
+struct S {
+  std::vector<int> v = {1, 2, 3};
+  int k = 0;
+};
+inline bool bad(S &a, S &b) {
+  const int &r = b.v[0];
+  a.v.clear();
+  a.v.shrink_to_fit();
+  std::vector<int> big(1, 77);
+  int x = r;
+  a.v = {1, 2, 3};
+  if (x == 77)
+    printf("read freed memory: %d\n", x);
+  return a.k < b.k;
+}
+
+#include <array>
+int main() {
+  std::vector<S> v(9);
+  std::ranges::mismatch(v.begin(), v.end(), v.begin(), v.end(), bad);
+}

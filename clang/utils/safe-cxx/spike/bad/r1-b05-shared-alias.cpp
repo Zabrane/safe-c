@@ -1,0 +1,9 @@
+#include <memory>
+#include <vector>
+int main() {
+  auto p = std::make_shared<std::vector<int>>(1);
+  auto q = p;
+  int &r = (*p)[0];
+  q->resize(1000);
+  return r;
+}

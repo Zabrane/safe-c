@@ -5,7 +5,7 @@
 #include <errno.h>
 /* (exit, not return: a failed check ends the test, with whatever it holds) */
 #define CHECK(x) do { if (!(x)) { printf("line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
-int main(int argc, char *__null_terminated *__counted_by(argc) argv) {
+int main(int argc, const char *__null_terminated *__counted_by(argc) argv) {
   CHECK(args_find(argc, argv, "--no") == 0 && args_value(argc, argv, "--no") == 0);
   struct text t = {0};
   CHECK(file_read("/nonexistent/x", &t) == ENOENT && t.len == 0);

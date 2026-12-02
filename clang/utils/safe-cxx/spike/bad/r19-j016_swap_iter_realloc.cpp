@@ -1,0 +1,12 @@
+#include <concepts>
+#include <cstdio>
+#include <vector>
+int main() {
+  std::vector<int> v(3, 1), w(3, 2);
+  auto a = v.begin();
+  auto b = w.begin();
+  std::ranges::swap(a, b);
+  for (int i = 0; i < 100; i++)
+    w.push_back(i);
+  printf("%d\n", *a);
+}

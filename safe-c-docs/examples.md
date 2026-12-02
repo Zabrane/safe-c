@@ -150,7 +150,7 @@ struct tree { struct tree *_Owned _Nullable kid; struct tree *_Unchecked _Nullab
 int parent(const struct tree *t) { return t->up ? t->up->v : 0; }
 ```
 ```
-error: an '_Unchecked' pointer is followed only inside a '_Trusted' function
+error: an '_Unchecked' pointer is followed only inside '__unsafe'
 ```
 
 ### 10. Wrong length

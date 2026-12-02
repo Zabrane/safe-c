@@ -4,24 +4,24 @@
 // RUN: %clang -fsafe-c -fsyntax-only -Xclang -verify %s
 #include <stdlib.h>
 #include <string.h>
-static int find(int argc, char *__null_terminated _Static const *__counted_by(argc) argv,
+static int find(int argc, const char *__null_terminated _Static const *__counted_by(argc) argv,
                 const char *__null_terminated name) {
   for (int i = 1; i < argc; i++)
     if (strcmp(argv[i], name) == 0)
       return i;
   return 0;
 }
-static int on(int argc, char *__null_terminated _Static const *__counted_by(argc) argv) {
+static int on(int argc, const char *__null_terminated _Static const *__counted_by(argc) argv) {
   return find(argc, argv, "-v");
 }
-static int swap(int argc, char *__null_terminated _Static const *__counted_by(argc) a,
-                char *__null_terminated _Static const *__counted_by(argc) b) {
+static int swap(int argc, const char *__null_terminated _Static const *__counted_by(argc) a,
+                const char *__null_terminated _Static const *__counted_by(argc) b) {
   a = b; // expected-error {{'a' keeps the array it was given; use an index}}
   argc = argc;
   b = b;
   return argc;
 }
-int main(int argc, char *__null_terminated *__counted_by(argc) argv) {
+int main(int argc, const char *__null_terminated *__counted_by(argc) argv) {
   return on(argc, argv) + find(argc, argv, "-x");
 }
 

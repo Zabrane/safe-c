@@ -88,7 +88,8 @@ typedef struct ct_data_s {
 typedef struct static_tree_desc_s  static_tree_desc;
 
 typedef struct tree_desc_s {
-    ct_data *dyn_tree;           /* the dynamic tree */
+    ct_data *__bidi_indexable dyn_tree; /* the dynamic tree (Safe C: with the
+                                           bounds of its array in the state) */
     int     max_code;            /* largest code with non zero frequency */
     const static_tree_desc *stat_desc;  /* the corresponding static tree */
 } FAR tree_desc;
@@ -104,12 +105,13 @@ typedef unsigned IPos;
 typedef struct internal_state {
     z_streamp strm;      /* pointer back to this zlib stream */
     int   status;        /* as the name implies */
-    Bytef *pending_buf;  /* output still pending */
+    Bytef *__counted_by(pending_buf_size) pending_buf; /* output still pending */
     ulg   pending_buf_size; /* size of pending_buf */
-    Bytef *pending_out;  /* next pending byte to output to the stream */
+    Bytef *__bidi_indexable pending_out; /* next pending byte to output to the
+                            stream (Safe C: with the bounds of pending_buf) */
     ulg   pending;       /* nb of bytes in the pending buffer */
     int   wrap;          /* bit 0 true for zlib, bit 1 true for gzip */
-    gz_headerp  gzhead;  /* gzip header information to write */
+    gz_headerp _Nullable gzhead; /* gzip header information to write */
     ulg   gzindex;       /* where in extra, name, or comment */
     Byte  method;        /* can only be DEFLATED */
     int   last_flush;    /* value of flush param for previous deflate call */
@@ -120,7 +122,7 @@ typedef struct internal_state {
     uInt  w_bits;        /* log2(w_size)  (8..16) */
     uInt  w_mask;        /* w_size - 1 */
 
-    Bytef *window;
+    Bytef *__counted_by(window_size) window;
     /* Sliding window. Input bytes are read into the second half of the window,
      * and move to the first half later to keep a dictionary of at least wSize
      * bytes. With this organization, matches are limited to a distance of
@@ -135,13 +137,13 @@ typedef struct internal_state {
      * is directly used as sliding window.
      */
 
-    Posf *prev;
+    Posf *__counted_by(w_size) prev;
     /* Link to older string with same hash index. To limit the size of this
      * array to 64K, this link is maintained only for the last 32K strings.
      * An index in this array is thus a window index modulo 32K.
      */
 
-    Posf *head; /* Heads of the hash chains or NIL. */
+    Posf *__counted_by(hash_size) head; /* Heads of the hash chains or NIL. */
 
     uInt  ins_h;          /* hash index of string to be inserted */
     uInt  hash_size;      /* number of elements in hash table */
@@ -223,11 +225,12 @@ typedef struct internal_state {
 
 #ifdef LIT_MEM
 #   define LIT_BUFS 5
-    ushf *d_buf;          /* buffer for distances */
-    uchf *l_buf;          /* buffer for literals/lengths */
+    ushf *__counted_by(sym_end) d_buf; /* buffer for distances */
+    uchf *__counted_by(sym_end) l_buf; /* buffer for literals/lengths */
 #else
 #   define LIT_BUFS 4
-    uchf *sym_buf;        /* buffer for distances and literals/lengths */
+    uchf *__counted_by(sym_end) sym_buf; /* buffer for distances and
+                                            literals/lengths */
 #endif
 
     uInt  lit_bufsize;
@@ -310,11 +313,13 @@ typedef struct internal_state {
         /* in trees.c */
 void ZLIB_INTERNAL _tr_init(deflate_state *s);
 int ZLIB_INTERNAL _tr_tally(deflate_state *s, unsigned dist, unsigned lc);
-void ZLIB_INTERNAL _tr_flush_block(deflate_state *s, charf *buf,
+void ZLIB_INTERNAL _tr_flush_block(deflate_state *s,
+                                   const Bytef *_Nullable __counted_by_or_null(stored_len) buf,
                                    ulg stored_len, int last);
 void ZLIB_INTERNAL _tr_flush_bits(deflate_state *s);
 void ZLIB_INTERNAL _tr_align(deflate_state *s);
-void ZLIB_INTERNAL _tr_stored_block(deflate_state *s, charf *buf,
+void ZLIB_INTERNAL _tr_stored_block(deflate_state *s,
+                                    const Bytef *_Nullable __counted_by_or_null(stored_len) buf,
                                     ulg stored_len, int last);
 
 #define d_code(dist) \
@@ -328,11 +333,12 @@ void ZLIB_INTERNAL _tr_stored_block(deflate_state *s, charf *buf,
 /* Inline versions of _tr_tally for speed: */
 
 #if defined(GEN_TREES_H) || !defined(STDC)
-  extern uch ZLIB_INTERNAL _length_code[];
-  extern uch ZLIB_INTERNAL _dist_code[];
+  extern uch ZLIB_INTERNAL _length_code[MAX_MATCH-MIN_MATCH+1];
+  extern uch ZLIB_INTERNAL _dist_code[512];
 #else
-  extern const uch ZLIB_INTERNAL _length_code[];
-  extern const uch ZLIB_INTERNAL _dist_code[];
+  /* Safe C: with their sizes (trees.h), so that each use is checked */
+  extern const uch ZLIB_INTERNAL _length_code[MAX_MATCH-MIN_MATCH+1];
+  extern const uch ZLIB_INTERNAL _dist_code[512];
 #endif
 
 #ifdef LIT_MEM

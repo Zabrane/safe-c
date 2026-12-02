@@ -1,0 +1,3564 @@
+//===--- SemaSafeCXX.cpp - Safe C++ (-fsafe-cxx) checks ------------------===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
+// Safe C++ splits the work three ways:
+//  - temporal safety (dangling borrows, invalidation by a modifying call) is
+//    the lifetime analysis (lib/Analysis/LifetimeSafety), run in its sound
+//    Safe C++ mode, with every finding an error;
+//  - bounds are hardened libc++ with bounded iterators, trapping at run time;
+//  - everything neither can see is banned here: raw memory management,
+//    casts, pointer arithmetic, unions, borrowing fields, mutable globals,
+//    raw pointers into unchecked library code, escaping by-reference lambdas.
+// Code in system headers is trusted, like Rust's std. A function or statement
+// marked [[clang::suppress("safe-c")]] (or "safe-cxx") is unchecked.
+//
+//===----------------------------------------------------------------------===//
+
+#include "SemaSafeCXX.h"
+#include "clang/AST/ASTContext.h"
+#include "clang/AST/Attr.h"
+#include "clang/AST/DeclCXX.h"
+#include "clang/AST/ExprCXX.h"
+#include "clang/AST/RecursiveASTVisitor.h"
+#include "clang/AST/StmtCXX.h"
+#include "clang/Analysis/Analyses/LifetimeSafety/LifetimeAnnotations.h"
+#include "clang/Analysis/Analyses/PostOrderCFGView.h"
+#include "clang/Analysis/AnalysisDeclContext.h"
+#include "clang/Analysis/CFG.h"
+#include "clang/Analysis/FlowSensitive/DataflowWorklist.h"
+#include "clang/Basic/DiagnosticSema.h"
+#include "clang/Basic/SourceManager.h"
+#include "clang/Sema/Sema.h"
+#include "llvm/ADT/BitVector.h"
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/StringSet.h"
+#include <variant>
+
+using namespace clang;
+
+// Lifetime-safety findings Safe C++ makes into errors.
+static const unsigned SafeCXXFindings[] = {
+    diag::warn_lifetime_safety_use_after_scope,
+    diag::warn_lifetime_safety_use_after_scope_moved,
+    diag::warn_lifetime_safety_use_after_free,
+    diag::warn_lifetime_safety_return_stack_addr,
+    diag::warn_lifetime_safety_return_stack_addr_moved,
+    diag::warn_lifetime_safety_invalidation,
+    diag::warn_lifetime_safety_invalidated_field,
+    diag::warn_lifetime_safety_invalidated_global,
+    diag::warn_lifetime_safety_dangling_field,
+    diag::warn_lifetime_safety_dangling_field_moved,
+    diag::warn_lifetime_safety_dangling_field_lambda_capture,
+    diag::warn_lifetime_safety_dangling_global,
+    diag::warn_lifetime_safety_dangling_global_moved,
+    diag::warn_lifetime_safety_dangling_global_in_main,
+    diag::warn_lifetime_safety_capture_by_violation,
+    diag::warn_lifetime_safety_noescape_escapes,
+    diag::warn_lifetime_safety_inapplicable_lifetimebound,
+    diag::warn_lifetime_safety_field_origin_escape,
+    diag::warn_lifetime_safety_destructor_use_after_scope,
+    diag::warn_lifetime_safety_destructor_use_after_invalidation,
+    // A result that borrows from a parameter the declaration does not name.
+    diag::warn_lifetime_safety_intra_tu_param_suggestion,
+    diag::warn_lifetime_safety_cross_tu_param_suggestion,
+    diag::warn_lifetime_safety_intra_tu_this_suggestion,
+    diag::warn_lifetime_safety_cross_tu_this_suggestion,
+    // Not the older statement-level return checks: they take a view
+    // parameter's target for the parameter itself; the lifetime analysis
+    // checks returns soundly.
+};
+
+bool clang::isSafeCXXDiag(unsigned ID) {
+  return ID == diag::err_safe_cxx_banned ||
+         ID == diag::err_safe_cxx_unchecked_pointer_arg ||
+         ID == diag::err_safe_cxx_use_after_move ||
+         llvm::is_contained(SafeCXXFindings, ID);
+}
+
+void clang::SafeCXXInitialize(Sema &S) {
+  // Set as user mappings after the command line is processed, so -Wno-...
+  // cannot turn a finding back into a warning or off.
+  // Left out on purpose: lifetimebound_violation, inapplicable and misplaced
+  // lifetimebound only flag annotations that claim more than the body does,
+  // which errs on the safe side.
+
+  DiagnosticsEngine &D = S.getDiagnostics();
+  // -w drops warnings even when they are mapped to errors.
+  D.setIgnoreAllWarnings(false);
+  for (unsigned ID : SafeCXXFindings)
+    D.setSeverity(ID, diag::Severity::Error, SourceLocation());
+  // Undefining or redefining the predefined hardening macros turns bounds
+  // checks off.
+  D.setSeverityForGroup(diag::Flavor::WarningOrError, "final-macro",
+                        diag::Severity::Error);
+  // A format string that does not match its arguments reads the wrong memory.
+  D.setSeverityForGroup(diag::Flavor::WarningOrError, "format",
+                        diag::Severity::Error);
+}
+
+static bool isSuppressed(const Attr *A) {
+  if (const auto *SA = dyn_cast<SuppressAttr>(A))
+    for (StringRef Id : SA->diagnosticIdentifiers())
+      if (Id == "safe-c" || Id == "safe-cxx")
+        return true;
+  return false;
+}
+
+static bool isSuppressed(const Decl *D) {
+  for (; D; D = dyn_cast_or_null<Decl>(D->getDeclContext())) {
+    for (const Attr *A : D->attrs())
+      if (isSuppressed(A))
+        return true;
+    if (const auto *FD = dyn_cast<FunctionDecl>(D))
+      if (const FunctionDecl *P = FD->getTemplateInstantiationPattern())
+        for (const Attr *A : P->attrs())
+          if (isSuppressed(A))
+            return true;
+  }
+  return false;
+}
+
+static bool isTrusted(Sema &S, SourceLocation Loc) {
+  return Loc.isInvalid() || S.getSourceManager().isInSystemHeader(
+                                S.getSourceManager().getExpansionLoc(Loc));
+}
+
+static void ban(Sema &S, SourceLocation Loc, StringRef What, StringRef Fix) {
+  S.Diag(Loc, diag::err_safe_cxx_banned) << What << Fix;
+}
+
+static bool inStd(const Decl *D);
+
+// Library functions that call a by-reference lambda before they return.
+static bool callsArgumentSynchronously(const FunctionDecl *FD) {
+  // A wait's predicate runs inside the wait, with the lock held.
+  if (const auto *MD = dyn_cast_or_null<CXXMethodDecl>(FD);
+      MD && MD->getParent()->isInStdNamespace() &&
+      MD->getParent()->getIdentifier() &&
+      MD->getParent()->getName() == "condition_variable_any")
+    return true;
+  // std::ranges::count_if is a function object (libc++ names its class
+  // __count_if); its call operator runs the lambda the same way.
+  StringRef Name;
+  if (const auto *MD = dyn_cast_or_null<CXXMethodDecl>(FD);
+      MD && MD->getOverloadedOperator() == OO_Call &&
+      MD->getParent()->getIdentifier() && inStd(MD->getParent()))
+    Name = MD->getParent()->getName();
+  if (!Name.consume_front("__")) {
+    if (!FD || !FD->isInStdNamespace() || !FD->getIdentifier())
+      return false;
+    Name = FD->getName();
+  }
+  static const llvm::StringSet<> Names = {
+      "sort",           "stable_sort",    "partial_sort",   "nth_element",
+      "for_each",       "for_each_n",     "find_if",        "find_if_not",
+      "count_if",       "any_of",         "all_of",         "none_of",
+      "transform",      "accumulate",     "reduce",         "remove_if",
+      "replace_if",     "copy_if",        "partition",      "stable_partition",
+      "generate",       "generate_n",     "min_element",    "max_element",
+      "minmax_element", "lower_bound",    "upper_bound",    "equal_range",
+      "binary_search",  "adjacent_find",  "unique",         "is_sorted",
+      "mismatch",       "equal",          "inner_product",  "transform_reduce",
+      "erase_if",       "is_partitioned", "partition_point"};
+  return Names.contains(Name);
+}
+
+static bool isStdMethod(const CXXMethodDecl *MD, StringRef Name) {
+  return MD && MD->getIdentifier() && MD->getName() == Name &&
+         MD->getParent()->isInStdNamespace();
+}
+
+// A pointer the library can rely on: a string literal or a std::string's
+// c_str(), both NUL-terminated.
+static bool isTerminatedString(const Expr *E) {
+  E = E->IgnoreParenImpCasts();
+  if (isa<StringLiteral, PredefinedExpr>(E))
+    return true;
+  if (const auto *CO = dyn_cast<ConditionalOperator>(E))
+    return isTerminatedString(CO->getTrueExpr()) &&
+           isTerminatedString(CO->getFalseExpr());
+  if (const auto *MC = dyn_cast<CXXMemberCallExpr>(E))
+    return isStdMethod(MC->getMethodDecl(), "c_str") ||
+           isStdMethod(MC->getMethodDecl(), "what");
+  return false;
+}
+
+static bool inStd(const Decl *D) {
+  for (const DeclContext *DC = D->getDeclContext(); DC; DC = DC->getParent())
+    if (DC->isStdNamespace())
+      return true;
+  return false;
+}
+
+static StringRef stdRecordName(const CXXRecordDecl *RD) {
+  return RD && inStd(RD) && RD->getIdentifier() ? RD->getName() : StringRef();
+}
+static StringRef stdRecordName(QualType T) {
+  return stdRecordName(T.getNonReferenceType()->getAsCXXRecordDecl());
+}
+
+// A borrow the lifetime analysis follows on its own: a reference, a raw
+// pointer, or a view or iterator type.
+static bool isTrackedBorrow(QualType T) {
+  return T->isReferenceType() || lifetimes::isPointerLikeType(T);
+}
+
+// Whether a value of type T can hold a borrow: a reference, pointer, view or
+// iterator, or a class that contains one (tuple<int&>, optional<string_view>,
+// vector<string_view>, a proxy like vector<bool>::reference). Standard
+// library internals are trusted to own what they point to, so a std type
+// counts only through its template arguments or by being a known borrower.
+static bool
+containsBorrow(QualType T, unsigned Depth = 0,
+               llvm::SmallPtrSetImpl<const CXXRecordDecl *> *Seen = nullptr) {
+  if (Depth > 8)
+    return true;
+  T = T.getCanonicalType();
+  if (T->isReferenceType() || T->isMemberPointerType())
+    return true;
+  if (T->isPointerType())
+    return !T->isFunctionPointerType();
+  if (const auto *AT = dyn_cast<ArrayType>(T.getTypePtr()))
+    return containsBorrow(AT->getElementType(), Depth + 1, Seen);
+  const auto *RD = T->getAsCXXRecordDecl();
+  if (!RD)
+    return false;
+  // A type that contains itself through a template argument (CRTP) is
+  // looked at once.
+  llvm::SmallPtrSet<const CXXRecordDecl *, 8> Local;
+  if (!Seen)
+    Seen = &Local;
+  if (!Seen->insert(RD->getCanonicalDecl()).second)
+    return false;
+  if (lifetimes::isGslPointerType(T))
+    return true;
+  StringRef N = stdRecordName(T);
+  // A node handle owns the node it holds.
+  if (N.contains("node_handle"))
+    return false;
+  // Range views (take_view, ref_view, subrange, ...) refer to their range.
+  if (N == "subrange" || N == "ref_view" ||
+      (N.ends_with("_view") && N != "owning_view" && N != "iota_view" &&
+       N != "empty_view" && N != "single_view" && N != "repeat_view"))
+    return true;
+  if (!N.empty() &&
+      (N == "reference_wrapper" || N == "initializer_list" ||
+       N == "move_only_function" || N == "function_ref" ||
+       N.contains("reference") || N.contains("__bit_iterator") ||
+       N.contains("iter")))
+    return true;
+  if (const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD))
+    for (const TemplateArgument &A : CTSD->getTemplateArgs().asArray()) {
+      if (A.getKind() == TemplateArgument::Type &&
+          containsBorrow(A.getAsType(), Depth + 1, Seen))
+        return true;
+      if (A.getKind() == TemplateArgument::Pack)
+        for (const TemplateArgument &P : A.pack_elements())
+          if (P.getKind() == TemplateArgument::Type &&
+              containsBorrow(P.getAsType(), Depth + 1, Seen))
+            return true;
+    }
+  if (N.empty() && RD->hasDefinition()) {
+    for (const FieldDecl *F : RD->fields())
+      if (containsBorrow(F->getType(), Depth + 1, Seen))
+        return true;
+    for (const CXXBaseSpecifier &B : RD->bases())
+      if (containsBorrow(B.getType(), Depth + 1, Seen))
+        return true;
+  }
+  return false;
+}
+
+// Whether the bytes of T include a pointer anywhere, library internals too.
+static bool containsAnyPointer(QualType T, unsigned Depth = 0) {
+  if (Depth > 12)
+    return true;
+  T = T.getCanonicalType();
+  if (T->isReferenceType() || T->isPointerType() || T->isMemberPointerType())
+    return true;
+  if (const auto *AT = dyn_cast<ArrayType>(T.getTypePtr()))
+    return containsAnyPointer(AT->getElementType(), Depth + 1);
+  const auto *RD = T->getAsCXXRecordDecl();
+  if (!RD || !RD->hasDefinition())
+    return false;
+  if (RD->isPolymorphic())
+    return true;
+  for (const FieldDecl *F : RD->fields())
+    if (containsAnyPointer(F->getType(), Depth + 1))
+      return true;
+  for (const CXXBaseSpecifier &B : RD->bases())
+    if (containsAnyPointer(B.getType(), Depth + 1))
+      return true;
+  return false;
+}
+
+// Whether a view or iterator only reads: span<const T>, string_view,
+// const_iterator, const T*.
+static bool viewPointsAtConst(QualType T) {
+  T = T.getNonReferenceType();
+  if (T->isPointerType())
+    return T->getPointeeType().isConstQualified();
+  if (stdRecordName(T) == "basic_string_view")
+    return true;
+  const auto *CTSD = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+      T->getAsCXXRecordDecl());
+  if (!CTSD || CTSD->getTemplateArgs().size() == 0 ||
+      CTSD->getTemplateArgs()[0].getKind() != TemplateArgument::Type)
+    return false;
+  QualType A = CTSD->getTemplateArgs()[0].getAsType();
+  return A->isPointerType() ? A->getPointeeType().isConstQualified()
+                            : A.isConstQualified();
+}
+
+// A non-const reference to something holding a borrow (string_view&,
+// iterator&): writing through it gives the caller's variable a new borrow
+// the caller's checker never sees.
+static bool isMutableBorrowRef(QualType T) {
+  if (!T->isReferenceType())
+    return false;
+  QualType R = T.getNonReferenceType();
+  return !R.isConstQualified() && containsBorrow(R);
+}
+
+// Whether destroying a T runs user code (a destructor of a class that is
+// not the standard library's), which at exit may read statics already
+// destroyed.
+// What a static may hold: a trivially destructible value, or a string or
+// library container of those. Anything else (a smart pointer, tuple,
+// variant, deleter, a class of our own) can run user code when statics are
+// destroyed, through dispatch the checker cannot follow.
+static bool isPlainStaticType(QualType T, unsigned Depth = 0) {
+  if (Depth > 8)
+    return false;
+  T = T.getCanonicalType();
+  if (const auto *AT = dyn_cast<ArrayType>(T.getTypePtr()))
+    return isPlainStaticType(AT->getElementType(), Depth + 1);
+  if (!T.isDestructedType())
+    return true;
+  static const llvm::StringSet<> Containers = {
+      "basic_string",  "vector",    "array",       "map",
+      "set",           "multimap",  "multiset",    "unordered_map",
+      "unordered_set", "deque",     "list",        "optional",
+      "pair",          "allocator", "char_traits", "less",
+      "greater",       "hash",      "equal_to"};
+  StringRef N = stdRecordName(T);
+  if (N.empty() || !Containers.contains(N))
+    return false;
+  if (const auto *CTSD =
+          dyn_cast<ClassTemplateSpecializationDecl>(T->getAsCXXRecordDecl()))
+    for (const TemplateArgument &A : CTSD->getTemplateArgs().asArray())
+      if (A.getKind() == TemplateArgument::Type &&
+          !isPlainStaticType(A.getAsType(), Depth + 1))
+        return false;
+  return true;
+}
+
+static bool runsUserDestructor(QualType T, unsigned Depth = 0) {
+  if (Depth > 8)
+    return true;
+  T = T.getCanonicalType();
+  if (const auto *AT = dyn_cast<ArrayType>(T.getTypePtr()))
+    return runsUserDestructor(AT->getElementType(), Depth + 1);
+  const auto *RD = T->getAsCXXRecordDecl();
+  if (!RD || !RD->hasDefinition())
+    return false;
+  if (!stdRecordName(RD).empty() || inStd(RD)) {
+    if (const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD))
+      for (const TemplateArgument &A : CTSD->getTemplateArgs().asArray())
+        if (A.getKind() == TemplateArgument::Type &&
+            runsUserDestructor(A.getAsType(), Depth + 1))
+          return true;
+    return false;
+  }
+  // An empty body ({}) runs no code of its own.
+  if (const CXXDestructorDecl *D = RD->getDestructor();
+      D && D->isUserProvided()) {
+    const auto *Body = dyn_cast_or_null<CompoundStmt>(D->getBody());
+    if (!Body || !Body->body_empty())
+      return true;
+  }
+  for (const FieldDecl *F : RD->fields())
+    if (runsUserDestructor(F->getType(), Depth + 1))
+      return true;
+  for (const CXXBaseSpecifier &B : RD->bases())
+    if (runsUserDestructor(B.getType(), Depth + 1))
+      return true;
+  return false;
+}
+
+// For X.begin() / X.end() / std::begin(X) (and c-, r-, cr- forms): the
+// variable X and the method's name.
+static const ValueDecl *rangeEndOf(const Expr *E, StringRef &Name) {
+  E = E->IgnoreImplicit();
+  if (const auto *CE = dyn_cast<CXXConstructExpr>(E);
+      CE && CE->getNumArgs() == 1)
+    E = CE->getArg(0)->IgnoreImplicit();
+  const Expr *Base = nullptr;
+  const FunctionDecl *Callee = nullptr;
+  if (const auto *MC = dyn_cast<CXXMemberCallExpr>(E)) {
+    Base = MC->getImplicitObjectArgument();
+    Callee = MC->getMethodDecl();
+  } else if (const auto *C = dyn_cast<CallExpr>(E); C && C->getNumArgs() == 1) {
+    Base = C->getArg(0);
+    Callee = C->getDirectCallee();
+  }
+  if (!Base || !Callee || !Callee->getIdentifier())
+    return nullptr;
+  Name = Callee->getName();
+  if (const auto *OC =
+          dyn_cast<CXXOperatorCallExpr>(Base->IgnoreParenImpCasts());
+      OC && OC->getNumArgs() == 1 &&
+      (OC->getOperator() == OO_Arrow || OC->getOperator() == OO_Star))
+    Base = OC->getArg(0);
+  // Only a library container or view is trusted to hand out a begin() and
+  // end() of one range; a class of our own could return two members'.
+  if (const auto *DRE = dyn_cast<DeclRefExpr>(Base->IgnoreParenImpCasts()))
+    if (const auto *VD = dyn_cast<VarDecl>(DRE->getDecl());
+        VD && !stdRecordName(VD->getType()).empty())
+      return VD;
+  // A container member of this object: names.begin(), names.end().
+  if (const auto *ME = dyn_cast<MemberExpr>(Base->IgnoreParenImpCasts()))
+    if (const auto *FD = dyn_cast<FieldDecl>(ME->getMemberDecl());
+        FD && isa<CXXThisExpr>(ME->getBase()->IgnoreParenImpCasts()) &&
+        !stdRecordName(FD->getType()).empty())
+      return FD;
+  return nullptr;
+}
+
+// Library iterators that do not check their bounds (tree, hash, list and
+// deque iterators): dereferencing end() or stepping past begin() is not
+// caught at run time.
+// An iterator that grows its container or writes to a stream: it cannot run
+// past an end.
+// A parameter through which the callee may change what the caller passed:
+// T&, auto& and auto&& (a forwarding reference binds an lvalue as T&).
+static bool isWritableRefParam(const ParmVarDecl *P) {
+  QualType T = P->getType();
+  // auto&... xs: judge the pattern each element of the pack gets.
+  if (const auto *PE = T->getAs<PackExpansionType>())
+    T = PE->getPattern();
+  return T->isReferenceType() && !T.getNonReferenceType().isConstQualified();
+}
+
+// The call operators a callable object offers: a lambda's, generic or not,
+// and a class's own operator() overloads and templates (their patterns, so
+// instantiations the library makes later are judged too).
+static void callOperators(const CXXRecordDecl *RD,
+                          llvm::SmallVectorImpl<const FunctionDecl *> &Out) {
+  RD = RD->getDefinition();
+  if (!RD)
+    return;
+  for (const Decl *D : RD->decls()) {
+    if (const auto *FTD = dyn_cast<FunctionTemplateDecl>(D))
+      D = FTD->getTemplatedDecl();
+    if (const auto *MD = dyn_cast<CXXMethodDecl>(D);
+        MD && MD->getOverloadedOperator() == OO_Call)
+      Out.push_back(MD);
+  }
+}
+
+// A user callable that may be handed one object twice yet writes through
+// two of its parameters (or a pack of them).
+static bool isAliasUnsafeCallable(const CXXRecordDecl *RD) {
+  llvm::SmallVector<const FunctionDecl *, 2> Ops;
+  callOperators(RD, Ops);
+  return llvm::any_of(Ops, [](const FunctionDecl *Op) {
+    bool Many = Op->getNumParams() >= 2 ||
+                llvm::any_of(Op->parameters(), [](const ParmVarDecl *P) {
+                  return P->isParameterPack();
+                });
+    return Many && llvm::any_of(Op->parameters(), isWritableRefParam);
+  });
+}
+
+// std::priority_queue<T, V, Cmp>, std::set<T, Cmp>: a comparator given as a
+// template argument is called by the library like one passed to sort.
+static bool hasAliasUnsafeCallableArg(QualType T) {
+  const auto *CTSD = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+      T.getNonReferenceType()->getAsCXXRecordDecl());
+  if (!CTSD || !inStd(CTSD))
+    return false;
+  for (const TemplateArgument &A : CTSD->getTemplateArgs().asArray())
+    if (A.getKind() == TemplateArgument::Type)
+      if (const auto *RD = A.getAsType()->getAsCXXRecordDecl();
+          RD && !inStd(RD) && isAliasUnsafeCallable(RD))
+        return true;
+  return false;
+}
+
+// The name a library function is called by. libc++'s customization points
+// are objects: std::ranges::data is std::ranges::__data::__fn::operator(),
+// std::views::counted is std::ranges::views::__counted::__fn::operator().
+static StringRef calledName(const FunctionDecl *FD) {
+  if (FD->getIdentifier())
+    return FD->getName();
+  const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+  if (!MD || MD->getOverloadedOperator() != OO_Call)
+    return StringRef();
+  // std::ranges::advance is the object std::ranges::__advance itself.
+  if (const IdentifierInfo *RI = MD->getParent()->getIdentifier()) {
+    StringRef R = RI->getName();
+    if (R.consume_front("__") && !R.empty() && R != "fn")
+      return R;
+  }
+  const auto *NS = dyn_cast<NamespaceDecl>(MD->getParent()->getParent());
+  if (!NS || !NS->getIdentifier())
+    return StringRef();
+  StringRef N = NS->getName();
+  return N.consume_front("__") ? N : StringRef();
+}
+
+// Threads. A thread takes only what it owns (Send); what several threads
+// reach is read-only, atomic, or a monitor (Sync), as in Rust.
+
+// A monitor: a class of our own with a std::mutex field. Its fields are
+// private and every method locks the mutex first, so it can be shared.
+static bool isMonitorClass(const CXXRecordDecl *RD) {
+  RD = RD ? RD->getDefinition() : nullptr;
+  if (!RD || inStd(RD) || RD->isLambda())
+    return false;
+  return llvm::any_of(RD->fields(), [](const FieldDecl *F) {
+    return stdRecordName(F->getType()) == "mutex";
+  });
+}
+
+static bool isAtomicScalar(QualType T) {
+  const auto *CTSD = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+      T->getAsCXXRecordDecl());
+  if (!CTSD || stdRecordName(T) != "atomic" ||
+      CTSD->getTemplateArgs().size() == 0 ||
+      CTSD->getTemplateArgs()[0].getKind() != TemplateArgument::Type)
+    return false;
+  QualType A = CTSD->getTemplateArgs()[0].getAsType();
+  return A->isIntegralOrEnumerationType() || A->isRealFloatingType();
+}
+
+using SendSeen = llvm::SmallPtrSetImpl<const void *>;
+
+// A jthread anywhere inside: a field, a base, an element, a type argument.
+static bool containsJThread(QualType T, SendSeen &Seen) {
+  T = T.getNonReferenceType().getCanonicalType();
+  if (const auto *AT = dyn_cast<ConstantArrayType>(T.getTypePtr()))
+    return containsJThread(AT->getElementType(), Seen);
+  const auto *RD = T->getAsCXXRecordDecl();
+  if (!RD || !Seen.insert(T.getTypePtr()).second)
+    return false;
+  if (stdRecordName(T) == "jthread")
+    return true;
+  if (const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD))
+    for (const TemplateArgument &A : CTSD->getTemplateArgs().asArray()) {
+      ArrayRef<TemplateArgument> As = A;
+      if (A.getKind() == TemplateArgument::Pack)
+        As = A.pack_elements();
+      for (const TemplateArgument &E : As)
+        if (E.getKind() == TemplateArgument::Type &&
+            containsJThread(E.getAsType(), Seen))
+          return true;
+    }
+  if (inStd(RD) || !(RD = RD->getDefinition()))
+    return false;
+  for (const CXXBaseSpecifier &B : RD->bases())
+    if (containsJThread(B.getType(), Seen))
+      return true;
+  for (const FieldDecl *F : RD->fields())
+    if (containsJThread(F->getType(), Seen))
+      return true;
+  return false;
+}
+
+static bool isSendType(QualType T, SendSeen &Seen, bool UnderConst);
+
+// Several threads may reach it at once.
+static bool isSyncType(QualType T, SendSeen &Seen) {
+  if (isAtomicScalar(T) || isMonitorClass(T->getAsCXXRecordDecl()))
+    return true;
+  // Read-only all the way down: what it reaches must also be Sync.
+  return T.isConstQualified() &&
+         isSendType(T.getUnqualifiedType(), Seen, /*UnderConst=*/true);
+}
+
+// Type arguments of a library template, packs (tuple, variant) included.
+static bool allTypeArgs(ArrayRef<TemplateArgument> Args,
+                        llvm::function_ref<bool(QualType)> F) {
+  for (const TemplateArgument &A : Args) {
+    if (A.getKind() == TemplateArgument::Pack) {
+      if (!allTypeArgs(A.pack_elements(), F))
+        return false;
+    } else if (A.getKind() == TemplateArgument::Type && !F(A.getAsType())) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// One thread may own it and hand it to another. UnderConst: it is reached
+// through const, so nothing in it may hand out a mutable reference (a const
+// unique_ptr<T> still gives T&).
+static bool isSendType(QualType T, SendSeen &Seen, bool UnderConst) {
+  T = T.getCanonicalType();
+  if (T->isReferenceType() || T->isPointerType() || T->isMemberPointerType())
+    return false;
+  if (const auto *AT = dyn_cast<ConstantArrayType>(T.getTypePtr()))
+    return isSendType(AT->getElementType(), Seen, UnderConst);
+  if (T->isScalarType())
+    return true;
+  const auto *RD = T->getAsCXXRecordDecl();
+  if (!RD)
+    return false;
+  if (!Seen.insert(QualType(T.getTypePtr(), UnderConst ? Qualifiers::Const : 0)
+                       .getAsOpaquePtr())
+           .second)
+    return true;
+  StringRef N = stdRecordName(T);
+  // What a std::function or std::any holds is erased: it may share mutable
+  // state (a shared_ptr<T>) with this thread.
+  if (N == "function" || N == "any")
+    return false;
+  const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD);
+  // A thread that holds shared ownership of its own jthread is never
+  // joined: it runs on past main while statics are destroyed.
+  if (N == "shared_ptr" || N == "weak_ptr")
+    return CTSD && CTSD->getTemplateArgs().size() &&
+           CTSD->getTemplateArgs()[0].getKind() == TemplateArgument::Type &&
+           [&] {
+             llvm::SmallPtrSet<const void *, 8> JSeen;
+             return !containsJThread(CTSD->getTemplateArgs()[0].getAsType(),
+                                     JSeen);
+           }() &&
+           isSyncType(CTSD->getTemplateArgs()[0].getAsType(), Seen);
+  if (isAtomicScalar(T) || isMonitorClass(RD))
+    return true;
+  if (inStd(RD)) {
+    // Library types own what their type arguments say they hold.
+    if (containsBorrow(T))
+      return false;
+    if (!CTSD)
+      return true;
+    return allTypeArgs(CTSD->getTemplateArgs().asArray(), [&](QualType A) {
+      if (UnderConst && N == "unique_ptr" &&
+          !A.getCanonicalType().isConstQualified())
+        return false;
+      return isSendType(A, Seen, UnderConst);
+    });
+  }
+  RD = RD->getDefinition();
+  if (!RD)
+    return false;
+  for (const CXXBaseSpecifier &B : RD->bases())
+    if (!isSendType(B.getType(), Seen, UnderConst))
+      return false;
+  for (const FieldDecl *F : RD->fields())
+    if (!isSendType(F->getType(), Seen, UnderConst))
+      return false;
+  return true;
+}
+
+static bool isSendType(QualType T) {
+  llvm::SmallPtrSet<const void *, 8> Seen;
+  return isSendType(T, Seen, /*UnderConst=*/false);
+}
+
+// std::make_shared<T>(...) or std::allocate_shared, used as is.
+static bool isFreshMakeShared(const Expr *E) {
+  const auto *CE = dyn_cast<CallExpr>(E->IgnoreImplicit()->IgnoreParens());
+  const FunctionDecl *FD = CE ? CE->getDirectCallee() : nullptr;
+  return FD && inStd(FD) && FD->getIdentifier() &&
+         (FD->getName() == "make_shared" || FD->getName() == "allocate_shared");
+}
+
+static bool typeMentionsJThread(QualType T, unsigned Depth = 0) {
+  if (T.isNull() || Depth > 8)
+    return false;
+  T = T.getNonReferenceType().getCanonicalType();
+  if (const auto *PT = T->getAs<PointerType>())
+    return typeMentionsJThread(PT->getPointeeType(), Depth + 1);
+  if (stdRecordName(T) == "jthread")
+    return true;
+  if (const auto *CTSD = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+          T->getAsCXXRecordDecl()))
+    for (const TemplateArgument &A : CTSD->getTemplateArgs().asArray())
+      if (A.getKind() == TemplateArgument::Type &&
+          typeMentionsJThread(A.getAsType(), Depth + 1))
+        return true;
+  return false;
+}
+
+// A library function that may build a std::jthread from its arguments:
+// one of its own template arguments, or its class's, names jthread.
+static bool mentionsJThread(const FunctionDecl *FD) {
+  if (const TemplateArgumentList *TA = FD->getTemplateSpecializationArgs())
+    for (const TemplateArgument &A : TA->asArray())
+      if (A.getKind() == TemplateArgument::Type &&
+          typeMentionsJThread(A.getAsType()))
+        return true;
+  if (const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(
+          FD->getDeclContext()))
+    for (const TemplateArgument &A : CTSD->getTemplateArgs().asArray())
+      if (A.getKind() == TemplateArgument::Type &&
+          typeMentionsJThread(A.getAsType()))
+        return true;
+  return false;
+}
+
+static bool isGrowingIterator(StringRef N) {
+  return N == "back_insert_iterator" || N == "front_insert_iterator" ||
+         N == "insert_iterator" || N == "ostream_iterator" ||
+         N == "ostreambuf_iterator";
+}
+
+static bool isUncheckedStdIterator(QualType T) {
+  StringRef N = stdRecordName(T);
+  if (N.empty() || isGrowingIterator(N))
+    return false;
+  if (N == "reverse_iterator" || N == "move_iterator" ||
+      N == "counted_iterator") {
+    const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(
+        T.getNonReferenceType()->getAsCXXRecordDecl());
+    return !CTSD || CTSD->getTemplateArgs().size() == 0 ||
+           CTSD->getTemplateArgs()[0].getKind() != TemplateArgument::Type ||
+           isUncheckedStdIterator(CTSD->getTemplateArgs()[0].getAsType());
+  }
+  if (N == "__bounded_iter" || N == "__static_bounded_iter" ||
+      N == "__capacity_aware_iterator")
+    return false;
+  return N.contains("iter");
+}
+
+// std functions that create or end object lifetimes by hand.
+static bool isRawLifetimeFunction(const FunctionDecl *FD) {
+  if (!inStd(FD) || !FD->getIdentifier())
+    return false;
+  static const llvm::StringSet<> Names = {"destroy",
+                                          "destroy_at",
+                                          "destroy_n",
+                                          "construct_at",
+                                          "launder",
+                                          "addressof",
+                                          "to_address",
+                                          "start_lifetime_as",
+                                          "start_lifetime_as_array",
+                                          "allocate",
+                                          "allocate_at_least",
+                                          "deallocate",
+                                          "uninitialized_copy",
+                                          "uninitialized_copy_n",
+                                          "uninitialized_fill",
+                                          "uninitialized_fill_n",
+                                          "uninitialized_move",
+                                          "uninitialized_move_n",
+                                          "uninitialized_default_construct",
+                                          "uninitialized_default_construct_n",
+                                          "uninitialized_value_construct",
+                                          "uninitialized_value_construct_n",
+                                          "get_temporary_buffer",
+                                          "return_temporary_buffer"};
+  return Names.contains(FD->getName());
+}
+
+// ---- The allowlist -------------------------------------------------------
+// Safe C++ accepts only what is listed here: statements, expressions, casts,
+// library types and library functions the checker understands. Everything
+// else is an error until it is audited and added. A missing entry is a false
+// positive; a construct the checker does not understand would be a hole.
+
+static bool isAllowedStmt(Stmt::StmtClass C) {
+  switch (C) {
+  // Statements (no goto, no asm).
+  case Stmt::CompoundStmtClass:
+  case Stmt::DeclStmtClass:
+  case Stmt::NullStmtClass:
+  case Stmt::IfStmtClass:
+  case Stmt::SwitchStmtClass:
+  case Stmt::CaseStmtClass:
+  case Stmt::DefaultStmtClass:
+  case Stmt::WhileStmtClass:
+  case Stmt::DoStmtClass:
+  case Stmt::ForStmtClass:
+  case Stmt::CXXForRangeStmtClass:
+  case Stmt::BreakStmtClass:
+  case Stmt::ContinueStmtClass:
+  case Stmt::ReturnStmtClass:
+  case Stmt::AttributedStmtClass:
+  case Stmt::CXXTryStmtClass:
+  case Stmt::CXXCatchStmtClass:
+  // Names, literals, operators.
+  case Stmt::DeclRefExprClass:
+  case Stmt::IntegerLiteralClass:
+  case Stmt::FloatingLiteralClass:
+  case Stmt::CharacterLiteralClass:
+  case Stmt::StringLiteralClass:
+  case Stmt::CXXBoolLiteralExprClass:
+  case Stmt::CXXNullPtrLiteralExprClass:
+  case Stmt::UserDefinedLiteralClass:
+  case Stmt::PredefinedExprClass:
+  case Stmt::ParenExprClass:
+  case Stmt::ParenListExprClass:
+  case Stmt::UnaryOperatorClass:
+  case Stmt::BinaryOperatorClass:
+  case Stmt::CompoundAssignOperatorClass:
+  case Stmt::ConditionalOperatorClass:
+  case Stmt::CXXRewrittenBinaryOperatorClass:
+  case Stmt::UnaryExprOrTypeTraitExprClass:
+  case Stmt::TypeTraitExprClass:
+  case Stmt::CXXNoexceptExprClass:
+  // Calls, members, objects.
+  case Stmt::CallExprClass:
+  case Stmt::CXXMemberCallExprClass:
+  case Stmt::CXXOperatorCallExprClass:
+  case Stmt::MemberExprClass:
+  case Stmt::CXXThisExprClass:
+  case Stmt::CXXConstructExprClass:
+  case Stmt::CXXTemporaryObjectExprClass:
+  case Stmt::CXXInheritedCtorInitExprClass:
+  case Stmt::CXXScalarValueInitExprClass:
+  case Stmt::CXXDefaultArgExprClass:
+  case Stmt::CXXDefaultInitExprClass:
+  case Stmt::InitListExprClass:
+  case Stmt::CXXParenListInitExprClass:
+  case Stmt::DesignatedInitExprClass:
+  case Stmt::ImplicitValueInitExprClass:
+  case Stmt::CXXStdInitializerListExprClass:
+  case Stmt::LambdaExprClass:
+  case Stmt::CXXThrowExprClass:
+  // Temporaries and the compiler's own nodes around them.
+  case Stmt::MaterializeTemporaryExprClass:
+  case Stmt::CXXBindTemporaryExprClass:
+  case Stmt::ExprWithCleanupsClass:
+  case Stmt::ConstantExprClass:
+  case Stmt::OpaqueValueExprClass:
+  case Stmt::SubstNonTypeTemplateParmExprClass:
+  case Stmt::SizeOfPackExprClass:
+  case Stmt::CXXFoldExprClass:
+  case Stmt::PackExpansionExprClass:
+  // Casts; the kind is checked separately.
+  case Stmt::ImplicitCastExprClass:
+  case Stmt::CStyleCastExprClass:
+  case Stmt::CXXFunctionalCastExprClass:
+  case Stmt::CXXStaticCastExprClass:
+  case Stmt::CXXDynamicCastExprClass:
+  // Refused with their own message elsewhere.
+  case Stmt::CXXNewExprClass:
+  case Stmt::CXXDeleteExprClass:
+  case Stmt::CXXReinterpretCastExprClass:
+  case Stmt::CXXConstCastExprClass:
+  case Stmt::ArraySubscriptExprClass:
+  case Stmt::VAArgExprClass:
+  case Stmt::GCCAsmStmtClass:
+  case Stmt::MSAsmStmtClass:
+  case Stmt::CoroutineBodyStmtClass:
+  case Stmt::CXXPseudoDestructorExprClass:
+  case Stmt::BuiltinBitCastExprClass:
+    return true;
+  default:
+    return false;
+  }
+}
+
+static bool isAllowedCast(CastKind K) {
+  switch (K) {
+  case CK_NoOp:
+  case CK_LValueToRValue:
+  case CK_IntegralCast:
+  case CK_IntegralToBoolean:
+  case CK_IntegralToFloating:
+  case CK_FloatingToIntegral:
+  case CK_FloatingToBoolean:
+  case CK_FloatingCast:
+  case CK_BooleanToSignedIntegral:
+  case CK_ArrayToPointerDecay:
+  case CK_FunctionToPointerDecay:
+  case CK_NullToPointer:
+  case CK_NullToMemberPointer:
+  case CK_PointerToBoolean:
+  case CK_MemberPointerToBoolean:
+  case CK_DerivedToBase:
+  case CK_UncheckedDerivedToBase:
+  case CK_Dynamic:
+  case CK_ConstructorConversion:
+  case CK_UserDefinedConversion:
+  case CK_ToVoid:
+  case CK_Dependent:
+  // std::move and friends are builtins; any other builtin is refused by the
+  // library list.
+  case CK_BuiltinFnToFnPtr:
+  // Refused with their own message elsewhere.
+  case CK_BaseToDerived:
+  case CK_BitCast:
+    return true;
+  default:
+    return false;
+  }
+}
+
+// Library types that may appear in Safe C++ code. Iterators of these (named
+// ...iter...) come with them.
+static bool isAllowedStdType(StringRef N) {
+  static const llvm::StringSet<> Names = {"function",
+                                          "bad_function_call",
+                                          "any",
+                                          "bad_any_cast",
+                                          "jthread",
+                                          "stop_token",
+                                          "mutex",
+                                          "scoped_lock",
+                                          "lock_guard",
+                                          "unique_lock",
+                                          "atomic",
+                                          "condition_variable_any",
+                                          "basic_string",
+                                          "basic_string_view",
+                                          "char_traits",
+                                          "allocator",
+                                          "vector",
+                                          "array",
+                                          "span",
+                                          "unique_ptr",
+                                          "default_delete",
+                                          "shared_ptr",
+                                          "weak_ptr",
+                                          "optional",
+                                          "nullopt_t",
+                                          "variant",
+                                          "monostate",
+                                          "pair",
+                                          "tuple",
+                                          "map",
+                                          "set",
+                                          "multimap",
+                                          "multiset",
+                                          "unordered_map",
+                                          "unordered_set",
+                                          "deque",
+                                          "list",
+                                          "queue",
+                                          "stack",
+                                          "priority_queue",
+                                          "less",
+                                          "greater",
+                                          "less_equal",
+                                          "greater_equal",
+                                          "equal_to",
+                                          "not_equal_to",
+                                          "hash",
+                                          "plus",
+                                          "minus",
+                                          "multiplies",
+                                          "identity",
+                                          "exception",
+                                          "runtime_error",
+                                          "logic_error",
+                                          "invalid_argument",
+                                          "out_of_range",
+                                          "length_error",
+                                          "domain_error",
+                                          "range_error",
+                                          "overflow_error",
+                                          "underflow_error",
+                                          "bad_alloc",
+                                          "bad_variant_access",
+                                          "bad_optional_access",
+                                          "basic_ostream",
+                                          "basic_istream",
+                                          "basic_iostream",
+                                          "basic_ostringstream",
+                                          "basic_istringstream",
+                                          "basic_stringstream",
+                                          "basic_ios",
+                                          "ios_base",
+                                          "duration",
+                                          "time_point",
+                                          "steady_clock",
+                                          "system_clock",
+                                          "high_resolution_clock",
+                                          "ratio",
+                                          "numeric_limits",
+                                          "initializer_list",
+                                          "bitset",
+                                          "complex",
+                                          "mersenne_twister_engine",
+                                          "uniform_int_distribution",
+                                          "uniform_real_distribution",
+                                          "normal_distribution",
+                                          "random_device",
+                                          "in_place_t",
+                                          "in_place_type_t",
+                                          "in_place_index_t",
+                                          "integral_constant",
+                                          "reverse_iterator",
+                                          "move_iterator",
+                                          "insert_return_type",
+                                          "strong_ordering",
+                                          "weak_ordering",
+                                          "partial_ordering",
+                                          "__basic_node_handle",
+                                          "__bit_reference"};
+  // Names starting with __ are the library's own internals, reachable only
+  // through the types above (a map's __tree_node).
+  return Names.contains(N) || N.contains("iter") || N.starts_with("__");
+}
+
+// The first library type in T (through pointers, references, arrays and
+// template arguments) that is not on the list.
+static StringRef disallowedStdType(QualType T, unsigned Depth = 0) {
+  if (Depth > 8)
+    return {};
+  T = T.getCanonicalType().getNonReferenceType();
+  while (T->isPointerType() || T->isArrayType())
+    T = T->isPointerType() ? T->getPointeeType()
+                           : QualType(T->getArrayElementTypeNoTypeQual(), 0);
+  const auto *RD = T->getAsCXXRecordDecl();
+  if (!RD)
+    return {};
+  StringRef N = stdRecordName(RD);
+  if (!N.empty() && !isAllowedStdType(N))
+    return N;
+  // A call through a std::function ties its result to the function object
+  // alone, not to the arguments it was given.
+  if (const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD);
+      CTSD && N == "function" && CTSD->getTemplateArgs().size() == 1 &&
+      CTSD->getTemplateArgs()[0].getKind() == TemplateArgument::Type)
+    if (const auto *FPT =
+            CTSD->getTemplateArgs()[0].getAsType()->getAs<FunctionProtoType>();
+        FPT && containsBorrow(FPT->getReturnType()))
+      return "function returning a reference, pointer or view";
+  if (const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD)) {
+    // A string, view or stream takes its traits and allocator from us only
+    // if they are the library's own.
+    bool TraitsUser = N == "basic_string" || N == "basic_string_view" ||
+                      N.starts_with("basic_");
+    unsigned Pos = 0;
+    for (const TemplateArgument &A : CTSD->getTemplateArgs().asArray()) {
+      if (A.getKind() == TemplateArgument::Type) {
+        if (StringRef Bad = disallowedStdType(A.getAsType(), Depth + 1);
+            !Bad.empty())
+          return Bad;
+        if (TraitsUser && Pos > 0 && A.getAsType()->getAsCXXRecordDecl() &&
+            stdRecordName(A.getAsType()).empty())
+          return "traits of our own";
+      }
+      ++Pos;
+    }
+  }
+  return {};
+}
+
+// Library functions that may be called (by name; members of allowed types
+// are allowed with their type, and operators with their operand types).
+static bool isAllowedLibraryFunctionName(StringRef N) {
+  static const llvm::StringSet<> Names = {
+      // utility
+      "move", "forward", "swap", "exchange", "as_const", "min", "max", "minmax",
+      "clamp", "make_pair", "make_tuple", "make_optional", "make_unique",
+      "make_shared", "any_cast", "get", "get_if", "holds_alternative", "visit", "to_string",
+      "stoi", "stol", "stoll", "stoul", "stoull", "stof", "stod", "stold",
+      "getline", "size", "ssize", "empty", "begin", "end", "cbegin", "cend",
+      "rbegin", "rend", "hash", "gcd", "lcm", "midpoint", "cmp_less",
+      "cmp_equal", "in_range",
+      // algorithms (also as std::ranges::...)
+      "sort", "stable_sort", "partial_sort", "nth_element", "find", "find_if",
+      "find_if_not", "count", "count_if", "any_of", "all_of", "none_of",
+      "for_each", "transform", "copy", "copy_if", "fill", "generate", "reverse",
+      "rotate", "unique", "remove", "remove_if", "replace", "replace_if",
+      "accumulate", "reduce", "iota", "min_element", "max_element",
+      "minmax_element", "lower_bound", "upper_bound", "equal_range",
+      "binary_search", "is_sorted", "erase", "erase_if", "equal", "mismatch",
+      "contains", "fold_left",
+      // read their input, write only through the output iterator
+      "rotate_copy", "reverse_copy", "remove_copy", "remove_copy_if",
+      "replace_copy", "replace_copy_if", "unique_copy", "merge", "set_union",
+      "set_intersection", "set_difference", "lexicographical_compare",
+      "includes", "shuffle",
+      // <cmath>, <cstdlib>, <cctype>
+      "abs", "labs", "llabs", "fabs", "sqrt", "cbrt", "pow", "exp", "exp2",
+      "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan",
+      "atan2", "sinh", "cosh", "tanh", "hypot", "floor", "ceil", "round",
+      "lround", "llround", "trunc", "fmod", "remainder", "fmin", "fmax",
+      "copysign", "isnan", "isinf", "isfinite", "signbit", "isalpha", "isdigit",
+      "isalnum", "isspace", "isupper", "islower", "isxdigit", "ispunct",
+      "isprint", "iscntrl", "toupper", "tolower",
+      // C library, on c_str() and literals only (checked separately)
+      "printf", "fprintf", "puts", "putchar", "fputs", "strlen", "strcmp",
+      "strtol", "strtoll", "strtoul", "strtoull", "strtod", "strtof", "atoi",
+      "atol", "atoll", "atof", "abort", "time", "clock",
+      // Not exit: it runs static destructors while other threads still run.
+      // _Exit, like Rust's process::exit, runs no destructors.
+      "_Exit",
+      // exceptions
+      "current_exception", "rethrow_exception", "uncaught_exceptions",
+      // what assert expands to
+      "__builtin_expect", "__assert_rtn", "__assert_fail", "__assert",
+      // streams
+      "back_inserter", "front_inserter", "inserter", "endl", "flush",
+      "setprecision", "setw", "setfill", "boolalpha", "fixed", "hex", "dec"};
+  return Names.contains(N);
+}
+
+namespace {
+class BanVisitor : public RecursiveASTVisitor<BanVisitor> {
+  Sema &S;
+  ASTContext &Ctx;
+  llvm::SmallPtrSet<const LambdaExpr *, 4> AllowedLambdas;
+  // A condition variable wait's predicate. Waits stand only at the start of
+  // a monitor method, where no borrow exists yet, so it may change this.
+  llvm::SmallPtrSet<const LambdaExpr *, 4> CVPredicates;
+  // auto f = [&x] { ... }; f();  A local lambda that captures by reference
+  // and is only ever called, or handed by name to a standard algorithm or a
+  // [[clang::noescape]] parameter (which only call it before returning). The borrow checker treats it like a view class:
+  // it holds a borrow of each capture, and a call writes through them, so
+  // the call ends borrows into what it captured and its arguments may not
+  // overlap them. Captures it cannot follow that way are refused: this,
+  // references, views and iterators (it tracks one level of borrow).
+  llvm::SmallPtrSet<const LambdaExpr *, 4> NamedLambdas;
+  bool isNamedLambda(const VarDecl *VD) {
+    if (!VD->isLocalVarDecl() || VD->isStaticLocal() || !VD->getInit() ||
+        VD->getType()->isReferenceType())
+      return false;
+    const auto *LE = dyn_cast<LambdaExpr>(VD->getInit()->IgnoreImplicit());
+    if (!LE)
+      return false;
+    if (NamedLambdas.contains(LE))
+      return true;
+    bool ByRef = false;
+    for (const LambdaCapture &C : LE->captures()) {
+      if (!C.capturesVariable())
+        return false;
+      const auto *CV = dyn_cast<VarDecl>(C.getCapturedVar());
+      if (!CV || CV->isInitCapture() || CV->getType()->isReferenceType() ||
+          containsBorrow(CV->getType()))
+        return false;
+      ByRef |= C.getCaptureKind() == LCK_ByRef;
+    }
+    const auto *FD = dyn_cast<FunctionDecl>(VD->getDeclContext());
+    if (!ByRef || !FD || !FD->getBody())
+      return false;
+    struct V : RecursiveASTVisitor<V> {
+      const VarDecl *VD;
+      unsigned Uses = 0, Calls = 0;
+      bool Captured = false;
+      // A call inside another lambda runs whenever that lambda does, out of
+      // sight of the borrows around it.
+      bool VisitLambdaExpr(LambdaExpr *E) {
+        for (const LambdaCapture &C : E->captures())
+          Captured |= C.capturesVariable() && C.getCapturedVar() == VD;
+        return true;
+      }
+      bool VisitDeclRefExpr(DeclRefExpr *E) {
+        Uses += E->getDecl() == VD;
+        return true;
+      }
+      bool VisitCXXOperatorCallExpr(CXXOperatorCallExpr *E) {
+        if (E->getOperator() == OO_Call && E->getNumArgs() > 0)
+          if (const auto *D =
+                  dyn_cast<DeclRefExpr>(E->getArg(0)->IgnoreParenImpCasts()))
+            Calls += D->getDecl() == VD;
+        return true;
+      }
+      bool VisitCallExpr(CallExpr *E) {
+        const auto *FD = E->getDirectCallee();
+        if (!FD)
+          return true;
+        unsigned Shift = isa<CXXOperatorCallExpr>(E) && isa<CXXMethodDecl>(FD);
+        for (unsigned I = Shift; I < E->getNumArgs(); ++I) {
+          const Expr *A = E->getArg(I)->IgnoreImplicit();
+          // Passed by value: the copy constructor reads the variable.
+          if (const auto *CE = dyn_cast<CXXConstructExpr>(A);
+              CE && CE->getNumArgs() == 1 &&
+              CE->getConstructor()->isCopyOrMoveConstructor())
+            A = CE->getArg(0)->IgnoreImplicit();
+          const auto *D = dyn_cast<DeclRefExpr>(A);
+          if (!D || D->getDecl() != VD)
+            continue;
+          const ParmVarDecl *P = I - Shift < FD->getNumParams()
+                                     ? FD->getParamDecl(I - Shift)
+                                     : nullptr;
+          Calls += callsArgumentSynchronously(FD) ||
+                   (P && P->hasAttr<NoEscapeAttr>());
+        }
+        return true;
+      }
+    } Vis;
+    Vis.VD = VD;
+    Vis.TraverseStmt(const_cast<Stmt *>(FD->getBody()));
+    if (Vis.Captured || Vis.Uses != Vis.Calls)
+      return false;
+    NamedLambdas.insert(LE);
+    return true;
+  }
+
+public:
+  BanVisitor(Sema &S) : S(S), Ctx(S.getASTContext()) {}
+
+  // A lambda body is its own function and is checked as one.
+  bool TraverseLambdaExpr(LambdaExpr *LE) {
+    WalkUpFromLambdaExpr(LE);
+    for (Expr *Init : LE->capture_inits())
+      if (Init)
+        TraverseStmt(Init);
+    return true;
+  }
+
+  bool TraverseAttributedStmt(AttributedStmt *AS) {
+    for (const Attr *A : AS->getAttrs())
+      if (isSuppressed(A))
+        return true;
+    return RecursiveASTVisitor::TraverseAttributedStmt(AS);
+  }
+
+  bool VisitStmt(Stmt *St) {
+    if (!isAllowedStmt(St->getStmtClass()))
+      ban(S, St->getBeginLoc(),
+          ("'" + std::string(St->getStmtClassName()) + "'").c_str(),
+          "Safe C++ accepts only the constructs it can check");
+    return true;
+  }
+  bool VisitCastExpr(CastExpr *E) {
+    if (!isAllowedCast(E->getCastKind()))
+      ban(S, E->getBeginLoc(),
+          ("the " + std::string(E->getCastKindName()) + " conversion").c_str(),
+          "Safe C++ accepts only the conversions it can check");
+    return true;
+  }
+
+  // std::cout and friends are globals whose formatting state (width, reset
+  // by every formatted write) every thread changes without a lock. stdio
+  // locks its FILE.
+  bool VisitDeclRefExpr(DeclRefExpr *E) {
+    if (const auto *VD = dyn_cast<VarDecl>(E->getDecl());
+        VD && VD->hasGlobalStorage() && inStd(VD) && VD->getIdentifier()) {
+      StringRef N = VD->getName();
+      if (N == "cout" || N == "cerr" || N == "clog" || N == "cin" ||
+          N == "wcout" || N == "wcerr" || N == "wclog" || N == "wcin")
+        ban(S, E->getBeginLoc(), "a global standard stream",
+            "every thread shares its formatting state unlocked; use "
+            "std::printf or std::puts");
+    }
+    return true;
+  }
+
+  bool VisitCXXNewExpr(CXXNewExpr *E) {
+    ban(S, E->getBeginLoc(), "'new'",
+        "use std::make_unique, std::make_shared or a container");
+    return true;
+  }
+  bool VisitCXXDeleteExpr(CXXDeleteExpr *E) {
+    ban(S, E->getBeginLoc(), "'delete'",
+        "let a std::unique_ptr or a container free the object");
+    return true;
+  }
+  bool VisitCXXReinterpretCastExpr(CXXReinterpretCastExpr *E) {
+    ban(S, E->getBeginLoc(), "reinterpret_cast", "use std::bit_cast on values");
+    return true;
+  }
+  bool VisitCXXConstCastExpr(CXXConstCastExpr *E) {
+    ban(S, E->getBeginLoc(), "const_cast",
+        "take a non-const reference in the first place");
+    return true;
+  }
+  bool VisitCXXStaticCastExpr(CXXStaticCastExpr *E) {
+    switch (E->getCastKind()) {
+    case CK_BaseToDerived:
+    case CK_BaseToDerivedMemberPointer:
+      ban(S, E->getBeginLoc(), "a static_cast down a class hierarchy",
+          "use dynamic_cast");
+      break;
+    case CK_BitCast:
+      ban(S, E->getBeginLoc(), "a static_cast from 'void *'",
+          "keep the pointer's real type");
+      break;
+    default:
+      break;
+    }
+    return true;
+  }
+  bool checkCStyleCast(ExplicitCastExpr *E) {
+    QualType T = E->getTypeAsWritten();
+    if ((T->isPointerType() || T->isReferenceType() ||
+         T->isMemberPointerType()) &&
+        E->getCastKind() != CK_NullToPointer)
+      ban(S, E->getBeginLoc(), "a C-style cast to a pointer or reference type",
+          "use a named cast (static_cast, dynamic_cast)");
+    return true;
+  }
+  bool VisitCStyleCastExpr(CStyleCastExpr *E) { return checkCStyleCast(E); }
+  bool VisitCXXFunctionalCastExpr(CXXFunctionalCastExpr *E) {
+    return checkCStyleCast(E);
+  }
+
+  bool VisitBinaryOperator(BinaryOperator *E) {
+    if (E->getOpcode() == BO_Assign)
+      checkViewFieldAssign(E->getLHS(), E->getOperatorLoc());
+    switch (E->getOpcode()) {
+    case BO_Add:
+    case BO_Sub:
+    case BO_AddAssign:
+    case BO_SubAssign:
+      if (E->getLHS()->getType()->isPointerType() ||
+          E->getRHS()->getType()->isPointerType())
+        ban(S, E->getOperatorLoc(), "pointer arithmetic",
+            "use std::span, a container or an index");
+      break;
+    default:
+      break;
+    }
+    return true;
+  }
+  bool VisitUnaryOperator(UnaryOperator *E) {
+    if (E->isIncrementDecrementOp() &&
+        E->getSubExpr()->getType()->isPointerType())
+      ban(S, E->getOperatorLoc(), "pointer arithmetic",
+          "use std::span, a container or an index");
+    // A raw pointer to an object has no length and no lifetime the library
+    // can see; Safe C++ code borrows with references instead.
+    if (E->getOpcode() == UO_AddrOf && E->getType()->isPointerType())
+      ban(S, E->getOperatorLoc(), "taking the address of an object",
+          "use a reference");
+    return true;
+  }
+  bool VisitArraySubscriptExpr(ArraySubscriptExpr *E) {
+    ban(S, E->getBeginLoc(), "indexing a C array or raw pointer",
+        "use std::array, std::vector or std::span, whose operator[] is "
+        "checked");
+    return true;
+  }
+  // Two handlers can name one thrown object (throw; caught again), so a
+  // handler may not change it: views into it then last as long as the
+  // handler.
+  bool VisitCXXCatchStmt(CXXCatchStmt *C) {
+    if (const VarDecl *VD = C->getExceptionDecl();
+        VD && VD->getType()->isReferenceType() &&
+        !VD->getType().getNonReferenceType().isConstQualified())
+      ban(S, VD->getLocation(), "catching by non-const reference",
+          "catch by const reference, or by value to change a copy");
+    return true;
+  }
+
+  // A view class is built by its constructor, which says what it borrows.
+  // The constructors a braced list makes ({"ab", 100} as a std::string) are
+  // in its semantic form, which the traversal does not visit.
+  llvm::DenseSet<const CXXConstructExpr *> SeenConstructs;
+  void checkListConstructors(Expr *X) {
+    if (!X || isa<LambdaExpr>(X))
+      return;
+    if (auto *CE = dyn_cast<CXXConstructExpr>(X))
+      VisitCXXConstructExpr(CE);
+    for (Stmt *C : X->children())
+      if (auto *CX = dyn_cast_or_null<Expr>(C))
+        checkListConstructors(CX);
+    if (auto *IL = dyn_cast<InitListExpr>(X))
+      checkListConstructors(IL->getArrayFiller());
+  }
+
+  bool VisitInitListExpr(InitListExpr *E) {
+    if (InitListExpr *Sem = E->isSemanticForm() ? E : E->getSemanticForm();
+        Sem && !Sem->isSyntacticForm())
+      checkListConstructors(Sem);
+    if (const auto *RD = E->getType()->getAsCXXRecordDecl();
+        RD && lifetimes::isSafeCXXViewClass(RD))
+      ban(S, E->getBeginLoc(), "building a view class without its constructor",
+          "give the class a constructor taking what it borrows");
+    return true;
+  }
+
+  bool VisitVAArgExpr(VAArgExpr *E) {
+    ban(S, E->getBeginLoc(), "va_arg", "use a variadic template");
+    return true;
+  }
+  bool VisitAsmStmt(AsmStmt *A) {
+    ban(S, A->getBeginLoc(), "inline assembly",
+        "move it into an unchecked function");
+    return true;
+  }
+  bool VisitCoroutineBodyStmt(CoroutineBodyStmt *C) {
+    ban(S, C->getBeginLoc(), "a coroutine",
+        "Safe C++ does not check borrows held across a suspension yet");
+    return true;
+  }
+
+  bool VisitLambdaExpr(LambdaExpr *LE) {
+    if (NamedLambdas.contains(LE))
+      return true;
+    bool Allowed = AllowedLambdas.contains(LE);
+    for (const LambdaCapture &C : LE->captures()) {
+      SourceLocation Loc =
+          C.getLocation().isValid() ? C.getLocation() : LE->getBeginLoc();
+      bool Borrows = C.getCaptureKind() == LCK_ByRef ||
+                     C.getCaptureKind() == LCK_This ||
+                     (C.capturesVariable() &&
+                      containsBorrow(C.getCapturedVar()->getType()));
+      if (!Borrows)
+        continue;
+      if (!Allowed) {
+        ban(S, Loc, "a lambda that borrows and may outlive the call",
+            "capture by value, or pass the lambda straight to a standard "
+            "algorithm or a [[clang::noescape]] parameter");
+        return true;
+      }
+      // The caller's borrow checker cannot see inside the lambda's body, so a
+      // lambda may not change an object through a capture: that could
+      // invalidate a borrow the caller (or the algorithm running it) holds.
+      // A scalar has no inside to invalidate.
+      if (C.getCaptureKind() == LCK_This) {
+        if (!isInConstMethod(LE) && !CVPredicates.contains(LE))
+          ban(S, Loc, "capturing 'this' in a non-const method",
+              "capture the members you need, or make the method const");
+        continue;
+      }
+      // A view or iterator that can write, captured even as const, writes
+      // through itself.
+      if (C.capturesVariable()) {
+        QualType VT = C.getCapturedVar()->getType().getNonReferenceType();
+        if (lifetimes::isPointerLikeType(VT.getUnqualifiedType()) &&
+            !viewPointsAtConst(VT)) {
+          ban(S, Loc, "capturing a view or iterator that can write",
+              "capture a view of const elements (span<const T>)");
+          continue;
+        }
+      }
+      if (C.getCaptureKind() == LCK_ByRef && C.capturesVariable()) {
+        QualType T = C.getCapturedVar()->getType().getNonReferenceType();
+        if (!T.isConstQualified() && !T->isScalarType())
+          ban(S, Loc, "capturing a non-const object by reference",
+              "capture it as const, e.g. [&x = std::as_const(x)], or by "
+              "value");
+      }
+    }
+    return true;
+  }
+
+  static bool isInConstMethod(const LambdaExpr *LE) {
+    for (const DeclContext *DC = LE->getLambdaClass()->getDeclContext(); DC;
+         DC = DC->getParent())
+      if (const auto *MD = dyn_cast<CXXMethodDecl>(DC);
+          MD && !MD->getParent()->isLambda())
+        return MD->isConst();
+    return false;
+  }
+
+  bool VisitVarDecl(VarDecl *VD) {
+    if (isNamedLambda(VD))
+      return true;
+    if (hasAliasUnsafeCallableArg(VD->getType()))
+      ban(S, VD->getLocation(),
+          "a comparator of writable reference parameters as a template "
+          "argument",
+          "the library may pass the same object twice; take parameters by "
+          "value or const reference");
+    // A sink is written in place as a call's argument, so the call's overlap
+    // check sees the container it appends to next to the other arguments.
+    if (isGrowingIterator(stdRecordName(VD->getType().getNonReferenceType())))
+      ban(S, VD->getLocation(),
+          "a variable holding std::back_inserter, "
+          "std::inserter or a stream iterator",
+          "the call it is handed to must see what it appends to; write "
+          "std::back_inserter(out) directly as the argument");
+    // std::string s(s), string_view r = r: the object is read before it is
+    // built.
+    if (const Expr *Init = VD->getInit(); Init && !isa<ParmVarDecl>(VD)) {
+      struct Self : RecursiveASTVisitor<Self> {
+        const VarDecl *VD;
+        bool Found = false;
+        bool VisitDeclRefExpr(DeclRefExpr *E) {
+          Found |= E->getDecl() == VD;
+          return true;
+        }
+      } F;
+      F.VD = VD;
+      F.TraverseStmt(const_cast<Expr *>(Init));
+      if (F.Found)
+        ban(S, VD->getLocation(), "a variable named in its own initializer",
+            "it is read before it is built");
+    }
+    if (isa<ParmVarDecl>(VD) || !VD->isLocalVarDecl() || VD->isImplicit())
+      return true;
+    if (const auto *DD = dyn_cast<DecompositionDecl>(VD);
+        DD && lifetimes::isSafeCXXViewClass(
+                  DD->getType().getNonReferenceType()->getAsCXXRecordDecl()))
+      ban(S, VD->getLocation(), "a structured binding of a view class",
+          "read it through its methods");
+    // A tuple-like class of our own binds through its get<>, whose borrows
+    // into the object are not followed: bind aggregates, std::pair,
+    // std::tuple and std::array only.
+    if (const auto *DD = dyn_cast<DecompositionDecl>(VD))
+      for (const BindingDecl *B : DD->bindings())
+        if (B->getHoldingVar()) {
+          const auto *RD =
+              DD->getType().getNonReferenceType()->getAsCXXRecordDecl();
+          if (RD && !inStd(RD))
+            ban(S, VD->getLocation(),
+                "a structured binding through a get<> of our own",
+                "bind an aggregate's fields, or a std::pair or std::tuple");
+          break;
+        }
+    if (StringRef Bad = disallowedStdType(VD->getType()); !Bad.empty())
+      ban(S, VD->getLocation(), ("std::" + Bad.str()).c_str(),
+          "it is not on the Safe C++ library list yet");
+    QualType T = VD->getType();
+    if (isMutableBorrowRef(T))
+      ban(S, VD->getLocation(),
+          "a non-const reference to a reference, pointer, view or iterator",
+          "use the variable itself");
+    QualType Obj = T.getNonReferenceType();
+    if ((containsBorrow(T) && !isTrackedBorrow(T)) ||
+        (T->isReferenceType() && containsBorrow(Obj) && !isTrackedBorrow(Obj)))
+      ban(S, VD->getLocation(),
+          "a variable whose type holds a borrow inside a class",
+          "keep the reference, view or iterator in a variable of its own");
+    return true;
+  }
+
+  bool VisitCXXThrowExpr(CXXThrowExpr *E) {
+    if (E->getSubExpr() && containsBorrow(E->getSubExpr()->getType()))
+      ban(S, E->getBeginLoc(),
+          "throwing a reference, pointer, view or iterator",
+          "throw a value that owns its data");
+    return true;
+  }
+
+  bool VisitCXXPseudoDestructorExpr(CXXPseudoDestructorExpr *E) {
+    ban(S, E->getBeginLoc(), "calling a destructor by hand",
+        "let the object go out of scope");
+    return true;
+  }
+
+  bool VisitBuiltinBitCastExpr(BuiltinBitCastExpr *E) {
+    if (containsAnyPointer(E->getType()) ||
+        containsAnyPointer(E->getSubExpr()->getType()))
+      ban(S, E->getBeginLoc(), "a bit cast to or from a type with pointers",
+          "bit cast only plain data");
+    return true;
+  }
+
+  // A local shared_ptr that std::make_shared filled and that is only ever
+  // used through -> and * is the one owner of its object: no other copy can
+  // hold a borrow a change through it would invalidate.
+  llvm::DenseMap<const VarDecl *, bool> SoleOwners;
+  bool isSoleOwner(const Expr *Ptr) {
+    const auto *DRE = dyn_cast<DeclRefExpr>(Ptr->IgnoreParenImpCasts());
+    const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+    if (!VD || !VD->isLocalVarDecl() || VD->isStaticLocal() ||
+        VD->getType()->isReferenceType() || !VD->getInit() ||
+        !isFreshMakeShared(VD->getInit()))
+      return false;
+    auto [It, New] = SoleOwners.try_emplace(VD, false);
+    if (!New)
+      return It->second;
+    const auto *FD = dyn_cast<FunctionDecl>(VD->getDeclContext());
+    const auto *CTSD = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+        VD->getType()->getAsCXXRecordDecl());
+    if (!FD || !FD->getBody() || !CTSD || !CTSD->getTemplateArgs().size() ||
+        CTSD->getTemplateArgs()[0].getKind() != TemplateArgument::Type)
+      return false;
+    // shared_from_this would make a second owner.
+    if (const auto *RD =
+            CTSD->getTemplateArgs()[0].getAsType()->getAsCXXRecordDecl())
+      if (RD->getDefinition() &&
+          RD->forallBases([](const CXXRecordDecl *B) {
+            return !(inStd(B) && B->getIdentifier() &&
+                     B->getName() == "enable_shared_from_this");
+          }) == false)
+        return false;
+    struct V : RecursiveASTVisitor<V> {
+      const VarDecl *VD;
+      unsigned Uses = 0, Derefs = 0;
+      bool Captured = false;
+      // [=] copies the owner without naming it: a second owner.
+      bool VisitLambdaExpr(LambdaExpr *E) {
+        for (const LambdaCapture &C : E->captures())
+          Captured |= C.capturesVariable() && C.getCapturedVar() == VD;
+        return true;
+      }
+      bool VisitDeclRefExpr(DeclRefExpr *E) {
+        Uses += E->getDecl() == VD;
+        return true;
+      }
+      bool VisitCXXOperatorCallExpr(CXXOperatorCallExpr *E) {
+        if ((E->getOperator() == OO_Arrow || E->getOperator() == OO_Star) &&
+            E->getNumArgs() == 1)
+          if (const auto *D =
+                  dyn_cast<DeclRefExpr>(E->getArg(0)->IgnoreParenImpCasts()))
+            Derefs += D->getDecl() == VD;
+        return true;
+      }
+    } Vis;
+    Vis.VD = VD;
+    Vis.TraverseStmt(const_cast<Stmt *>(FD->getBody()));
+    return SoleOwners[VD] = !Vis.Captured && Vis.Uses == Vis.Derefs;
+  }
+
+  // Copies of a shared_ptr are separate names for one object, so a change
+  // through one cannot invalidate borrows taken through another as far as
+  // the checker can tell. Like Rust's Rc, a shared object is read-only unless
+  // it has no inside to invalidate (a scalar).
+  void checkSharedAccess(QualType SP, SourceLocation Loc,
+                         const Expr *Ptr = nullptr) {
+    if (Ptr && isSoleOwner(Ptr))
+      return;
+    const auto *CTSD = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+        SP.getNonReferenceType()->getAsCXXRecordDecl());
+    if (!CTSD || CTSD->getTemplateArgs().size() == 0 ||
+        CTSD->getTemplateArgs()[0].getKind() != TemplateArgument::Type)
+      return;
+    QualType T = CTSD->getTemplateArgs()[0].getAsType();
+    // A monitor locks every access; an atomic is one indivisible value.
+    if (isAtomicScalar(T) || isMonitorClass(T->getAsCXXRecordDecl()))
+      return;
+    if (!T.isConstQualified() && !T->isScalarType())
+      ban(S, Loc, "changing an object shared through std::shared_ptr",
+          "use std::shared_ptr<const T>, or give the object one owner");
+  }
+
+  // A const unique_ptr still hands out a non-const object; Safe C++ makes
+  // const reach through it, as Rust's &Box<T> does.
+  void checkConstOwnerAccess(QualType UP, SourceLocation Loc) {
+    const auto *CTSD = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+        UP.getNonReferenceType()->getAsCXXRecordDecl());
+    if (!CTSD || CTSD->getTemplateArgs().size() == 0 ||
+        CTSD->getTemplateArgs()[0].getKind() != TemplateArgument::Type)
+      return;
+    QualType T = CTSD->getTemplateArgs()[0].getAsType();
+    if (!T.isConstQualified() && !T->isScalarType())
+      ban(S, Loc, "reaching a non-const object through a const std::unique_ptr",
+          "use std::unique_ptr<const T>, or a non-const unique_ptr");
+  }
+
+  // Temporaries that cannot carry a borrow anywhere: a result thrown away
+  // (m.insert(x);) or one a plain field is read from (m.insert(x).second).
+  llvm::SmallPtrSet<const Expr *, 8> HarmlessTemps;
+  static const Expr *tempCore(const Expr *E) {
+    E = E->IgnoreImplicit();
+    if (const auto *EWC = dyn_cast<ExprWithCleanups>(E))
+      E = EWC->getSubExpr()->IgnoreImplicit();
+    return E;
+  }
+  // s[i] read as a value is fine; any other use of a non-const s[i] can write
+  // s[s.size()], the terminator c_str() relies on.
+  llvm::SmallPtrSet<const Expr *, 8> ReadSubscripts;
+  bool VisitImplicitCastExpr(ImplicitCastExpr *E) {
+    if (E->getCastKind() == CK_LValueToRValue)
+      ReadSubscripts.insert(E->getSubExpr()->IgnoreParens());
+    return true;
+  }
+  void checkStringSubscript(const CXXOperatorCallExpr *OC) {
+    if (OC->getOperator() != OO_Subscript || OC->getNumArgs() != 2 ||
+        stdRecordName(OC->getArg(0)->getType()) != "basic_string" ||
+        ReadSubscripts.contains(OC))
+      return;
+    if (const auto *MD = dyn_cast_or_null<CXXMethodDecl>(OC->getDirectCallee());
+        MD && !MD->isConst())
+      ban(S, OC->getBeginLoc(), "writing a std::string through []",
+          "s[s.size()] is its terminator; write with at(), which checks");
+  }
+
+  bool VisitCompoundStmt(CompoundStmt *CS) {
+    for (const Stmt *St : CS->body())
+      if (const auto *E = dyn_cast<Expr>(St))
+        HarmlessTemps.insert(tempCore(E));
+    return true;
+  }
+
+  // p->m through a const unique_ptr: a const method or nothing.
+  bool VisitMemberExpr(MemberExpr *ME) {
+    // A view class's borrow fields are read through its methods, which the
+    // checker ties to what it borrows; a field read from outside is not.
+    if (const auto *F = dyn_cast<FieldDecl>(ME->getMemberDecl());
+        F &&
+        lifetimes::isSafeCXXViewClass(
+            dyn_cast<CXXRecordDecl>(F->getParent())) &&
+        containsBorrow(F->getType()) &&
+        !isa<CXXThisExpr>(ME->getBase()->IgnoreParenImpCasts()))
+      ban(S, ME->getMemberLoc(), "reading a view class's borrow from outside",
+          "add a method that returns it");
+    if (const auto *F = dyn_cast<FieldDecl>(ME->getMemberDecl());
+        F && !containsBorrow(F->getType()))
+      HarmlessTemps.insert(tempCore(ME->getBase()));
+    const auto *OC =
+        dyn_cast<CXXOperatorCallExpr>(ME->getBase()->IgnoreParenImpCasts());
+    if (!ME->isArrow() || !OC || OC->getOperator() != OO_Arrow ||
+        OC->getNumArgs() == 0)
+      return true;
+    QualType Written = OC->getArg(0)->IgnoreParenImpCasts()->getType();
+    StringRef N = stdRecordName(Written);
+    bool Shared = N == "shared_ptr";
+    if (!Shared && (N != "unique_ptr" || !Written.isConstQualified()))
+      return true;
+    // A const method changes nothing.
+    if (const auto *MD = dyn_cast<CXXMethodDecl>(ME->getMemberDecl());
+        MD && MD->isConst())
+      return true;
+    // A scalar field has no inside for a write to invalidate.
+    if (const auto *F = dyn_cast<FieldDecl>(ME->getMemberDecl());
+        F && F->getType()->isScalarType())
+      return true;
+    if (Shared)
+      checkSharedAccess(Written, ME->getBeginLoc(), OC->getArg(0));
+    else
+      checkConstOwnerAccess(Written, ME->getBeginLoc());
+    return true;
+  }
+
+  void checkBorrowTemporary(const Expr *E) {
+    QualType T = E->getType();
+    // A lambda is held to the lambda rules instead.
+    if (const auto *RD = T->getAsCXXRecordDecl(); RD && RD->isLambda())
+      return;
+    // std::back_inserter(v) handed to an algorithm: making it already counts
+    // as changing v, and the temporary ends with the call.
+    if (isGrowingIterator(stdRecordName(T)))
+      return;
+    if (HarmlessTemps.contains(E))
+      return;
+    if (E->isPRValue() && T->isRecordType() && containsBorrow(T) &&
+        !isTrackedBorrow(T))
+      ban(S, E->getBeginLoc(), "a temporary of a class that holds a borrow",
+          "the checker cannot follow the borrow inside it; pass the reference, "
+          "view or iterator itself");
+  }
+
+  const Expr *CurCall = nullptr;
+  const FunctionDecl *Fn = nullptr;
+
+  // A view class's borrows are set by its constructor and nowhere else.
+  void checkViewFieldAssign(const Expr *LHS, SourceLocation Loc) {
+    const auto *ME = dyn_cast<MemberExpr>(LHS->IgnoreParenImpCasts());
+    const auto *F = ME ? dyn_cast<FieldDecl>(ME->getMemberDecl()) : nullptr;
+    // A reference field cannot be rebound: assigning one writes through it.
+    if (F &&
+        lifetimes::isSafeCXXViewClass(
+            dyn_cast<CXXRecordDecl>(F->getParent())) &&
+        !F->getType()->isReferenceType() && containsBorrow(F->getType()) &&
+        !isa_and_nonnull<CXXConstructorDecl>(Fn))
+      ban(S, Loc, "changing what a view class borrows",
+          "build a new one; its borrows are set by its constructor");
+  }
+
+  // A member of an allowed type, an operator, or a listed function. The
+  // type of the object (not the class that declares the member, which may be
+  // an internal base) decides.
+  bool isAllowedLibraryCall(const FunctionDecl *FD) {
+    if (FD->isOverloadedOperator() || isa<CXXConversionDecl>(FD))
+      return true;
+    // "abc"sv, "abc"s, 10ms: a value built from a literal.
+    if (FD->getDeclName().getNameKind() ==
+        DeclarationName::CXXLiteralOperatorName)
+      return true;
+    if (const auto *MD = dyn_cast<CXXMethodDecl>(FD)) {
+      QualType Obj;
+      if (const auto *MC = dyn_cast_or_null<CXXMemberCallExpr>(CurCall))
+        Obj = MC->getObjectType();
+      else if (const auto *CE = dyn_cast_or_null<CXXConstructExpr>(CurCall))
+        Obj = CE->getType();
+      // A static member (char_traits<char>::length) has no object.
+      StringRef N = Obj.isNull() ? StringRef() : stdRecordName(Obj);
+      if (Obj.isNull() || N.empty())
+        N = stdRecordName(MD->getParent());
+      // std::ranges algorithms are objects (libc++: std::ranges::__sort with
+      // an operator()); the algorithm's name decides.
+      if (MD->getOverloadedOperator() == OO_Call)
+        for (const DeclContext *DC = MD->getParent()->getParent(); DC;
+             DC = DC->getParent())
+          if (const auto *NS = dyn_cast<NamespaceDecl>(DC);
+              NS && NS->getIdentifier() && NS->getName() == "ranges") {
+            StringRef Alg = stdRecordName(MD->getParent());
+            return Alg.consume_front("__") && isAllowedLibraryFunctionName(Alg);
+          }
+      return N.empty() || isAllowedStdType(N);
+    }
+    return FD->getIdentifier() && isAllowedLibraryFunctionName(FD->getName());
+  }
+
+  void checkArgs(const FunctionDecl *FD, ArrayRef<const Expr *> Args,
+                 unsigned Shift, SourceLocation Loc) {
+    if (inStd(FD))
+      checkLibraryPointerArgs(FD, Args, Shift);
+    checkArgsRest(FD, Args, Shift, Loc);
+  }
+
+  // std::function and std::any erase the type they hold, so the borrow
+  // checker cannot see a borrow inside one. Nothing that holds a borrow may
+  // go in; then they own what they hold, like a vector.
+  void checkErasedStore(const FunctionDecl *FD, ArrayRef<const Expr *> Args) {
+    const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+    StringRef R = MD ? stdRecordName(MD->getParent()) : StringRef();
+    if (R != "function" && R != "any")
+      return;
+    SourceLocation Loc =
+        Args.empty() ? FD->getLocation() : Args[0]->getBeginLoc();
+    StringRef M = MD->getIdentifier() ? MD->getName() : StringRef();
+    // emplace and in_place construct a type the arguments do not show, and
+    // target hands out a raw pointer to what is inside.
+    if (M == "emplace" || M == "target")
+      ban(S, Loc, ("std::" + R + "::" + M).str().c_str(),
+          "assign a value instead");
+    for (const Expr *A : Args) {
+      QualType T = A->getType().getNonReferenceType().getUnqualifiedType();
+      if (stdRecordName(T) == "in_place_type_t")
+        ban(S, A->getBeginLoc(), "std::in_place_type",
+            "assign a value instead");
+      if (stdRecordName(T) == R)
+        continue;
+      if (A->getType()->isPointerType() && !T->isFunctionPointerType())
+        continue; // checked as a raw pointer elsewhere
+      if (containsBorrow(T))
+        ban(S, A->getBeginLoc(),
+            ("a std::" + R + " holding a reference, view, iterator or a "
+                         "lambda that borrows").str().c_str(),
+            "it hides the borrow from the checker; capture or store by "
+            "value");
+    }
+  }
+
+  // Arguments the library keeps, owns or builds from, which its own checks
+  // cannot see.
+  void checkLibraryPointerArgs(const FunctionDecl *FD,
+                               ArrayRef<const Expr *> Args, unsigned Shift) {
+    // A thread is given only what it owns: its function and arguments are
+    // copied or moved into it, so they cannot hold a borrow (a reference,
+    // this, a view) or a shared object other threads can change.
+    if (const auto *Ctor = dyn_cast<CXXConstructorDecl>(FD);
+        Ctor && stdRecordName(Ctor->getParent()) == "jthread" &&
+        !Ctor->isCopyOrMoveConstructor())
+      for (const Expr *A : Args) {
+        QualType T = A->getType().getNonReferenceType();
+        if (T->isFunctionType())
+          continue;
+        if (!isSendType(T.getUnqualifiedType()))
+          ban(S, A->getBeginLoc(),
+              "a thread given something it does not own",
+              "capture by value only owned data (move it in); share "
+              "std::shared_ptr<const T>, an atomic or a monitor class");
+      }
+    checkErasedStore(FD, Args);
+    if (const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+        MD && MD->getIdentifier()) {
+      StringRef R = stdRecordName(MD->getParent()), M = MD->getName();
+      if (R == "jthread" && (M == "detach" || M == "native_handle"))
+        ban(S, Args.empty() ? FD->getLocation() : Args[0]->getBeginLoc(),
+            "detaching a thread",
+            "a detached thread outlives what it uses; let the jthread join");
+      if ((R == "mutex" || R == "unique_lock") &&
+          (M == "lock" || M == "unlock" || M == "try_lock" ||
+           M == "release" || M == "mutex" || M == "native_handle"))
+        ban(S, Args.empty() ? FD->getLocation() : Args[0]->getBeginLoc(),
+            "locking or unlocking by hand",
+            "lock with std::scoped_lock at the start of a monitor method");
+    }
+    // A held lock is only waited on: std::move or swap would let it unlock
+    // in the middle of a monitor method.
+    if (const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+        !MD || stdRecordName(MD->getParent()) != "condition_variable_any")
+      for (const Expr *A : Args)
+        if (stdRecordName(A->getType().getNonReferenceType()) ==
+                "unique_lock" &&
+            !isa<CXXConstructorDecl>(FD))
+          ban(S, A->getBeginLoc(), "moving, swapping or passing a lock",
+              "a std::unique_lock is only passed to a condition variable's "
+              "wait");
+    // shared_ptr<const T> made from a shared_ptr<T>: any copy of the mutable
+    // owner (a named one, id(sp), shared_ptr<T>(sp), a moved copy) still
+    // writes what the const one lets threads share. Only a fresh
+    // make_shared result has no other owner.
+    if (const auto *MD = dyn_cast<CXXMethodDecl>(FD)) {
+      StringRef R = stdRecordName(MD->getParent());
+      const auto *Dst =
+          dyn_cast<ClassTemplateSpecializationDecl>(MD->getParent());
+      if ((R == "shared_ptr" || R == "weak_ptr") && Dst &&
+          Dst->getTemplateArgs().size() &&
+          Dst->getTemplateArgs()[0].getKind() == TemplateArgument::Type &&
+          Dst->getTemplateArgs()[0].getAsType().isConstQualified())
+        for (const Expr *A : Args.drop_front(Shift)) {
+          StringRef AN = stdRecordName(A->getType().getNonReferenceType());
+          const auto *Src = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+              A->getType().getNonReferenceType()->getAsCXXRecordDecl());
+          if ((AN == "shared_ptr" || AN == "weak_ptr") && Src &&
+              Src->getTemplateArgs().size() &&
+              Src->getTemplateArgs()[0].getKind() == TemplateArgument::Type &&
+              !Src->getTemplateArgs()[0].getAsType().isConstQualified() &&
+              !isFreshMakeShared(A))
+            ban(S, A->getBeginLoc(),
+                "a const view of a std::shared_ptr that has a mutable owner",
+                "make it std::make_shared<const T>(...) from the start");
+        }
+    }
+    const FunctionDecl *Pattern = FD->getTemplateInstantiationPattern();
+    // vector<jthread>::emplace_back(f), make_unique<jthread>(f): the thread
+    // is built inside the library, so its arguments are checked here.
+    if (Pattern && mentionsJThread(FD) &&
+        llvm::any_of(Pattern->parameters(),
+                     [](const ParmVarDecl *P) { return P->isParameterPack(); }))
+      for (unsigned I = Shift; I < Args.size(); ++I) {
+        QualType T = Args[I]->getType().getNonReferenceType();
+        if (!T->isFunctionType() && !isSendType(T.getUnqualifiedType()))
+          ban(S, Args[I]->getBeginLoc(),
+              "a thread given something it does not own",
+              "capture by value only owned data (move it in); share "
+              "std::shared_ptr<const T>, an atomic or a monitor class");
+      }
+    // emplace_back, make_unique, optional(in_place, ...): the library
+    // forwards a pack to a constructor the rules here never see, so a pointer
+    // and a length, or two iterators, would build from anything.
+    if (Pattern) {
+      unsigned Pack = Pattern->getNumParams();
+      for (unsigned I = 0; I < Pattern->getNumParams(); ++I)
+        if (Pattern->getParamDecl(I)->isParameterPack()) {
+          Pack = I;
+          break;
+        }
+      for (unsigned I = Shift + Pack; I < Args.size(); ++I) {
+        QualType T = Args[I]->getType();
+        if (T->isArrayType() || T->isPointerType() ||
+            stdRecordName(T).contains("iter"))
+          ban(S, Args[I]->getBeginLoc(),
+              "a pointer, string literal or iterator forwarded to a "
+              "constructor",
+              "build the object first and pass it: "
+              "v.push_back(std::string(\"ab\")), not v.emplace_back(\"ab\")");
+      }
+    }
+    // c_str() and literals are C strings for the string and stream types
+    // only; anything else would keep, own or step back from the pointer
+    // (unique_ptr frees it, a shared_ptr alias outlives it,
+    // reverse_iterator reads before it).
+    if (const auto *MD = dyn_cast<CXXMethodDecl>(FD)) {
+      StringRef R = stdRecordName(MD->getParent());
+      // Exceptions copy their message.
+      bool CString = R == "basic_string" || R == "basic_string_view" ||
+                     R.contains("stream") || R == "char_traits" ||
+                     R.ends_with("_error") || R.ends_with("exception") ||
+                     R == "invalid_argument" || R == "out_of_range";
+      if (!CString)
+        for (unsigned I = Shift; I < Args.size(); ++I) {
+          QualType T = Args[I]->getType();
+          // p.reset() passes the library's default, a null pointer().
+          if (isa<CXXDefaultArgExpr>(Args[I]) ||
+              Args[I]->isNullPointerConstant(S.Context,
+                                             Expr::NPC_ValueDependentIsNotNull))
+            continue;
+          if ((T->isPointerType() && !T->isFunctionPointerType()) ||
+              T->isArrayType())
+            ban(S, Args[I]->getBeginLoc(),
+                ("a raw pointer handed to std::" + R.str()).c_str(),
+                "only std::string, std::string_view and streams take a C "
+                "string; copy it into a std::string");
+        }
+    }
+    // std::inserter(v, pos) inserts at a position nothing checks, and
+    // v.end() as pos overlaps v itself: refused, like insert at an iterator.
+    if (calledName(FD) == "inserter" ||
+        (isa<CXXConstructorDecl>(FD) &&
+         stdRecordName(cast<CXXConstructorDecl>(FD)->getParent()) ==
+             "insert_iterator"))
+      ban(S, Args.empty() ? FD->getLocation() : Args[0]->getBeginLoc(),
+          "std::inserter",
+          "its position is not checked; use "
+          "std::back_inserter, or insert in a loop");
+  }
+
+  void checkArgsRest(const FunctionDecl *FD, ArrayRef<const Expr *> Args,
+                     unsigned Shift, SourceLocation Loc) {
+    for (unsigned I = 0; I < Args.size(); ++I) {
+      const Expr *Arg = Args[I];
+      const ParmVarDecl *P = I >= Shift && I - Shift < FD->getNumParams()
+                                 ? FD->getParamDecl(I - Shift)
+                                 : nullptr;
+      if (const auto *LE = dyn_cast<LambdaExpr>(Arg->IgnoreImplicit()))
+        if (callsArgumentSynchronously(FD) || (P && P->hasAttr<NoEscapeAttr>())) {
+          AllowedLambdas.insert(LE);
+          if (const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+              MD && MD->getParent()->getIdentifier() &&
+              MD->getParent()->getName() == "condition_variable_any")
+            CVPredicates.insert(LE);
+        }
+    }
+    if (isa<CXXDestructorDecl>(FD) &&
+        isa_and_nonnull<CXXMemberCallExpr>(CurCall))
+      ban(S, Loc, "calling a destructor by hand",
+          "let the object go out of scope");
+    if (!isTrusted(S, FD->getLocation()))
+      return;
+    if (!isAllowedLibraryCall(FD)) {
+      ban(S, Loc, ("'" + FD->getNameAsString() + "'").c_str(),
+          "it is not on the Safe C++ library list yet; use a listed "
+          "alternative, or call it from a file that is not Safe C++");
+      return;
+    }
+    if (isRawLifetimeFunction(FD))
+      ban(S, Loc, "this library function",
+          "it creates or ends objects in raw memory; use a container or a "
+          "smart pointer");
+    if (inStd(FD) && FD->getIdentifier() && FD->getName() == "bit_cast" &&
+        (containsAnyPointer(FD->getReturnType()) ||
+         llvm::any_of(Args, [](const Expr *A) {
+           return containsAnyPointer(A->getType());
+         })))
+      ban(S, Loc, "std::bit_cast to or from a type with pointers",
+          "bit cast only plain data");
+    // A pointer from data(), begin() or end() has no bounds the library or
+    // the checker can see: end() is one past the last element and data() of
+    // an empty container may point at spare capacity.
+    if (FD->getReturnType()->isPointerType() && !calledName(FD).empty() &&
+        inStd(FD)) {
+      StringRef N = calledName(FD);
+      const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+      bool StringData = MD && stdRecordName(MD->getParent()) == "basic_string";
+      if (!StringData &&
+          (N == "data" || N == "cdata" || N == "begin" || N == "end" ||
+           N == "cbegin" || N == "cend" || N == "rbegin" || N == "rend"))
+        ban(S, Loc, "a raw pointer from data(), begin() or end()",
+            "index the container, or use std::span");
+    }
+    // std::views::counted(it, n) and std::ranges::subrange(first, last) are
+    // views built from iterators by another name.
+    if (inStd(FD) &&
+        (calledName(FD) == "counted" ||
+         (isa<CXXConstructorDecl>(FD) &&
+          stdRecordName(cast<CXXConstructorDecl>(FD)->getParent()) ==
+              "subrange" &&
+          !Args.empty() && stdRecordName(Args[0]->getType()).contains("iter"))))
+      ban(S, Loc, "a view built from an iterator and a count or end",
+          "nothing checks they are a range of one container; take a span "
+          "of the container and use subspan, first or last");
+    // A view built from iterators trusts them to be a range of one container;
+    // one built from an initializer_list outlives the list's array.
+    if (isa<CXXConstructorDecl>(FD)) {
+      StringRef N = stdRecordName(cast<CXXConstructorDecl>(FD)->getParent());
+      if ((N == "span" || N == "basic_string_view") &&
+          llvm::any_of(Args, [](const Expr *A) {
+            StringRef AN = stdRecordName(A->getType());
+            return AN.contains("iter") || AN == "initializer_list";
+          }))
+        ban(S, Loc, "building a view from iterators or an initializer_list",
+            "view a container, then take subspan() or substr()");
+    }
+    // Code given a string_view& or iterator& can make the caller's variable
+    // borrow something else. In the library only swap, exchange and
+    // iter_swap do that (algorithms take a range by R&& but never reassign it).
+    StringRef Called = calledName(FD);
+    bool Reassigns =
+        !inStd(FD) || Called == "swap" || Called == "exchange" ||
+        Called == "iter_swap" ||
+        // advance(it, bound) can leave it at the bound of
+        // another container; advance(it, n) only moves it.
+        (Called == "advance" &&
+         llvm::any_of(Args.drop_front(Shift + 1), [](const Expr *A) {
+           return stdRecordName(A->getType()).contains("iter");
+         }));
+    if (Reassigns)
+      for (unsigned I = Shift; I < Args.size(); ++I)
+        if (I - Shift < FD->getNumParams() &&
+            isMutableBorrowRef(FD->getParamDecl(I - Shift)->getType())) {
+          ban(S, Args[I]->getBeginLoc(),
+              "passing a reference, view or iterator variable to be changed",
+              "assign the new value where the variable is declared");
+          break;
+        }
+    // At exit, handlers run while statics are being destroyed.
+    if (FD->getIdentifier() &&
+        (FD->getName() == "atexit" || FD->getName() == "at_quick_exit"))
+      ban(S, Loc, "registering an exit handler",
+          "do the work before main returns");
+    // valarray's slice, gslice, mask and index selectors are not
+    // bounds-checked.
+    if (const auto *OC = dyn_cast_or_null<CXXOperatorCallExpr>(CurCall);
+        OC && OC->getOperator() == OO_Subscript && OC->getNumArgs() == 2 &&
+        stdRecordName(OC->getArg(0)->getType()) == "valarray" &&
+        !OC->getArg(1)->getType()->isIntegralOrEnumerationType())
+      ban(S, Loc, "a valarray slice, mask or index array",
+          "they are not bounds-checked; index the valarray element by element");
+    // Library algorithms unwrap iterators to raw pointers, so a range must be
+    // one the compiler can see is whole and in order: X.begin(), X.end() on
+    // one variable. A second range given by its start alone (std::equal with
+    // three iterators) is read for the length of the first.
+    {
+      auto ParamName = [&](unsigned I) -> StringRef {
+        if (I < Shift || I - Shift >= FD->getNumParams())
+          return {};
+        const ParmVarDecl *P = FD->getParamDecl(I - Shift);
+        return P->getIdentifier() ? P->getName() : StringRef();
+      };
+      for (unsigned I = 0; I < Args.size(); ++I) {
+        StringRef N = ParamName(I);
+        if (!N.starts_with("__first"))
+          continue;
+        StringRef Suffix = N.drop_front(7);
+        int Last = -1;
+        for (unsigned J = 0; J < Args.size(); ++J)
+          if (ParamName(J) == ("__last" + Suffix).str())
+            Last = J;
+        if (Last < 0) {
+          if (!Suffix.empty()) {
+            ban(S, Args[I]->getBeginLoc(),
+                "an algorithm that reads a second range given only by its "
+                "start",
+                "use the std::ranges form, which takes both whole ranges");
+            break;
+          }
+          continue;
+        }
+        StringRef BN, EN;
+        const ValueDecl *B = rangeEndOf(Args[I], BN);
+        const ValueDecl *E = rangeEndOf(Args[Last], EN);
+        bool Whole = B && B == E &&
+                     ((BN == "begin" && EN == "end") ||
+                      (BN == "cbegin" && EN == "cend") ||
+                      (BN == "rbegin" && EN == "rend") ||
+                      (BN == "crbegin" && EN == "crend"));
+        if (!Whole) {
+          ban(S, Args[I]->getBeginLoc(),
+              "an iterator range that is not X.begin(), X.end()",
+              "pass the whole container, or std::span(v).subspan(i, n), to a "
+              "std::ranges algorithm");
+          break;
+        }
+      }
+    }
+    // A library algorithm trusts a range's begin() and end() to be one
+    // range; a class of our own could return two members'.
+    if (inStd(FD))
+      for (unsigned I = 0; I < Args.size(); ++I)
+        if (const auto *RD =
+                Args[I]->getType().getNonReferenceType()->getAsCXXRecordDecl();
+            RD && !RD->isLambda() && stdRecordName(RD).empty() &&
+            RD->hasDefinition() &&
+            llvm::any_of(RD->methods(), [](const CXXMethodDecl *M) {
+              return M->getIdentifier() && M->getName() == "begin";
+            })) {
+          ban(S, Args[I]->getBeginLoc(),
+              "passing a range of our own class to a library function",
+              "pass the container member it ranges over");
+          break;
+        }
+    // The format decides what printf reads; only a literal can be checked.
+    if (FD->getIdentifier()) {
+      StringRef FN = FD->getName();
+      int Fmt = (FN == "printf" || FN == "vprintf")                        ? 0
+                : (FN == "fprintf" || FN == "vfprintf" || FN == "dprintf") ? 1
+                                                                           : -1;
+      if (Fmt >= 0 && (unsigned)Fmt < Args.size() &&
+          !isa<StringLiteral>(Args[Fmt]->IgnoreParenImpCasts()))
+        ban(S, Args[Fmt]->getBeginLoc(),
+            "a printf format that is not a literal",
+            "write the format as a string literal and pass text with %s");
+    }
+    // Library members found unsafe or unusable by the API generator:
+    //  - vector/deque insert(pos, count, value): a huge count overflows the
+    //    size computation and writes past the buffer;
+    //  - std::string members taking a position iterator are compiled into the
+    //    libc++ library without bounded iterators, so they do not link.
+    if (const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+        MD && MD->getIdentifier()) {
+      StringRef R = stdRecordName(MD->getParent()), M = MD->getName();
+      // libc++'s hardening checks erase's position but not insert's or
+      // emplace's, so one past end() writes past the elements. A position
+      // made here, from begin()/end() or ranges::next clamped to end(),
+      // cannot be.
+      if (R == "vector" && (M == "insert" || M == "emplace") &&
+          MD->getNumParams() >= 1 &&
+          stdRecordName(MD->getParamDecl(0)->getType()).contains("iter") &&
+          Shift < Args.size()) {
+        const Expr *P = Args[Shift];
+        while (true) {
+          P = P->IgnoreParenImpCasts();
+          if (const auto *M2 = dyn_cast<MaterializeTemporaryExpr>(P))
+            P = M2->getSubExpr();
+          else if (const auto *B = dyn_cast<CXXBindTemporaryExpr>(P))
+            P = B->getSubExpr();
+          else if (const auto *CE = dyn_cast<CXXConstructExpr>(P);
+                   CE && CE->getNumArgs() == 1)
+            P = CE->getArg(0);
+          else
+            break;
+        }
+        bool Made = false;
+        if (const auto *MC = dyn_cast<CXXMemberCallExpr>(P))
+          if (const auto *Callee = MC->getMethodDecl();
+              Callee && Callee->getIdentifier()) {
+            StringRef C = Callee->getName();
+            Made = C == "begin" || C == "end" || C == "cbegin" || C == "cend";
+          }
+        if (const auto *CE = dyn_cast<CallExpr>(P);
+            !Made && CE && CE->getDirectCallee() &&
+            inStd(CE->getDirectCallee()) &&
+            calledName(CE->getDirectCallee()) == "next" &&
+            CE->getNumArgs() == 3 + (isa<CXXOperatorCallExpr>(CE) ? 1 : 0))
+          Made = true;
+        if (!Made)
+          ban(S, Args[Shift]->getBeginLoc(),
+              "an insert or emplace position that is not begin(), end() or "
+              "a clamped std::ranges::next",
+              "the position is not checked; write "
+              "v.insert(std::ranges::next(v.begin(), i, v.end()), x)");
+      }
+      if ((R == "vector" || R == "deque") && M == "insert" &&
+          MD->getNumParams() == 3 &&
+          MD->getParamDecl(1)->getType()->isIntegerType())
+        ban(S, Loc, "insert with a count",
+            "a huge count overflows; use resize, assign or a loop");
+      if (R == "basic_string" &&
+          llvm::any_of(MD->parameters(),
+                       [](const ParmVarDecl *P) {
+                         return stdRecordName(P->getType()).contains("iter");
+                       }) &&
+          !MD->getPrimaryTemplate() && !MD->isTemplated())
+        ban(S, Loc, "a std::string member taking an iterator position",
+            "use the index form: s.insert(i, 1, c), s.erase(i, n), "
+            "s.replace(i, n, t)");
+    }
+    // A library function may hand a callable the same object twice
+    // (nth_element compares an element with itself) or project one element
+    // twice: a comparator, predicate or operation of two parameters, or a
+    // projection, cannot take them by writable reference.
+    if (inStd(FD))
+      for (unsigned I = Shift; I < Args.size(); ++I) {
+        const ParmVarDecl *P = I - Shift < FD->getNumParams()
+                                   ? FD->getParamDecl(I - Shift)
+                                   : nullptr;
+        bool Proj =
+            P && P->getIdentifier() && P->getName().starts_with("__proj");
+        QualType T = Args[I]->getType().getNonReferenceType();
+        llvm::SmallVector<const FunctionDecl *, 2> Ops;
+        if (const auto *RD = T->getAsCXXRecordDecl(); RD && !inStd(RD))
+          callOperators(RD, Ops);
+        else if (const auto *FPT =
+                     T->isFunctionPointerType()
+                         ? T->getPointeeType()->getAs<FunctionProtoType>()
+                         : T->getAs<FunctionProtoType>()) {
+          bool Bad = false;
+          for (QualType PT : FPT->param_types())
+            Bad |= PT->isReferenceType() &&
+                   !PT.getNonReferenceType().isConstQualified();
+          if (Bad && (Proj || FPT->getNumParams() >= 2 || FPT->isVariadic()))
+            ban(S, Args[I]->getBeginLoc(),
+                "a function taking writable references handed to a library "
+                "function",
+                "the library may pass the same object twice; take "
+                "parameters by value or const reference");
+          continue;
+        }
+        for (const FunctionDecl *Op : Ops)
+          if ((Proj || Op->getNumParams() >= 2 ||
+               llvm::any_of(Op->parameters(),
+                            [](const ParmVarDecl *P) {
+                              return P->isParameterPack();
+                            })) &&
+              llvm::any_of(Op->parameters(), isWritableRefParam)) {
+            ban(S, Args[I]->getBeginLoc(),
+                Proj ? "a projection taking a writable reference"
+                     : "a callable of two or more writable reference "
+                       "parameters handed to a library function",
+                "the library may pass the same object twice (nth_element "
+                "compares an element with itself); take parameters by "
+                "value or const reference");
+            break;
+          }
+      }
+    // Library algorithms write through a raw pointer taken from the output
+    // iterator, unchecked: only an iterator that grows its container (or
+    // writes to a stream) cannot run past the end.
+    if (inStd(FD))
+      for (unsigned I = Shift; I < Args.size(); ++I) {
+        if (I - Shift >= FD->getNumParams())
+          break;
+        const ParmVarDecl *P = FD->getParamDecl(I - Shift);
+        if (!P->getIdentifier() || !(P->getName().starts_with("__result") ||
+                                     P->getName().starts_with("__out") ||
+                                     P->getName().starts_with("__d_first")))
+          continue;
+        StringRef N = stdRecordName(Args[I]->getType());
+        if (!N.contains("iter") || N == "back_insert_iterator" ||
+            N == "front_insert_iterator" || N == "insert_iterator" ||
+            N == "ostream_iterator" || N == "ostreambuf_iterator")
+          continue;
+        ban(S, Args[I]->getBeginLoc(),
+            "an algorithm writing through a plain output iterator",
+            "nothing stops it at the end; write to std::back_inserter(out), "
+            "or use the container's assign");
+        break;
+      }
+    // unique_ptr<B> deletes through B: B needs a virtual destructor to hold a
+    // D (shared_ptr keeps the real deleter, so it is fine).
+    if (const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+        MD && stdRecordName(MD->getParent()) == "unique_ptr" &&
+        (isa<CXXConstructorDecl>(MD) ||
+         MD->getOverloadedOperator() == OO_Equal))
+      for (const Expr *A : Args) {
+        const auto *From = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+            A->getType().getNonReferenceType()->getAsCXXRecordDecl());
+        const auto *To =
+            dyn_cast<ClassTemplateSpecializationDecl>(MD->getParent());
+        if (!From || !To || stdRecordName(From) != "unique_ptr" ||
+            From->getTemplateArgs()[0].getKind() != TemplateArgument::Type)
+          continue;
+        const auto *FT =
+            From->getTemplateArgs()[0].getAsType()->getAsCXXRecordDecl();
+        const auto *TT =
+            To->getTemplateArgs()[0].getAsType()->getAsCXXRecordDecl();
+        if (FT && TT && FT->getCanonicalDecl() != TT->getCanonicalDecl() &&
+            (!TT->getDestructor() || !TT->getDestructor()->isVirtual()))
+          ban(S, A->getBeginLoc(),
+              "a unique_ptr to a base class without a virtual destructor",
+              "give the base a virtual destructor, or keep the derived type");
+      }
+    // A reference_wrapper is a reference the checker cannot follow through
+    // std::invoke, std::bind or a container.
+    if (inStd(FD) && FD->getIdentifier() &&
+        (FD->getName() == "ref" || FD->getName() == "cref"))
+      ban(S, Loc, "std::ref and std::cref",
+          "pass the reference itself, or capture it in a lambda");
+    // These keep their argument in a type that does not show it.
+    if (inStd(FD) && FD->getIdentifier() &&
+        (FD->getName() == "make_exception_ptr" ||
+         FD->getName() == "throw_with_nested") &&
+        llvm::any_of(
+            Args, [](const Expr *A) { return containsBorrow(A->getType()); }))
+      ban(S, Loc,
+          "storing a reference, pointer, view or iterator in an exception",
+          "store a value that owns its data");
+    // A map, set, list or deque iterator is checked by nothing, so it may be
+    // compared, copied and assigned, but not handed to anything else (an
+    // end() given to erase, a reversed range given to an algorithm).
+    {
+      bool Compare = false;
+      if (FD->getOverloadedOperator() == OO_EqualEqual ||
+          FD->getOverloadedOperator() == OO_ExclaimEqual ||
+          FD->getOverloadedOperator() == OO_Equal)
+        Compare = true;
+      if (const auto *Ctor = dyn_cast<CXXConstructorDecl>(FD))
+        if (Ctor->isCopyOrMoveConstructor())
+          Compare = true;
+      if (!Compare)
+        for (unsigned I = 0; I < Args.size(); ++I)
+          if (isUncheckedStdIterator(Args[I]->getType()) &&
+              !(I == 0 && Shift == 1 &&
+                isa_and_nonnull<CXXOperatorCallExpr>(CurCall))) {
+            ban(S, Args[I]->getBeginLoc(),
+                "passing a map, set, list or deque iterator",
+                "its bounds are not checked; erase or look up by key, or use a "
+                "range-for loop or a std::ranges algorithm on the container");
+            break;
+          }
+    }
+    // Iterators that do not check bounds may not be dereferenced or moved by
+    // hand; a range-for loop over the container is fine.
+    if (const auto *OC = dyn_cast_or_null<CXXOperatorCallExpr>(CurCall);
+        OC && OC->getNumArgs() > 0 &&
+        isUncheckedStdIterator(OC->getArg(0)->getType())) {
+      switch (OC->getOperator()) {
+      case OO_Star:
+      case OO_Arrow:
+      case OO_PlusPlus:
+      case OO_MinusMinus:
+      case OO_Plus:
+      case OO_Minus:
+      case OO_PlusEqual:
+      case OO_MinusEqual:
+      case OO_Subscript:
+        ban(S, Loc, "using a map, set, list or deque iterator directly",
+            "its bounds are not checked; use at(), contains(), a range-for "
+            "loop or a standard algorithm");
+        break;
+      default:
+        break;
+      }
+    }
+    if (inStd(FD) && FD->getIdentifier() &&
+        (FD->getName() == "next" || FD->getName() == "prev" ||
+         FD->getName() == "advance") &&
+        !Args.empty() && isUncheckedStdIterator(Args[0]->getType()))
+      ban(S, Loc, "moving a map, set, list or deque iterator by hand",
+          "its bounds are not checked; use a range-for loop or a standard "
+          "algorithm");
+    if (const auto *OC = dyn_cast_or_null<CXXOperatorCallExpr>(CurCall);
+        OC && OC->getNumArgs() > 0) {
+      QualType Obj = OC->getArg(0)->getType().getNonReferenceType();
+      StringRef N = stdRecordName(Obj);
+      if ((N == "unique_ptr" || N == "shared_ptr") &&
+          OC->getOperator() == OO_Subscript)
+        ban(S, Loc, "indexing a smart pointer to an array", "use std::vector");
+      // operator-> is checked where its member is used (VisitMemberExpr).
+      if (N == "shared_ptr" && OC->getOperator() == OO_Star)
+        checkSharedAccess(Obj, Loc, OC->getArg(0));
+      // operator-> is checked where its member is used (VisitMemberExpr).
+      QualType Written = OC->getArg(0)->IgnoreParenImpCasts()->getType();
+      if (N == "unique_ptr" && Written.isConstQualified() &&
+          OC->getOperator() == OO_Star)
+        checkConstOwnerAccess(Written, Loc);
+    }
+    if (const auto *MC = dyn_cast_or_null<CXXMemberCallExpr>(CurCall))
+      if (const CXXMethodDecl *MD = MC->getMethodDecl();
+          MD && MD->getIdentifier() && MD->getName() == "get") {
+        QualType Obj = MC->getObjectType();
+        if (stdRecordName(Obj) == "shared_ptr")
+          checkSharedAccess(Obj, Loc);
+        QualType Written =
+            MC->getImplicitObjectArgument()->IgnoreParenImpCasts()->getType();
+        if (stdRecordName(Obj) == "unique_ptr" && Written.isConstQualified())
+          checkConstOwnerAccess(Written, Loc);
+      }
+    // An unchecked library function trusts a raw pointer to be as long as it
+    // needs. Only pointers that carry their own end are let through.
+    // A length is a size_t-like parameter; an int (strtol's base) is not.
+    // In std::string's members a size_type may be a position (find(s, pos)),
+    // which libc++ names __pos; any other size_type counts as a length.
+    const auto *StrMD = dyn_cast<CXXMethodDecl>(FD);
+    bool StringMember =
+        StrMD && (stdRecordName(StrMD->getParent()) == "basic_string" ||
+                  stdRecordName(StrMD->getParent()) == "basic_string_view");
+    bool HasLength = llvm::any_of(FD->parameters(), [&](const ParmVarDecl *P) {
+      QualType T = P->getType();
+      if (StringMember && P->getIdentifier() &&
+          P->getName().starts_with("__pos"))
+        return false;
+      return T->isIntegerType() &&
+             Ctx.getTypeSize(T) >= Ctx.getTypeSize(Ctx.getSizeType());
+    });
+    // "abc"sv: the compiler passes the literal and its own length.
+    bool LiteralOp = FD->getDeclName().getNameKind() ==
+                     DeclarationName::CXXLiteralOperatorName;
+    for (unsigned I = 0; I < Args.size(); ++I) {
+      const Expr *Arg = Args[I];
+      QualType T = Arg->getType();
+      if (LiteralOp || I < Shift || !T->isPointerType() ||
+          T->isFunctionPointerType())
+        continue;
+      if (isa<CXXDefaultArgExpr>(Arg))
+        continue;
+      // Null only where the library expects it: a C++ library function
+      // (stol's optional index), an out-parameter a C function may skip
+      // (strtol's endptr), or time(nullptr). strlen(nullptr) is a crash.
+      if (Arg->isNullPointerConstant(Ctx, Expr::NPC_ValueDependentIsNotNull) &&
+          (inStd(FD) || T->getPointeeType()->isPointerType() ||
+           (I >= Shift && I - Shift < FD->getNumParams() &&
+            FD->getParamDecl(I - Shift)
+                ->getType()
+                ->getPointeeType()
+                ->isPointerType()) ||
+           (FD->getIdentifier() && FD->getName() == "time")))
+        continue;
+      if (!HasLength && isTerminatedString(Arg))
+        continue;
+      S.Diag(Arg->getBeginLoc(), diag::err_safe_cxx_unchecked_pointer_arg)
+          << FD << HasLength;
+    }
+  }
+
+  bool VisitCallExpr(CallExpr *CE) {
+    // An immediately called lambda cannot outlive its captures.
+    if (const auto *OC = dyn_cast<CXXOperatorCallExpr>(CE);
+        OC && OC->getOperator() == OO_Call && OC->getNumArgs() > 0)
+      if (const auto *LE =
+              dyn_cast<LambdaExpr>(OC->getArg(0)->IgnoreImplicit()))
+        AllowedLambdas.insert(LE);
+    checkBorrowTemporary(CE);
+    if (const auto *OC = dyn_cast<CXXOperatorCallExpr>(CE);
+        OC && OC->getOperator() == OO_Equal && OC->getNumArgs() == 2)
+      checkViewFieldAssign(OC->getArg(0), OC->getOperatorLoc());
+    if (const auto *OC = dyn_cast<CXXOperatorCallExpr>(CE))
+      checkStringSubscript(OC);
+    const FunctionDecl *FD = CE->getDirectCallee();
+    if (!FD) {
+      // A call through a function pointer or a member pointer is invisible
+      // to the borrow checker: it cannot see what the result borrows or what
+      // the call changes.
+      const FunctionProtoType *FPT = nullptr;
+      QualType CT = CE->getCallee()->getType();
+      if (const auto *PT = CT->getAs<PointerType>())
+        FPT = PT->getPointeeType()->getAs<FunctionProtoType>();
+      else if (const auto *RT = CT->getAs<ReferenceType>())
+        FPT = RT->getPointeeType()->getAs<FunctionProtoType>();
+      else
+        FPT = CT->getAs<FunctionProtoType>();
+      if (!FPT && isa<CXXMemberCallExpr>(CE))
+        ban(S, CE->getBeginLoc(), "a call through a member function pointer",
+            "call the method by name");
+      else if (FPT && (containsBorrow(FPT->getReturnType()) ||
+                       llvm::any_of(FPT->param_types(), [](QualType P) {
+                         return containsBorrow(P);
+                       })))
+        ban(S, CE->getBeginLoc(),
+            "a call through a function pointer that passes or returns a "
+            "borrow",
+            "call the function by name, or pass a lambda to a template");
+      return true;
+    }
+    unsigned Shift = 0;
+    if (isa<CXXOperatorCallExpr>(CE))
+      if (const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+          MD && MD->isImplicitObjectMemberFunction())
+        Shift = 1;
+    SmallVector<const Expr *, 4> Args(CE->arguments());
+    CurCall = CE;
+    checkArgs(FD, Args, Shift, CE->getBeginLoc());
+    CurCall = nullptr;
+    return true;
+  }
+  bool VisitCXXConstructExpr(CXXConstructExpr *CE) {
+    if (!SeenConstructs.insert(CE).second)
+      return true;
+    if (!CE->getConstructor()->isCopyOrMoveConstructor())
+      checkBorrowTemporary(CE);
+    SmallVector<const Expr *, 4> Args(CE->arguments());
+    CurCall = CE;
+    checkArgs(CE->getConstructor(), Args, 0, CE->getBeginLoc());
+    CurCall = nullptr;
+    return true;
+  }
+};
+
+// Null smart pointers and empty optionals, on local variables. A local
+// becomes possibly null only through something visible (default
+// construction, nullptr or nullopt, reset(), release()); a check (if (p),
+// if (!p) return;, p != nullptr, o.has_value()) makes it non-null again on
+// that path. Dereferencing one that may be null is an error. Everything else
+// (parameters, fields, what a function returns) is taken as non-null here:
+// the run-time null trap still stops those, so this check only moves the
+// obvious mistakes to compile time, at no run-time cost.
+class NullChecker {
+  Sema &S;
+  AnalysisDeclContext &AC;
+  llvm::DenseMap<const VarDecl *, unsigned> Index;
+  SmallVector<const VarDecl *, 8> Vars;
+  llvm::SmallPtrSet<const VarDecl *, 4> Reported;
+
+  static bool isNullableType(QualType T) {
+    StringRef N = stdRecordName(T);
+    return N == "unique_ptr" || N == "shared_ptr" || N == "optional";
+  }
+  std::optional<unsigned> var(const Expr *E) {
+    const auto *DRE =
+        dyn_cast_or_null<DeclRefExpr>(E ? E->IgnoreParenImpCasts() : nullptr);
+    const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+    if (!VD || !VD->isLocalVarDecl() || VD->getType()->isReferenceType() ||
+        !isNullableType(VD->getType()))
+      return std::nullopt;
+    auto [It, New] = Index.try_emplace(VD, Vars.size());
+    if (New)
+      Vars.push_back(VD);
+    return It->second;
+  }
+  // What a value assigned or used to initialize gives: true if it may be
+  // null, false if not, or the state of another tracked local.
+  std::variant<bool, unsigned> classify(const Expr *E,
+                                        const llvm::BitVector &St) {
+    if (!E)
+      return true;
+    E = E->IgnoreImplicit();
+    // reset() is reset(pointer = nullptr).
+    if (const auto *DA = dyn_cast<CXXDefaultArgExpr>(E))
+      return classify(DA->getExpr(), St);
+    if (const auto *CE = dyn_cast<CXXConstructExpr>(E)) {
+      if (CE->getNumArgs() == 0)
+        return true;
+      return classify(CE->getArg(0), St);
+    }
+    if (isa<CXXNullPtrLiteralExpr, GNUNullExpr>(E))
+      return true;
+    // pointer(): a value-initialized pointer is null.
+    if (isa<CXXScalarValueInitExpr, ImplicitValueInitExpr>(E) &&
+        E->getType()->isPointerType())
+      return true;
+    if (const auto *DRE = dyn_cast<DeclRefExpr>(E->IgnoreParenImpCasts())) {
+      if (DRE->getDecl()->getIdentifier() &&
+          DRE->getDecl()->getName() == "nullopt")
+        return true;
+      if (auto I = var(DRE))
+        return *I;
+    }
+    return false;
+  }
+  void set(llvm::BitVector &St, unsigned I, std::variant<bool, unsigned> V) {
+    if (const bool *B = std::get_if<bool>(&V))
+      St[I] = *B;
+    else
+      St[I] = St[std::get<unsigned>(V)];
+  }
+  void transfer(const CFGBlock &B, llvm::BitVector &St, bool Report) {
+    for (const CFGElement &E : B) {
+      auto CS = E.getAs<CFGStmt>();
+      if (!CS)
+        continue;
+      const Stmt *St0 = CS->getStmt();
+      if (const auto *DS = dyn_cast<DeclStmt>(St0)) {
+        for (const Decl *D : DS->decls())
+          if (const auto *VD = dyn_cast<VarDecl>(D);
+              VD && VD->isLocalVarDecl() && isNullableType(VD->getType())) {
+            auto [It, New] = Index.try_emplace(VD, Vars.size());
+            if (New) {
+              Vars.push_back(VD);
+              St.resize(Vars.size());
+            }
+            set(St, It->second, classify(VD->getInit(), St));
+          }
+        continue;
+      }
+      if (const auto *OC = dyn_cast<CXXOperatorCallExpr>(St0);
+          OC && OC->getNumArgs() > 0)
+        if (auto I = var(OC->getArg(0))) {
+          if (*I >= St.size())
+            St.resize(Vars.size());
+          if (OC->getOperator() == OO_Equal && OC->getNumArgs() == 2)
+            set(St, *I, classify(OC->getArg(1), St));
+          else if ((OC->getOperator() == OO_Star ||
+                    OC->getOperator() == OO_Arrow) &&
+                   St[*I] && Report && Reported.insert(Vars[*I]).second)
+            ban(S, OC->getBeginLoc(),
+                ("dereferencing '" + Vars[*I]->getName().str() +
+                 "', which may be null here")
+                    .c_str(),
+                "check it first (if (p)), or give it a value");
+        }
+      if (const auto *MC = dyn_cast<CXXMemberCallExpr>(St0))
+        if (auto I = var(MC->getImplicitObjectArgument()))
+          if (const CXXMethodDecl *MD = MC->getMethodDecl();
+              MD && MD->getIdentifier()) {
+            if (*I >= St.size())
+              St.resize(Vars.size());
+            StringRef N = MD->getName();
+            if (N == "release" ||
+                (N == "reset" && (MC->getNumArgs() == 0 ||
+                                  classify(MC->getArg(0), St) ==
+                                      std::variant<bool, unsigned>(true))))
+              St[*I] = true;
+            else if (N == "reset" || N == "emplace")
+              St[*I] = false;
+            else if (N == "swap")
+              St[*I] = false;
+          }
+    }
+  }
+  // The variable a branch condition tests, and whether its true branch means
+  // non-null.
+  std::optional<std::pair<unsigned, bool>> test(const Expr *C) {
+    if (!C)
+      return std::nullopt;
+    C = C->IgnoreParenImpCasts();
+    if (const auto *U = dyn_cast<UnaryOperator>(C);
+        U && U->getOpcode() == UO_LNot) {
+      if (auto T = test(U->getSubExpr()))
+        return std::make_pair(T->first, !T->second);
+      return std::nullopt;
+    }
+    if (const auto *MC = dyn_cast<CXXMemberCallExpr>(C)) {
+      const CXXMethodDecl *MD = MC->getMethodDecl();
+      if (MD && (isa<CXXConversionDecl>(MD) ||
+                 (MD->getIdentifier() && MD->getName() == "has_value")))
+        if (auto I = var(MC->getImplicitObjectArgument()))
+          return std::make_pair(*I, true);
+    }
+    if (const auto *OC = dyn_cast<CXXOperatorCallExpr>(C);
+        OC && OC->getNumArgs() == 2 &&
+        (OC->getOperator() == OO_EqualEqual ||
+         OC->getOperator() == OO_ExclaimEqual)) {
+      const Expr *A = OC->getArg(0), *B = OC->getArg(1);
+      if (!var(A))
+        std::swap(A, B);
+      auto I = var(A);
+      const Expr *BI = B->IgnoreImplicit();
+      bool IsNull = isa<CXXNullPtrLiteralExpr>(BI->IgnoreParenImpCasts());
+      if (const auto *D = dyn_cast<DeclRefExpr>(BI->IgnoreParenImpCasts());
+          D && D->getDecl()->getIdentifier() &&
+          D->getDecl()->getName() == "nullopt")
+        IsNull = true;
+      if (I && IsNull)
+        return std::make_pair(*I, OC->getOperator() == OO_ExclaimEqual);
+    }
+    return std::nullopt;
+  }
+
+public:
+  NullChecker(Sema &S, AnalysisDeclContext &AC) : S(S), AC(AC) {}
+  void run() {
+    CFG *Cfg = AC.getCFG();
+    if (!Cfg)
+      return;
+    // Collect the tracked locals first so every state has their size.
+    for (const CFGBlock *B : *Cfg)
+      for (const CFGElement &E : *B)
+        if (auto CS = E.getAs<CFGStmt>())
+          if (const auto *DS = dyn_cast<DeclStmt>(CS->getStmt()))
+            for (const Decl *D : DS->decls())
+              if (const auto *VD = dyn_cast<VarDecl>(D);
+                  VD && VD->isLocalVarDecl() && isNullableType(VD->getType()))
+                Index.try_emplace(VD, Vars.size()).second ? Vars.push_back(VD)
+                                                          : void();
+    if (Vars.empty())
+      return;
+    unsigned N = Vars.size();
+    std::vector<llvm::BitVector> Out(Cfg->getNumBlockIDs(), llvm::BitVector(N));
+    std::vector<bool> Seen(Cfg->getNumBlockIDs(), false);
+    auto In = [&](const CFGBlock &B) {
+      llvm::BitVector St(N);
+      for (CFGBlock::const_pred_iterator P = B.pred_begin(); P != B.pred_end();
+           ++P) {
+        const CFGBlock *PB = *P;
+        if (!PB || !Seen[PB->getBlockID()])
+          continue;
+        llvm::BitVector From = Out[PB->getBlockID()];
+        // A tested variable is non-null on the branch that says so.
+        if (auto T = test(dyn_cast_or_null<Expr>(PB->getTerminatorCondition()));
+            T && PB->succ_size() == 2 && T->first < N) {
+          bool TrueEdge = *PB->succ_begin() == &B;
+          bool FalseEdge = *(PB->succ_begin() + 1) == &B;
+          if (TrueEdge != FalseEdge)
+            From[T->first] = TrueEdge ? !T->second : T->second;
+        }
+        St |= From;
+      }
+      return St;
+    };
+    ForwardDataflowWorklist WL(*Cfg, AC);
+    for (const CFGBlock *B : *Cfg)
+      WL.enqueueBlock(B);
+    while (const CFGBlock *B = WL.dequeue()) {
+      llvm::BitVector St = In(*B);
+      transfer(*B, St, /*Report=*/false);
+      St.resize(N);
+      if (!Seen[B->getBlockID()] || St != Out[B->getBlockID()]) {
+        Seen[B->getBlockID()] = true;
+        Out[B->getBlockID()] = St;
+        WL.enqueueSuccessors(B);
+      }
+    }
+    for (const CFGBlock *B : *Cfg) {
+      llvm::BitVector St = In(*B);
+      transfer(*B, St, /*Report=*/true);
+    }
+  }
+};
+
+// Rust's rule for moves, on local variables: after std::move(x), x may not
+// be used until it is assigned again.
+class MoveChecker {
+  Sema &S;
+  AnalysisDeclContext &AC;
+  llvm::DenseMap<const VarDecl *, unsigned> Index;
+  SmallVector<const VarDecl *, 8> Vars;
+  llvm::DenseMap<const Stmt *, unsigned> Moves, Revives;
+  llvm::SmallPtrSet<const Expr *, 8> AssignedRefs;
+  llvm::DenseMap<unsigned, const Stmt *> MoveSite;
+  llvm::SmallPtrSet<const VarDecl *, 4> Reported;
+
+  std::optional<unsigned> tracked(const Expr *E) {
+    const auto *DRE = dyn_cast<DeclRefExpr>(E->IgnoreParenImpCasts());
+    if (!DRE)
+      return std::nullopt;
+    const auto *VD = dyn_cast<VarDecl>(DRE->getDecl());
+    if (!VD || !VD->isLocalVarDeclOrParm() || VD->getType()->isReferenceType())
+      return std::nullopt;
+    auto [It, New] = Index.try_emplace(VD, Vars.size());
+    if (New)
+      Vars.push_back(VD);
+    return It->second;
+  }
+
+  void collect(const Stmt *St) {
+    // A variable declared in a loop is a new object on each iteration.
+    if (const auto *DS = dyn_cast<DeclStmt>(St)) {
+      for (const Decl *D : DS->decls())
+        if (const auto *VD = dyn_cast<VarDecl>(D);
+            VD && VD->isLocalVarDecl() && !VD->getType()->isReferenceType()) {
+          auto [It, New] = Index.try_emplace(VD, Vars.size());
+          if (New)
+            Vars.push_back(VD);
+          Revives[St] = It->second;
+        }
+      return;
+    }
+    if (const auto *CE = dyn_cast<CallExpr>(St)) {
+      const FunctionDecl *FD = CE->getDirectCallee();
+      if (FD && FD->isInStdNamespace() && FD->getIdentifier() &&
+          FD->getName() == "move" && CE->getNumArgs() == 1)
+        if (auto I = tracked(CE->getArg(0)))
+          Moves[St] = *I;
+      if (const auto *OC = dyn_cast<CXXOperatorCallExpr>(St);
+          OC && OC->getOperator() == OO_Equal)
+        if (auto I = tracked(OC->getArg(0))) {
+          Revives[St] = *I;
+          AssignedRefs.insert(OC->getArg(0)->IgnoreParenImpCasts());
+        }
+    } else if (const auto *BO = dyn_cast<BinaryOperator>(St);
+               BO && BO->getOpcode() == BO_Assign) {
+      if (auto I = tracked(BO->getLHS())) {
+        Revives[St] = *I;
+        AssignedRefs.insert(BO->getLHS()->IgnoreParenImpCasts());
+      }
+    }
+  }
+
+  void transfer(const CFGBlock &B, llvm::BitVector &State, bool Report) {
+    for (const CFGElement &E : B) {
+      auto CS = E.getAs<CFGStmt>();
+      if (!CS)
+        continue;
+      const Stmt *St = CS->getStmt();
+      if (Report)
+        if (const auto *DRE = dyn_cast<DeclRefExpr>(St);
+            DRE && !AssignedRefs.contains(DRE))
+          if (auto It = Index.find(dyn_cast<VarDecl>(DRE->getDecl()));
+              It != Index.end() && State.test(It->second) &&
+              Reported.insert(It->first).second) {
+            S.Diag(DRE->getLocation(), diag::err_safe_cxx_use_after_move)
+                << It->first->getName();
+            if (const Stmt *M = MoveSite.lookup(It->second))
+              S.Diag(M->getBeginLoc(), diag::note_safe_cxx_moved_here);
+          }
+      if (auto It = Moves.find(St); It != Moves.end()) {
+        State.set(It->second);
+        MoveSite[It->second] = St;
+      }
+      if (auto It = Revives.find(St); It != Revives.end())
+        State.reset(It->second);
+    }
+  }
+
+public:
+  MoveChecker(Sema &S, AnalysisDeclContext &AC) : S(S), AC(AC) {}
+
+  void run() {
+    CFG *Cfg = AC.getCFG();
+    if (!Cfg)
+      return;
+    for (const CFGBlock *B : *Cfg)
+      for (const CFGElement &E : *B)
+        if (auto CS = E.getAs<CFGStmt>())
+          collect(CS->getStmt());
+    if (Moves.empty())
+      return;
+    unsigned N = Vars.size();
+    std::vector<llvm::BitVector> Out(Cfg->getNumBlockIDs(), llvm::BitVector(N));
+    auto In = [&](const CFGBlock &B) {
+      llvm::BitVector State(N);
+      for (const CFGBlock *P : B.preds())
+        if (P)
+          State |= Out[P->getBlockID()];
+      return State;
+    };
+    ForwardDataflowWorklist WL(*Cfg, AC);
+    for (const CFGBlock *B : *Cfg)
+      WL.enqueueBlock(B);
+    while (const CFGBlock *B = WL.dequeue()) {
+      llvm::BitVector State = In(*B);
+      transfer(*B, State, /*Report=*/false);
+      if (State != Out[B->getBlockID()]) {
+        Out[B->getBlockID()] = State;
+        WL.enqueueSuccessors(B);
+      }
+    }
+    for (const CFGBlock *B : *Cfg) {
+      llvm::BitVector State = In(*B);
+      transfer(*B, State, /*Report=*/true);
+    }
+  }
+};
+} // namespace
+
+static bool makesTemporary(const Stmt *St) {
+  if (!St)
+    return false;
+  if (isa<MaterializeTemporaryExpr, CXXBindTemporaryExpr>(St))
+    return true;
+  if (const auto *CE = dyn_cast<CXXConstructExpr>(St);
+      CE && CE->getConstructor()->getParent()->isInStdNamespace() &&
+      stdRecordName(CE->getType()) == "basic_string")
+    return true;
+  for (const Stmt *C : St->children())
+    if (makesTemporary(C))
+      return true;
+  return false;
+}
+
+// A member initializer runs before the members after it (and the body) are
+// built: it may read only members declared before Field, and may not call
+// methods or hand out this.
+static void checkInitUsesOnlyBuiltMembers(Sema &S, const FieldDecl *Field,
+                                          const Expr *Init) {
+  struct Finder : RecursiveASTVisitor<Finder> {
+    Sema &S;
+    const FieldDecl *Field;
+    Finder(Sema &S, const FieldDecl *F) : S(S), Field(F) {}
+    // A lambda's body runs later, but its init-captures run here.
+    bool TraverseLambdaExpr(LambdaExpr *LE) {
+      for (Expr *Init : LE->capture_inits())
+        if (Init)
+          TraverseStmt(Init);
+      return true;
+    }
+    bool VisitMemberExpr(MemberExpr *ME) {
+      if (!isa<CXXThisExpr>(ME->getBase()->IgnoreParenImpCasts()))
+        return true;
+      if (isa<CXXMethodDecl>(ME->getMemberDecl()))
+        ban(S, ME->getMemberLoc(), "calling a method from a member initializer",
+            "members after this one are not built yet; compute the value "
+            "with a static function");
+      else if (const auto *F = dyn_cast<FieldDecl>(ME->getMemberDecl());
+               F &&
+               (!Field ||
+                (!(F->getParent() != Field->getParent() &&
+                   cast<CXXRecordDecl>(Field->getParent())
+                       ->isDerivedFrom(cast<CXXRecordDecl>(F->getParent()))) &&
+                 (F->getParent() != Field->getParent() ||
+                  F->getFieldIndex() >= Field->getFieldIndex()))))
+        ban(S, ME->getMemberLoc(), "reading a member that is not built yet",
+            "a member initializer may read only members declared before it");
+      return true;
+    }
+    bool VisitCXXThisExpr(CXXThisExpr *TE) {
+      if (TE->isImplicit())
+        return true;
+      ban(S, TE->getBeginLoc(), "using 'this' in a member initializer",
+          "the object is not built yet");
+      return true;
+    }
+  } F(S, Field);
+  F.TraverseStmt(const_cast<Expr *>(Init));
+}
+
+static bool getImplicitObjectLifetimeBound(const FunctionDecl *FD) {
+  return lifetimes::implicitObjectParamIsLifetimeBound(FD) &&
+         !lifetimes::safeCXXElidedLifetimeBound(FD);
+}
+
+// Each borrow field of a view class comes from its own constructor
+// parameter. The call-site overlap check keeps the parameters apart, so no
+// two fields of one view alias (a vector& and a span of the same vector).
+static void checkViewFieldsDistinct(Sema &S, const CXXConstructorDecl *Ctor) {
+  llvm::DenseMap<const ParmVarDecl *, const CXXCtorInitializer *> Used;
+  for (const CXXCtorInitializer *I : Ctor->inits()) {
+    // A view-class base borrows like a field does.
+    const FieldDecl *F = I->getMember();
+    if (!I->isBaseInitializer() && (!F || !containsBorrow(F->getType())))
+      continue;
+    struct Params : RecursiveASTVisitor<Params> {
+      llvm::SmallPtrSet<const ParmVarDecl *, 2> Set;
+      bool VisitDeclRefExpr(DeclRefExpr *E) {
+        if (const auto *P = dyn_cast<ParmVarDecl>(E->getDecl()))
+          Set.insert(P);
+        return true;
+      }
+    } P;
+    P.TraverseStmt(I->getInit());
+    for (const ParmVarDecl *PVD : P.Set)
+      if (auto [It, New] = Used.try_emplace(PVD, I); !New) {
+        ban(S, I->getSourceLocation(),
+            "two fields of a view class borrowing one argument",
+            "take each borrow as its own parameter");
+        return;
+      }
+  }
+}
+
+// The lifetimebound rules a caller relies on: on references, pointers and
+// views only, and the same on every declaration and every override.
+static void checkLifetimeBoundSignature(Sema &S, const FunctionDecl *FD) {
+  for (const ParmVarDecl *P : FD->parameters())
+    if (P->hasAttr<LifetimeBoundAttr>()) {
+      QualType T = P->getType();
+      if (!T->isReferenceType() && !T->isPointerType() &&
+          !lifetimes::isPointerLikeType(T))
+        ban(S, P->getLocation(),
+            "[[clang::lifetimebound]] on a parameter passed by value",
+            "a copy dies when the call returns; take it by reference");
+    }
+  auto Same = [](const FunctionDecl *A, const FunctionDecl *B) {
+    if (A->getNumParams() != B->getNumParams())
+      return true;
+    for (unsigned I = 0; I < A->getNumParams(); ++I)
+      if (lifetimes::paramIsLifetimeBound(*A->getParamDecl(I)) !=
+          lifetimes::paramIsLifetimeBound(*B->getParamDecl(I)))
+        return false;
+    return lifetimes::implicitObjectParamIsLifetimeBound(A) ==
+           lifetimes::implicitObjectParamIsLifetimeBound(B);
+  };
+  for (const FunctionDecl *R : FD->redecls())
+    if (R != FD)
+      for (unsigned I = 0; I < FD->getNumParams() && I < R->getNumParams(); ++I)
+        if (FD->getParamDecl(I)->hasAttr<LifetimeBoundAttr>() !=
+            R->getParamDecl(I)->hasAttr<LifetimeBoundAttr>()) {
+          ban(S, FD->getLocation(),
+              "declarations that disagree about [[clang::lifetimebound]]",
+              "a caller between them would believe the earlier one; mark the "
+              "same parameters on every declaration");
+          return;
+        }
+  if (const auto *MD = dyn_cast<CXXMethodDecl>(FD))
+    for (const CXXMethodDecl *Base : MD->overridden_methods())
+      if (!Same(MD, Base))
+        ban(S, FD->getLocation(),
+            "an override that borrows from other parameters than the method "
+            "it overrides",
+            "a call through the base believes the base's "
+            "[[clang::lifetimebound]]; mark the same ones");
+}
+
+static bool isAllocationFunction(const FunctionDecl *FD) {
+  switch (FD->getOverloadedOperator()) {
+  case OO_New:
+  case OO_Delete:
+  case OO_Array_New:
+  case OO_Array_Delete:
+    return true;
+  default:
+    return false;
+  }
+}
+
+// The method opens with a one-argument scoped_lock, lock_guard or unique_lock
+// on this monitor's mutex. More arguments (defer_lock, try_to_lock,
+// adopt_lock) would leave the mutex unlocked.
+static bool locksFirst(const CXXMethodDecl *MD) {
+  const auto *Body = dyn_cast_or_null<CompoundStmt>(MD->getBody());
+  if (!Body || Body->body_empty())
+    return false;
+  const auto *DS = dyn_cast<DeclStmt>(Body->body_front());
+  const auto *VD = DS && DS->isSingleDecl()
+                       ? dyn_cast<VarDecl>(DS->getSingleDecl())
+                       : nullptr;
+  if (!VD || !VD->getInit())
+    return false;
+  StringRef L = stdRecordName(VD->getType());
+  const auto *CE = dyn_cast<CXXConstructExpr>(VD->getInit()->IgnoreImplicit());
+  if (!CE || CE->getNumArgs() != 1 ||
+      !(L == "scoped_lock" || L == "lock_guard" || L == "unique_lock"))
+    return false;
+  const auto *ME = dyn_cast<MemberExpr>(CE->getArg(0)->IgnoreParenImpCasts());
+  return ME && isa<CXXThisExpr>(ME->getBase()->IgnoreParenImpCasts()) &&
+         isa<FieldDecl>(ME->getMemberDecl()) &&
+         stdRecordName(ME->getType()) == "mutex";
+}
+
+// The body (lambdas included) names a field of the method's own class.
+static bool namesOwnField(const CXXMethodDecl *MD) {
+  struct V : RecursiveASTVisitor<V> {
+    const CXXRecordDecl *RD;
+    bool Found = false;
+    // this used other than to call a method: *this reaches every field
+    // (auto &[m, v] = *this).
+    unsigned Thises = 0, MethodCalls = 0;
+    bool VisitCXXThisExpr(CXXThisExpr *) {
+      ++Thises;
+      return true;
+    }
+    bool VisitMemberExpr(MemberExpr *E) {
+      if (const auto *F = dyn_cast<FieldDecl>(E->getMemberDecl()))
+        Found |= F->getParent()->getCanonicalDecl() == RD->getCanonicalDecl();
+      else if (isa<CXXMethodDecl>(E->getMemberDecl()) &&
+               isa<CXXThisExpr>(E->getBase()->IgnoreParenImpCasts()))
+        ++MethodCalls;
+      return !Found;
+    }
+  } Vis;
+  Vis.RD = MD->getParent();
+  if (const Stmt *Body = MD->getBody())
+    Vis.TraverseStmt(const_cast<Stmt *>(Body));
+  return Vis.Found || Vis.Thises > Vis.MethodCalls;
+}
+
+// A monitor's fields are reached only through this, under its own lock: o->x_
+// on another instance would skip o's mutex. A locked method calling another
+// method on this would lock the std::mutex twice.
+namespace {
+class MonitorAccessVisitor : public RecursiveASTVisitor<MonitorAccessVisitor> {
+  Sema &S;
+  bool Locked;
+  // Waits at the start of a locked method, before any borrow exists.
+  llvm::SmallPtrSet<const Expr *, 4> PrologueWaits;
+  llvm::SmallPtrSet<const Expr *, 4> MutexUses;
+
+  static bool isCVWait(const CXXMemberCallExpr *CE) {
+    const CXXMethodDecl *MD = CE->getMethodDecl();
+    return MD && stdRecordName(MD->getParent()) == "condition_variable_any" &&
+           MD->getIdentifier() && MD->getName().starts_with("wait");
+  }
+  static const CXXMemberCallExpr *asCVWait(const Stmt *St) {
+    if (const auto *CS = dyn_cast_or_null<CompoundStmt>(St))
+      St = CS->size() == 1 ? CS->body_front() : nullptr;
+    const auto *E = dyn_cast_or_null<Expr>(St);
+    const auto *CE =
+        E ? dyn_cast<CXXMemberCallExpr>(E->IgnoreImplicit()) : nullptr;
+    return CE && isCVWait(CE) ? CE : nullptr;
+  }
+
+public:
+  MonitorAccessVisitor(Sema &S, bool Locked, const Stmt *Body = nullptr)
+      : S(S), Locked(Locked) {
+    // lock; then cv.wait(l, pred); or while (cond) cv.wait(l);
+    const auto *CS = dyn_cast_or_null<CompoundStmt>(Body);
+    if (!Locked || !CS || CS->body_empty())
+      return;
+    for (const Stmt *St : llvm::drop_begin(CS->body())) {
+      const auto *W = dyn_cast<WhileStmt>(St);
+      const CXXMemberCallExpr *CE = asCVWait(W ? W->getBody() : St);
+      if (!CE)
+        break;
+      PrologueWaits.insert(CE);
+    }
+  }
+  bool VisitCXXConstructExpr(CXXConstructExpr *CE) {
+    StringRef L = stdRecordName(CE->getType());
+    if (L == "scoped_lock" || L == "lock_guard" || L == "unique_lock")
+      for (const Expr *A : CE->arguments())
+        MutexUses.insert(A->IgnoreParenImpCasts());
+    return true;
+  }
+  bool VisitMemberExpr(MemberExpr *E) {
+    const auto *F = dyn_cast<FieldDecl>(E->getMemberDecl());
+    // The mutex goes only to a lock and a wait: a helper given it could
+    // unlock it, or wait on it, with borrows held.
+    if (F && stdRecordName(F->getType()) == "mutex" &&
+        isMonitorClass(dyn_cast<CXXRecordDecl>(F->getParent())) &&
+        !MutexUses.contains(E))
+      ban(S, E->getMemberLoc(), "using a monitor's mutex other than to lock it",
+          "lock it with std::scoped_lock at the start of the method");
+    if (F && isMonitorClass(dyn_cast<CXXRecordDecl>(F->getParent())) &&
+        !isa<CXXThisExpr>(E->getBase()->IgnoreParenImpCasts()))
+      ban(S, E->getMemberLoc(), "a monitor field of another instance",
+          "call a method on it, so its own lock is taken");
+    return true;
+  }
+  bool VisitCXXMemberCallExpr(CXXMemberCallExpr *CE) {
+    if (isCVWait(CE)) {
+      if (!PrologueWaits.contains(CE))
+        ban(S, CE->getExprLoc(), "a condition variable wait past the start of a method",
+            "waiting unlocks the monitor, so a borrow taken before it could "
+            "dangle; wait right after the lock: while (!ready_) cv_.wait(l);");
+      for (const Expr *A : CE->arguments())
+        MutexUses.insert(A->IgnoreParenImpCasts());
+    }
+    const auto *MD = CE->getMethodDecl();
+    const Expr *Obj = CE->getImplicitObjectArgument();
+    if (Locked && MD && Obj && isMonitorClass(MD->getParent()) &&
+        isa<CXXThisExpr>(Obj->IgnoreParenImpCasts()))
+      ban(S, CE->getExprLoc(), "a monitor method calling another on this",
+          "the mutex is already held; move the shared code into a private "
+          "function that takes the fields it needs");
+    return true;
+  }
+};
+} // namespace
+
+void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
+                                 AnalysisDeclContext &AC) {
+  if (!isTrusted(S, D->getLocation()))
+    if (const auto *FD = dyn_cast<FunctionDecl>(D); FD && FD->hasBody()) {
+      const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+      bool Locked = MD && MD->isInstance() && !isa<CXXConstructorDecl>(MD) &&
+                    !isa<CXXDestructorDecl>(MD) &&
+                    isMonitorClass(MD->getParent()) && locksFirst(MD);
+      MonitorAccessVisitor(S, Locked, FD->getBody())
+          .TraverseStmt(const_cast<Stmt *>(FD->getBody()));
+      if (const auto *Ctor = dyn_cast<CXXConstructorDecl>(FD))
+        for (const CXXCtorInitializer *I : Ctor->inits())
+          if (I->getInit())
+            MonitorAccessVisitor(S, false)
+                .TraverseStmt(const_cast<Expr *>(I->getInit()));
+    }
+  if (isTrusted(S, D->getLocation()))
+    return;
+  // __unsafe lifts the body's rules only: the signature is what callers are
+  // checked against, so it is always checked.
+  bool Unsafe = isSuppressed(D);
+  if (const auto *FD = dyn_cast<FunctionDecl>(D);
+      FD && isAllocationFunction(FD))
+    ban(S, FD->getLocation(), "an operator new or operator delete of our own",
+        "the library trusts it for memory; use the standard one");
+  // What goes in or out of a monitor crosses threads: a copy constructor
+  // taking const Monitor& would read another monitor's fields unlocked, and a
+  // shared_ptr<int> handed in or out would be changed by two threads.
+  if (const auto *MD = dyn_cast<CXXMethodDecl>(D);
+      MD && MD->isUserProvided() && isMonitorClass(MD->getParent())) {
+    if (MD->isStatic())
+      ban(S, MD->getLocation(), "a static method in a monitor",
+          "it reaches the fields of a monitor without its lock");
+    for (const ParmVarDecl *P : MD->parameters())
+      if (!isSendType(P->getType().getUnqualifiedType()))
+        ban(S, P->getLocation(),
+            "a monitor method parameter another thread may still reach",
+            "pass owned values (by value), an atomic, a monitor or "
+            "std::shared_ptr<const T>");
+  }
+  if (const auto *MD = dyn_cast<CXXMethodDecl>(D);
+      MD && MD->isInstance() && MD->isUserProvided() &&
+      !isa<CXXConstructorDecl>(MD) && !isa<CXXDestructorDecl>(MD) &&
+      isMonitorClass(MD->getParent())) {
+    QualType R = MD->getReturnType();
+    if (!R->isVoidType() && !isSendType(R.getUnqualifiedType()))
+      ban(S, MD->getLocation(),
+          "a monitor method that returns a borrow or a shared object",
+          "the borrow would outlive the lock; return an owned copy");
+    // A method that names no field (it only calls methods, which lock
+    // themselves, or computes from its parameters) needs no lock.
+    if (!locksFirst(MD) && namesOwnField(MD))
+      ban(S, MD->getLocation(), "a monitor method that does not lock first",
+          "begin it with std::scoped_lock g(m_); on the monitor's mutex");
+  }
+  if (const auto *FD = dyn_cast<FunctionDecl>(D)) {
+    checkLifetimeBoundSignature(S, FD);
+    // The library assigns, swaps and compares an object with itself
+    // (swap_ranges of a range with itself): code it calls that way cannot
+    // assume two parameters are different objects.
+    if (const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+        MD && MD->isUserProvided() &&
+        (MD->isCopyAssignmentOperator() || MD->isMoveAssignmentOperator() ||
+         (MD->getOverloadedOperator() == OO_Equal &&
+          (MD->isTemplated() || MD->getPrimaryTemplate()))))
+      ban(S, FD->getLocation(), "a hand-written copy or move assignment",
+          "the library assigns an object to itself; write = default and "
+          "let each member assign itself");
+    // A destructor that throws leaves containers holding a destroyed element
+    // (libc++'s deque counts it as live), and every scope exit becomes an
+    // exception edge.
+    if (const auto *DD = dyn_cast<CXXDestructorDecl>(FD))
+      if (const auto *Proto = DD->getType()->getAs<FunctionProtoType>();
+          Proto && Proto->getExceptionSpecType() == EST_NoexceptFalse)
+        ban(S, FD->getLocation(), "a destructor that can throw",
+            "a throwing destructor leaves a container holding a destroyed "
+            "element; report the error another way");
+    if (FD->getIdentifier() &&
+        (FD->getName() == "swap" || FD->getName() == "iter_swap" ||
+         FD->getName() == "iter_move"))
+      ban(S, FD->getLocation(), "a swap, iter_swap or iter_move of our own",
+          "the library calls it with an object and itself; use the "
+          "standard one, which moves member by member");
+    switch (FD->getOverloadedOperator()) {
+    case OO_EqualEqual:
+    case OO_ExclaimEqual:
+    case OO_Less:
+    case OO_Greater:
+    case OO_LessEqual:
+    case OO_GreaterEqual:
+    case OO_Spaceship:
+      if (llvm::any_of(FD->parameters(), isWritableRefParam) ||
+          (isa<CXXMethodDecl>(FD) && cast<CXXMethodDecl>(FD)->isInstance() &&
+           !cast<CXXMethodDecl>(FD)->isConst()))
+        ban(S, FD->getLocation(), "a comparison operator that can write",
+            "the library compares an object with itself; make it const "
+            "and take const references");
+      break;
+    default:
+      break;
+    }
+    if (isGrowingIterator(
+            stdRecordName(FD->getReturnType().getNonReferenceType())))
+      ban(S, FD->getLocation(),
+          "returning std::back_inserter, std::inserter or a stream iterator",
+          "write std::back_inserter(out) directly as the algorithm's "
+          "argument");
+    if (const auto *Ctor = dyn_cast<CXXConstructorDecl>(FD);
+        Ctor && lifetimes::isSafeCXXViewClass(Ctor->getParent()))
+      checkViewFieldsDistinct(S, Ctor);
+  }
+  if (const auto *FD = dyn_cast<FunctionDecl>(D); FD && Unsafe) {
+    QualType R = FD->getReturnType();
+    bool Names = getImplicitObjectLifetimeBound(FD) ||
+                 llvm::any_of(FD->parameters(), [](const ParmVarDecl *P) {
+                   return P->hasAttr<LifetimeBoundAttr>();
+                 });
+    if ((R->isReferenceType() || R->isPointerType() ||
+         lifetimes::isPointerLikeType(R)) &&
+        !Names)
+      ban(S, FD->getLocation(),
+          "an __unsafe function that returns a reference, pointer or view "
+          "without saying what it borrows from",
+          "its body is not checked, so mark the parameters (or this) it "
+          "borrows from with [[clang::lifetimebound]]");
+    if (const auto *Ctor = dyn_cast<CXXConstructorDecl>(FD);
+        Ctor && lifetimes::isSafeCXXViewClass(Ctor->getParent()))
+      ban(S, FD->getLocation(), "an __unsafe constructor of a view class",
+          "the constructor says what the view borrows, so it is checked");
+  }
+  if (const auto *FD = dyn_cast<FunctionDecl>(D)) {
+    if (FD->isVariadic())
+      ban(S, FD->getLocation(), "a C variadic function",
+          "use a variadic template");
+    // The body of a defaulted or deleted function is compiler-generated.
+    if (FD->isDefaulted())
+      return;
+    // A constructor's or destructor's handler runs after the members are
+    // destroyed.
+    if (isa<CXXConstructorDecl, CXXDestructorDecl>(FD) &&
+        isa_and_nonnull<CXXTryStmt>(FD->getBody()))
+      ban(S, FD->getLocation(),
+          "a function-try-block on a constructor or destructor",
+          "its handler runs after the members are destroyed; catch inside the "
+          "body");
+    if (isa<CXXConversionDecl>(FD) && containsBorrow(FD->getReturnType()))
+      ban(S, FD->getLocation(),
+          "a conversion operator to a reference, pointer or view",
+          "the borrow checker does not see implicit conversions; write a named "
+          "method");
+    for (const ParmVarDecl *P : FD->parameters())
+      if (isMutableBorrowRef(P->getType()))
+        ban(S, P->getLocation(),
+            "a parameter that is a non-const reference to a reference, "
+            "pointer, view or iterator",
+            "return the new view or iterator instead");
+    if (isMutableBorrowRef(FD->getReturnType()))
+      ban(S, FD->getLocation(),
+          "returning a non-const reference to a reference, pointer, view or "
+          "iterator",
+          "return the view or iterator by value");
+    for (const ParmVarDecl *P : FD->parameters())
+      if (P->hasDefaultArg() && !P->hasUnparsedDefaultArg() &&
+          !P->hasUninstantiatedDefaultArg() && containsBorrow(P->getType()) &&
+          makesTemporary(P->getDefaultArg()))
+        ban(S, P->getLocation(),
+            "a default argument that makes a temporary for a borrow",
+            "the temporary is gone when the call returns; take an owning "
+            "value, or default to a string literal");
+    for (const ParmVarDecl *P : FD->parameters())
+      if (StringRef Bad = disallowedStdType(P->getType()); !Bad.empty())
+        ban(S, P->getLocation(), ("std::" + Bad.str()).c_str(),
+            "it is not on the Safe C++ library list yet");
+    if (StringRef Bad = disallowedStdType(FD->getReturnType()); !Bad.empty())
+      ban(S, FD->getLocation(), ("std::" + Bad.str()).c_str(),
+          "it is not on the Safe C++ library list yet");
+    QualType R = FD->getReturnType();
+    if (containsBorrow(R) && !isTrackedBorrow(R))
+      ban(S, FD->getLocation(),
+          "returning a class that holds a reference, pointer, view or "
+          "iterator",
+          "return the reference, view or iterator itself, or an owning value");
+  }
+  // Every scalar field is set by every constructor (a default member
+  // initializer, or a member initializer): a heap object is not zeroed.
+  if (const auto *Ctor = dyn_cast<CXXConstructorDecl>(D);
+      Ctor && Ctor->isUserProvided() && !Ctor->isDelegatingConstructor()) {
+    llvm::SmallPtrSet<const FieldDecl *, 8> Set;
+    for (const CXXCtorInitializer *I : Ctor->inits())
+      if (I->isWritten() && I->getMember())
+        Set.insert(I->getMember());
+    for (const FieldDecl *F : Ctor->getParent()->fields())
+      if (F->getType()->isScalarType() && !F->hasInClassInitializer() &&
+          !Set.contains(F))
+        ban(S, Ctor->getLocation(),
+            ("a constructor that leaves '" + F->getName().str() + "' unset")
+                .c_str(),
+            "give the field a default (int n = 0;) or set it in the "
+            "constructor's initializer list");
+  }
+  if (Unsafe)
+    return;
+  BanVisitor V(S);
+  V.Fn = dyn_cast<FunctionDecl>(D);
+  V.TraverseStmt(const_cast<Stmt *>(D->getBody()));
+  if (const auto *Ctor = dyn_cast<CXXConstructorDecl>(D))
+    for (const CXXCtorInitializer *I : Ctor->inits())
+      if (I->isWritten()) {
+        V.TraverseStmt(I->getInit());
+        checkInitUsesOnlyBuiltMembers(S, I->getMember(), I->getInit());
+        // A view class's initializers (base and delegating ones too) may not
+        // make a temporary: the view would borrow it past the constructor.
+        if (lifetimes::isSafeCXXViewClass(Ctor->getParent()) &&
+            makesTemporary(I->getInit()))
+          ban(S, I->getSourceLocation(),
+              "a view class initializer that makes a temporary",
+              "the view would outlive it; take what it borrows as a parameter");
+      }
+  MoveChecker(S, AC).run();
+  NullChecker(S, AC).run();
+}
+
+void clang::SafeCXXCheckFieldInit(Sema &S, const FieldDecl *Field,
+                                  const Expr *Init) {
+  if (isTrusted(S, Init->getBeginLoc()))
+    return;
+  BanVisitor V(S);
+  V.TraverseStmt(const_cast<Expr *>(Init));
+  checkInitUsesOnlyBuiltMembers(S, Field, Init);
+}
+
+// A scalar, an array of scalars, or a std::array of them: left as garbage by
+// default-initialization.
+static bool isIndeterminateByDefault(QualType T) {
+  T = T.getCanonicalType();
+  if (const auto *AT = dyn_cast<ArrayType>(T.getTypePtr()))
+    return isIndeterminateByDefault(AT->getElementType());
+  if (T->isScalarType())
+    return true;
+  if (stdRecordName(T) == "array")
+    if (const auto *CTSD =
+            dyn_cast<ClassTemplateSpecializationDecl>(T->getAsCXXRecordDecl()))
+      return CTSD->getTemplateArgs()[0].getKind() == TemplateArgument::Type &&
+             isIndeterminateByDefault(CTSD->getTemplateArgs()[0].getAsType());
+  return false;
+}
+
+void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
+  if (!isTrusted(S, RD->getLocation())) {
+    for (const CXXBaseSpecifier &B : RD->bases())
+      if (isMonitorClass(B.getType()->getAsCXXRecordDecl()))
+        ban(S, B.getBeginLoc(), "a class derived from a monitor",
+            "its fields would be reached without the lock; hold the "
+            "monitor as a field");
+    if (isMonitorClass(RD)) {
+      unsigned Mutexes = 0;
+      for (const FieldDecl *F : RD->fields()) {
+        Mutexes += stdRecordName(F->getType()) == "mutex";
+        if (F->getAccess() != AS_private)
+          ban(S, F->getLocation(), "a monitor field that is not private",
+              "other code would reach it without the lock");
+      }
+      if (Mutexes > 1)
+        ban(S, RD->getLocation(), "a monitor with more than one mutex",
+            "one mutex guards every field");
+      if (RD->getNumBases())
+        ban(S, RD->getLocation(), "a monitor with a base class",
+            "the base's members are not guarded by the monitor's lock");
+      if (RD->friend_begin() != RD->friend_end())
+        ban(S, RD->getLocation(), "a monitor with friends",
+            "a friend reaches the fields without the lock");
+      for (const Decl *M : RD->decls())
+        if (const auto *Nested = dyn_cast<CXXRecordDecl>(M);
+            Nested && !Nested->isImplicit())
+          ban(S, Nested->getLocation(), "a class nested in a monitor",
+              "it reaches the fields without the lock; declare it outside");
+    }
+  }
+  // A class of our own standing in for char_traits or an allocator is
+  // trusted by the library for lengths and memory.
+  if (!isTrusted(S, RD->getLocation()))
+    for (const CXXBaseSpecifier &B : RD->bases()) {
+      StringRef N = stdRecordName(B.getType());
+      if (N == "char_traits" || N == "allocator")
+        ban(S, B.getBeginLoc(), "a char_traits or allocator of our own",
+            "the library trusts it for lengths and memory; use the standard "
+            "one");
+    }
+  if (RD->isLambda() || RD->isImplicit() || isTrusted(S, RD->getLocation()) ||
+      isSuppressed(RD))
+    return;
+  if (RD->isUnion()) {
+    ban(S, RD->getLocation(), "a union", "use std::variant");
+    return;
+  }
+  // A view class is a plain bundle of borrows and scalars: no user code runs
+  // on it unseen (a destructor, a copy, an assignment, a virtual override),
+  // and no field hides a borrow or a plain value from the checker.
+  if (lifetimes::isSafeCXXViewClass(RD)) {
+    auto Plain = [&](SourceLocation Loc, StringRef What) {
+      ban(S, Loc, What,
+          "a view class is a plain bundle of references, views, iterators and "
+          "scalars");
+    };
+    if (const CXXDestructorDecl *D = RD->getDestructor();
+        D && D->isUserProvided())
+      Plain(D->getLocation(), "a destructor in a view class");
+    for (const CXXConstructorDecl *C : RD->ctors())
+      if (C->isCopyOrMoveConstructor() && C->isUserProvided())
+        Plain(C->getLocation(), "a copy or move constructor in a view class");
+    for (const CXXMethodDecl *M : RD->methods()) {
+      if (M->getOverloadedOperator() == OO_Equal && !M->isImplicit() &&
+          !M->isDefaulted())
+        Plain(M->getLocation(), "an assignment operator in a view class");
+      if (M->isVirtual())
+        Plain(M->getLocation(), "a virtual method in a view class");
+    }
+    if (RD->getNumBases() != 0)
+      Plain(RD->getLocation(), "a base class of a view class");
+    for (const FieldDecl *F : RD->fields()) {
+      QualType T = F->getType();
+      bool OK = T->isReferenceType() ||
+                (T->isPointerType() && !T->isFunctionPointerType()) ||
+                (lifetimes::isPointerLikeType(T) &&
+                 !lifetimes::isSafeCXXViewClass(T->getAsCXXRecordDecl())) ||
+                T->isScalarType();
+      if (!OK)
+        Plain(F->getLocation(), "a field of class type in a view class");
+    }
+  }
+  // A view class's bases are view classes or empty: a base with fields could
+  // own what the view's borrows point into.
+  if (lifetimes::isSafeCXXViewClass(RD))
+    for (const CXXBaseSpecifier &B : RD->bases())
+      if (const auto *BR = B.getType()->getAsCXXRecordDecl();
+          BR && !lifetimes::isSafeCXXViewClass(BR) && !BR->isEmpty())
+        ban(S, B.getBeginLoc(), "a view class with a base that is not a view",
+            "make the base a view class, or hold it as a field");
+  for (const FieldDecl *F : RD->fields()) {
+    QualType T = F->getType();
+    if (hasAliasUnsafeCallableArg(T))
+      ban(S, F->getLocation(),
+          "a comparator of writable reference parameters as a template "
+          "argument",
+          "the library may pass the same object twice; take parameters by "
+          "value or const reference");
+    // A heap object is not zeroed, and inherited, defaulted and out-of-line
+    // constructors leave fields unset: every scalar field says its value.
+    if (isIndeterminateByDefault(T) && !F->hasInClassInitializer())
+      ban(S, F->getLocation(),
+          ("a field without a default value ('" + F->getName().str() + "')")
+              .c_str(),
+          "give it one, as in bool flag = false; or int n{};");
+    if (F->isMutable())
+      ban(S, F->getLocation(), "a 'mutable' field",
+          "const methods must not change the object");
+    if (StringRef Bad = disallowedStdType(T); !Bad.empty())
+      ban(S, F->getLocation(), ("std::" + Bad.str()).c_str(),
+          "it is not on the Safe C++ library list yet");
+    // A view class holds a view by value: a reference to a view can be a
+    // reference to a temporary view.
+    if (lifetimes::isSafeCXXViewClass(RD) && T->isReferenceType() &&
+        containsBorrow(T.getNonReferenceType()))
+      ban(S, F->getLocation(), "a view class field that refers to a view",
+          "hold the view by value");
+    // A view class holds borrows and plain values: an owning field would be
+    // something its own borrows could point into, which a copy breaks.
+    if (lifetimes::isSafeCXXViewClass(RD) && !containsBorrow(T) &&
+        T.isDestructedType())
+      ban(S, F->getLocation(), "an owning field in a view class",
+          "a view class holds only borrows and plain values");
+    if (containsBorrow(T) && !lifetimes::isSafeCXXViewClass(RD))
+      // A borrow stored in an object outlives anything the analysis can
+      // follow. Owning types and indices can be stored.
+      ban(S, F->getLocation(),
+          "a field holding a raw pointer, reference or view",
+          "store an owning type (std::string, std::vector, std::unique_ptr, "
+          "std::shared_ptr) or an index");
+  }
+}
+
+void clang::SafeCXXCheckVar(Sema &S, const VarDecl *VD) {
+  if (VD->hasGlobalStorage() && !isa<ParmVarDecl>(VD) &&
+      !isTrusted(S, VD->getLocation()) && !isSuppressed(VD)) {
+    // A static keeps what it borrowed on its first initialization.
+    if (!VD->isConstexpr() && containsBorrow(VD->getType()))
+      ban(S, VD->getLocation(),
+          "a static or global that holds a reference, pointer, view or "
+          "iterator",
+          "keep an owning value, or make it constexpr from a literal");
+    // Statics are destroyed in an order nobody checks; user code run then
+    // can read one that is already gone.
+    if (!isPlainStaticType(VD->getType()))
+      ban(S, VD->getLocation(),
+          "a static or global whose destructor may run user code",
+          "statics hold trivially destructible values, strings and library "
+          "containers of those; make it a local of main otherwise");
+  }
+  if (!VD->hasGlobalStorage() || VD->isConstexpr() ||
+      VD->getType().isConstQualified() || isTrusted(S, VD->getLocation()) ||
+      isSuppressed(VD) || isa<ParmVarDecl>(VD))
+    return;
+  // Any function could modify it while a caller holds a borrow into it.
+  ban(S, VD->getLocation(), "a mutable global or static variable",
+      "pass it as a parameter, or make it const");
+}
+
+bool clang::SafeCXXIsUnsafeFunction(const Decl *D) { return isSuppressed(D); }
+
+void clang::SafeCXXCheckGlobalInit(Sema &S, const VarDecl *VD) {
+  // A global built at run time can read another global before it is built
+  // (or after it is destroyed), in an order nobody checks. Runs once clang has
+  // decided whether the initializer is constant.
+  if (!VD->hasGlobalStorage() || VD->isLocalVarDecl() || !VD->getInit() ||
+      isa<ParmVarDecl>(VD) || VD->isConstexpr() ||
+      VD->hasConstantInitialization() || isTrusted(S, VD->getLocation()) ||
+      isSuppressed(VD) || VD->isTemplated())
+    return;
+  ban(S, VD->getLocation(), "a global built at run time",
+      "make it constexpr, or a static inside the function that needs it");
+}

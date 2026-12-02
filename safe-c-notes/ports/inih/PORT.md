@@ -245,5 +245,5 @@ safec-own now test the same thing.
 The first port whose tests build with ownership on. Against the port without it, ini.c changed 12 lines added, 19 removed: the
 reader struct is a `_View`, `line`, `new_line` and `file` are `_Owned`, and `realloc` is no longer in `__unsafe`
 (it takes `line` even when it fails, so out of memory leaks the line buffer; upstream frees it). One function in each of two tests is
-`_Trusted` (`void *` back to `int *`). Five planted bugs (double close, use after close, use after free, a pointer kept
+`__unsafe` (`void *` back to `int *`). Five planted bugs (double close, use after close, use after free, a pointer kept
 across realloc, a changed view pointer) are rejected.

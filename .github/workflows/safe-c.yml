@@ -82,7 +82,7 @@ jobs:
         # LTO: on macOS the driver always passes -lto_library <clang>/../lib/libLTO.dylib, and ld warns when it is missing.
         run: ninja -C build clang FileCheck count not split-file llvm-config $([ "$RUNNER_OS" = macOS ] && echo LTO)
 
-      # Linux has no annotated libc yet (README, Limits): it is built and packaged, not tested.
+      # Linux has no annotated libc yet (overview.md, Limits): it is built and packaged, not tested.
       - name: Ownership checker is in this build
         if: runner.os == 'macOS'
         run: |
@@ -92,7 +92,7 @@ jobs:
       # The same gates as clang/utils/safe-c/check-all.sh locally; lean runs in its own job.
       - name: Gates
         if: runner.os == 'macOS'
-        run: SAFEC=$PWD/build/bin/clang clang/utils/safe-c/check-all.sh lit headers libc misuse docs corpus holes cve ports
+        run: SAFEC=$PWD/build/bin/clang clang/utils/safe-c/check-all.sh lit headers libc misuse docs corpus holes cve ports types std races
 
       - name: Ownership checker is built in
         run: |
@@ -108,6 +108,9 @@ jobs:
           cp clang/utils/safe-c/safecc $D/bin/safecc
           mkdir -p $D/share/safe-c-std
           cp safe-c-std/*.h $D/share/safe-c-std/
+          mkdir -p $D/share/safe-c-types
+          # Headers only, at their paths (libavutil/frame.h), not the tests.
+          (cd safe-c-types && find . -name "*.h" -not -path "./tests/*" | tar cf - -T -) | (cd $D/share/safe-c-types && tar xf -)
           cp -R build/lib/clang $D/lib/
           if [ -f build/lib/libLTO.dylib ]; then cp build/lib/libLTO.dylib $D/lib/; fi
           cp README.md $D/
@@ -119,6 +122,9 @@ jobs:
       - name: Packaged safecc works
         run: |
           D=safe-c-${{ matrix.name }}
+          # The library types ship too (they once landed outside the package).
+          [ -f $D/share/safe-c-types/zlib.h ] && [ -f $D/share/safe-c-types/libavformat/avformat.h ] ||
+            { echo 'the package has no safe-c-types headers'; exit 1; }
           $D/bin/safecc -fsyntax-only clang/utils/safe-c/smoke/move.c 2>&1 | grep -q "is used after it was passed" ||
             { echo 'safecc did not reject a use after move'; exit 1; }
           # Linux too: glibc's headers differ from Apple's, and a printf("...", f())

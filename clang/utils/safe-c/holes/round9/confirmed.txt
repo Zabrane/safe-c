@@ -1,0 +1,2 @@
+at01_packed_field_addr.c: address of an int field of a packed struct passed as int * and stored through; misaligned store, plain clang only warns
+at02_packed_heap_field_addr.c: same on a calloc'd packed struct through a long *

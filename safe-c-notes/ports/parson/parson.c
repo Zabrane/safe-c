@@ -179,7 +179,7 @@ typedef struct _View json_writer {
  * set before any other parson call. One struct, because a bare global holding a
  * pointer has no ownership rule. float_format is '_Unchecked': only
  * replace_float_format and print_number follow it, and it is their copy. */
-static struct parson_settings {
+__unsafe static struct parson_settings {
     JSON_Malloc_Function malloc_hook;
     JSON_Free_Function free_hook;
     JSON_Number_Serialization_Function _Nullable number_hook;
@@ -187,34 +187,44 @@ static struct parson_settings {
     int escape_slashes;
 } settings = { default_malloc, default_free, NULL, NULL, 1 };
 
-/* unsafe: the one place that trusts a user-supplied malloc to return 'size'
- * fresh bytes. alloc_size lets callers give the result a type.
- * _Trusted: the hook's promise; called only by the allocators below. */
-_Trusted __unsafe __attribute__((alloc_size(1)))
+/* alloc_size lets callers give the result a type. Called only by the
+ * allocators below. */
+__attribute__((alloc_size(1)))
 static void *_Owned _Nullable parson_malloc(size_t size) {
-    return settings.malloc_hook(size);
+    /* unsafe: the one place that trusts a user-supplied malloc to return
+     * 'size' fresh bytes. */
+    __unsafe { return settings.malloc_hook(size); }
 }
 
-/* Allocators of n zeroed elements. _Trusted: each gives the hook's untyped
- * memory a type, after zeroing it, so that its owners (if any) start null. */
+/* Allocators of n zeroed elements. __unsafe: each gives the hook's untyped
+ * memory a type, after zeroing it, so that its owners start null. */
 #define PARSON_ALLOCATOR(name, type) \
-    _Trusted static type *_Owned _Nullable __counted_by_or_null(n) name(size_t n) { \
+    __unsafe static type *_Owned _Nullable __counted_by_or_null(n) name(size_t n) { \
         type *_Nullable _Owned p = (type *)parson_malloc(n * sizeof(type)); \
         if (p != NULL) { \
             memset(p, 0, n * sizeof(type)); \
         } \
         return p; \
     }
-PARSON_ALLOCATOR(new_sizes, size_t)
-PARSON_ALLOCATOR(new_hashes, unsigned long)
+/* The same for a type that holds no owners, which the checker follows. */
+#define PARSON_PLAIN_ALLOCATOR(name, type) \
+    static type *_Owned _Nullable __counted_by_or_null(n) name(size_t n) { \
+        type *_Nullable _Owned p = (type *)parson_malloc(n * sizeof(type)); \
+        if (p != NULL) { \
+            memset(p, 0, n * sizeof(type)); \
+        } \
+        return p; \
+    }
+PARSON_PLAIN_ALLOCATOR(new_sizes, size_t)
+PARSON_PLAIN_ALLOCATOR(new_hashes, unsigned long)
 PARSON_ALLOCATOR(new_names, JSON_Name)
 PARSON_ALLOCATOR(new_slots, JSON_Slot)
 PARSON_ALLOCATOR(new_values, JSON_Value)
 PARSON_ALLOCATOR(new_objects, JSON_Object)
 PARSON_ALLOCATOR(new_arrays, JSON_Array)
 
-/* _Trusted: gives the hook's untyped memory a type that holds no owners. */
-_Trusted static char *_Owned _Nullable __counted_by_or_null(n) new_bytes(size_t n) {
+/* Gives the hook's untyped memory a type that holds no owners. */
+static char *_Owned _Nullable __counted_by_or_null(n) new_bytes(size_t n) {
     return (char *)parson_malloc(n);
 }
 
@@ -224,20 +234,22 @@ static void parson_free(void *_Owned _Nullable bytes) {
     settings.free_hook(bytes);
 }
 
-/* Each frees one block, not what it owns. _Trusted: an owner of owners, or a
- * string (which would be scanned for its terminator), becomes 'void *'. */
+/* Each frees one block, not what it owns. __unsafe: an owner of owners
+ * becomes 'void *'. */
 #define PARSON_RELEASE(name, type) \
-    _Trusted static void name(type _Owned _Nullable p) { settings.free_hook(p); }
-PARSON_RELEASE(release_string, char *__null_terminated)
+    __unsafe static void name(type _Owned _Nullable p) { settings.free_hook(p); }
+static void release_string(char *_Owned _Nullable __null_terminated p) {
+    settings.free_hook(p);
+}
 PARSON_RELEASE(release_names, JSON_Name *)
 PARSON_RELEASE(release_slots, JSON_Slot *)
 PARSON_RELEASE(release_value, JSON_Value *)
 PARSON_RELEASE(release_object, JSON_Object *)
 PARSON_RELEASE(release_array, JSON_Array *)
 
-/* Ends bytes with a terminator and makes it a string. _Trusted: an owner of
- * bytes becomes an owner of characters, and gains a terminator. */
-_Trusted static char *_Owned __null_terminated end_string(char *_Owned __counted_by(length + 1) bytes, size_t length) {
+/* Ends bytes with a terminator and makes it a string: an owner of bytes
+ * becomes an owner of characters, and gains a terminator. */
+static char *_Owned __null_terminated end_string(char *_Owned __counted_by(length + 1) bytes, size_t length) {
     bytes[length] = '\0';
     /* unsafe: the terminator was just written */
     __unsafe { return __unsafe_null_terminated_from_indexable(bytes, bytes + length); }
@@ -1268,12 +1280,14 @@ static void json_writer_append(JSON_Writer *writer, const char *__counted_by(len
                                 }\
                             } while (0)
 
-/* _Trusted: follows the '_Unchecked' float format, which is only ever our live copy. */
-_Trusted static int print_number(double num, char *__counted_by(size) buf, size_t size) {
-    const char *_Nullable __null_terminated float_format = settings.float_format;
-    /* unsafe: the format is the user's, for one double, which the compiler
+static int print_number(double num, char *__counted_by(size) buf, size_t size) {
+    /* unsafe: follows the '_Unchecked' float format, which is only ever our
+     * live copy; the format is the user's, for one double, which the compiler
      * cannot check against the argument */
-    __unsafe { return snprintf(buf, size, float_format ? float_format : PARSON_DEFAULT_FLOAT_FORMAT, num); }
+    __unsafe {
+        const char *_Nullable __null_terminated float_format = settings.float_format;
+        return snprintf(buf, size, float_format ? float_format : PARSON_DEFAULT_FLOAT_FORMAT, num);
+    }
 }
 
 static JSON_Status json_serialize_number(double num, JSON_Writer *writer) {
@@ -1717,8 +1731,8 @@ static JSON_Chars json_value_get_chars(const JSON_Value *_Nullable value) {
     return chars;
 }
 
-/* _Trusted: the same characters, now as a string (a pointer cast). */
-_Trusted static const char *string_from_chars(const char *__counted_by(len) p, size_t len) {
+/* __unsafe: the same characters, now as a string (a pointer cast). */
+__unsafe static const char *string_from_chars(const char *__counted_by(len) p, size_t len) {
     /* unsafe: a JSON_String has its terminator right after its characters, and nothing writes them once it is made */
     __unsafe { return __unsafe_forge_null_terminated(const char *, p); }
 }
@@ -2504,19 +2518,17 @@ int json_boolean(const JSON_Value *_Nullable value) {
 }
 
 void json_set_allocation_functions(JSON_Malloc_Function malloc_fun, JSON_Free_Function free_fun) {
-    /* unsafe: settings, set before other calls (parson.h says so) */
-    __unsafe {
-        settings.malloc_hook = malloc_fun;
-        settings.free_hook = free_fun;
-    }
+    /* settings is '__unsafe': set before other calls (parson.h says so) */
+    settings.malloc_hook = malloc_fun;
+    settings.free_hook = free_fun;
 }
 
 void json_set_escape_slashes(int escape_slashes) {
-    __unsafe { settings.escape_slashes = escape_slashes; } /* unsafe: as above */
+    settings.escape_slashes = escape_slashes; /* as above */
 }
 
-/* _Trusted: frees the '_Unchecked' old format: our copy, and no longer reachable when the hook is called. */
-_Trusted static void replace_float_format(char *_Owned _Nullable __null_terminated format) {
+/* __unsafe: frees the '_Unchecked' old format: our copy, and no longer reachable when the hook is called. */
+__unsafe static void replace_float_format(char *_Owned _Nullable __null_terminated format) {
     char *_Unchecked _Nullable __null_terminated old = settings.float_format;
     settings.float_format = format;
     release_string(old);
@@ -2531,5 +2543,5 @@ void json_set_float_serialization_format(const char *_Nullable format _Noescape)
 }
 
 void json_set_number_serialization_function(JSON_Number_Serialization_Function _Nullable func) {
-    __unsafe { settings.number_hook = func; } /* unsafe: as above */
+    settings.number_hook = func; /* as above */
 }

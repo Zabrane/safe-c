@@ -39,6 +39,11 @@
 /* Safe C: the bounds marks below (__counted_by, _Nullable). For other
    compilers safec.h defines them as nothing. */
 #include "safec.h"
+/* Its declarations of the plain C files' functions (zunported.h) are
+   contracts Safe C believes: this is also their types file. */
+#ifdef __SAFE_C__
+#pragma clang safe_c types
+#endif
 #include "zunported.h"
 
 #ifdef __cplusplus
@@ -126,13 +131,18 @@ typedef struct gz_header_s {
     int     xflags;     /* extra flags (not used when writing a gzip file) */
     int     os;         /* operating system */
     Bytef   *_Nullable __counted_by_or_null(extra_max) extra; /* pointer to extra field or Z_NULL if none
-                           (Safe C: holds extra_max bytes, as when reading) */
+                           (Safe C: holds extra_max bytes, as when reading;
+                           when writing, deflate checks extra_len against
+                           extra_max if extra_max is not 0) */
     uInt    extra_len;  /* extra field length (valid if extra != Z_NULL) */
     uInt    extra_max;  /* space at extra (only when reading header) */
     Bytef   *_Nullable __counted_by_or_null(name_max) name; /* pointer to zero-terminated file name or Z_NULL */
     uInt    name_max;   /* space at name (only when reading header) */
     Bytef   *_Nullable __counted_by_or_null(comm_max) comment; /* pointer to zero-terminated comment or Z_NULL */
-    uInt    comm_max;   /* space at comment (only when reading header) */
+    uInt    comm_max;   /* space at comment (only when reading header;
+                           Safe C: when writing, deflate looks for the 0 that
+                           ends name and comment only within name_max and
+                           comm_max if they are not 0) */
     int     hcrc;       /* true if there was or will be a header crc */
     int     done;       /* true when done reading gzip header (not used
                            when writing a gzip file) */
@@ -622,7 +632,7 @@ ZEXTERN int ZEXPORT deflateInit2(z_streamp strm,
 */
 
 ZEXTERN int ZEXPORT deflateSetDictionary(z_streamp strm,
-                                         const Bytef *dictionary,
+                                         const Bytef *_Nullable __counted_by(dictLength) dictionary,
                                          uInt  dictLength);
 /*
      Initializes the compression dictionary from the given byte sequence
@@ -666,8 +676,8 @@ ZEXTERN int ZEXPORT deflateSetDictionary(z_streamp strm,
 */
 
 ZEXTERN int ZEXPORT deflateGetDictionary(z_streamp strm,
-                                         Bytef *dictionary,
-                                         uInt  *dictLength);
+                                         Bytef *_Nullable dictionary,
+                                         uInt  *_Nullable dictLength);
 /*
      Returns the sliding dictionary being maintained by deflate.  dictLength is
    set to the number of bytes in the dictionary, and that many bytes are copied
@@ -790,8 +800,8 @@ ZEXTERN z_size_t ZEXPORT deflateBound_z(z_streamp strm, z_size_t sourceLen);
 */
 
 ZEXTERN int ZEXPORT deflatePending(z_streamp strm,
-                                   unsigned *pending,
-                                   int *bits);
+                                   unsigned *_Nullable pending,
+                                   int *_Nullable bits);
 /*
      deflatePending() returns the number of bytes and bits of output that have
    been generated, but not yet provided in the available output.  The bytes not
@@ -808,7 +818,7 @@ ZEXTERN int ZEXPORT deflatePending(z_streamp strm,
  */
 
 ZEXTERN int ZEXPORT deflateUsed(z_streamp strm,
-                                int *bits);
+                                int *_Nullable bits);
 /*
      deflateUsed() returns in *bits the most recent number of deflate bits used
    in the last byte when flushing to a byte boundary. The result is in 1..8, or
@@ -837,7 +847,7 @@ ZEXTERN int ZEXPORT deflatePrime(z_streamp strm,
 */
 
 ZEXTERN int ZEXPORT deflateSetHeader(z_streamp strm,
-                                     gz_headerp head);
+                                     gz_headerp _Nullable head);
 /*
      deflateSetHeader() provides gzip header information for when a gzip
    stream is requested by deflateInit2().  deflateSetHeader() may be called

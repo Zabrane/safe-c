@@ -25,3 +25,11 @@ int same(const char *a, const char *b) { return strcoll(a, b); }
 long num(const char *s) { return strtol(s, NULL, 10); }
 
 long when_utc(struct tm *t) { return (long)timegm(t) + (long)mktime(t); }
+// The SDK marks these unavailable and names the replacement: that one error
+// is the only one, not also "unchecked" and "drops its bounds".
+#include <stdio.h>
+void copy(char *__counted_by(8) b, const char *s) {
+  strcpy(b, s); // expected-error {{'strcpy' is unavailable}}
+  sprintf(b, "%s", s); // expected-error {{'sprintf' is unavailable}}
+  // expected-note@* 2 {{marked unavailable here}}
+}

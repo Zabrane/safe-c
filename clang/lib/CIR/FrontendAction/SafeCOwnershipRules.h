@@ -41,23 +41,10 @@ inline bool ownedAtEveryLevel(QualType T) {
 // header can give its own: see attrContract.
 //===----------------------------------------------------------------------===//
 
-enum class Lib {
-  None,
-  Frees,        // takes the owner in the first argument
-  Owner,        // returns a new owner
-  ZeroedOwner,  // the same, zero-filled
-  Reads,        // accesses memory during the call only, returns no pointer
-  InsideFirst,  // the same, and the result is null or inside the first argument
-  InsideSecond, // the same, the second
-  Callback,     // reads, and calls the function it is given during the call or,
-                // when that takes no pointer, at any time
-  EndOut,       // reads, and sets *arg 2 to null or inside the first argument
-  OwnerOut,     // reads, and sets *arg 1 to a new owner, or null, or not at all
-  Reallocs,     // takes the owner in the first argument, returns a new one
-  Stops,        // never returns
-  Static, // returns a pointer to storage that lives as long as the program
-  UntilNextCall // returns a pointer into storage a later call may change
-};
+using safec::Lib;
+using safec::libName;
+using safec::libraryContract;
+using safec::errnoFunction;
 
 //===----------------------------------------------------------------------===//
 // Checks on declarations, for a whole file
@@ -75,12 +62,26 @@ public:
   /// 'malloc(dealloc, index)' (glibc's headers use it) and Clang's
   /// 'ownership_returns/takes/holds'. Owner sets who may free the result;
   /// Frees sets the argument freed and its family.
+  /// '_Until_next_call': the result points into storage the library may
+  /// change at its next call, as getenv's does (the compiler's own table says
+  /// so for the C library; this says it for any other).
+  static bool untilNextCall(const FunctionDecl *F) {
+    return F && llvm::any_of(F->redecls(), [](const FunctionDecl *D) {
+             return llvm::any_of(D->specific_attrs<AnnotateAttr>(),
+                                 [](const AnnotateAttr *A) {
+                                   return A->getAnnotation() ==
+                                          "safec_until_next_call";
+                                 });
+           });
+  }
   Lib attrContract(const FunctionDecl *F, unsigned &Arg,
                    SmallVectorImpl<std::string> &Closers, std::string &Family) {
     // Clang's ownership attributes name a family; "malloc" is free's.
     auto Fam = [](StringRef M) {
       return M == "malloc" ? std::string("free") : M.str();
     };
+    if (untilNextCall(F))
+      return Lib::UntilNextCall;
     bool Takes = false;
     for (const FunctionDecl *D : F->redecls()) {
       for (const auto *A : D->specific_attrs<RestrictAttr>())
@@ -131,12 +132,47 @@ public:
   }
   std::optional<llvm::DenseMap<const FunctionDecl *, unsigned>> Deallocs;
 
-  bool trusted(const FunctionDecl *FD) const {
-    for (const FunctionDecl *R : FD->redecls())
-      for (const auto *A : R->specific_attrs<AnnotateAttr>())
-        if (A->getAnnotation() == "safec_trusted")
-          return true;
-    return false;
+  /// '__unsafe' functions some other check relied on being '__unsafe' (a
+  /// signal handler that calls more than 'write' and '_exit').
+  llvm::SmallPtrSet<const FunctionDecl *, 4> ReliesOnUnsafe;
+  /// While set, errors are counted here instead of reported: the trial run
+  /// that decides whether an '__unsafe' function needed ownership turned off.
+  unsigned *Counting = nullptr;
+
+  /// Marked '__unsafe' ([[clang::suppress("safe-c")]]) on the function.
+  static bool unsafeFunction(const FunctionDecl *FD) {
+    return llvm::any_of(FD->redecls(), [](const FunctionDecl *R) {
+      return llvm::any_of(
+          R->specific_attrs<SuppressAttr>(), [](const SuppressAttr *A) {
+            return llvm::is_contained(A->diagnosticIdentifiers(), "safe-c");
+          });
+    });
+  }
+  /// An attribute Sema allows only on an '__unsafe' function. Such a
+  /// function's '__unsafe' may be there for the attribute alone, so it keeps
+  /// its ownership checks (an audited hot loop, a lock's own acquire, code
+  /// that runs before the startup checks).
+  static bool needsUnsafeForAttribute(const FunctionDecl *FD) {
+    return llvm::any_of(FD->redecls(), [](const FunctionDecl *R) {
+      return R->hasAttr<NoSanitizeAttr>() ||
+             R->hasAttr<NoThreadSafetyAnalysisAttr>() ||
+             R->hasAttr<ConstructorAttr>() || R->hasAttr<DestructorAttr>();
+    });
+  }
+  /// The ownership checks skip the body: the function is '__unsafe' and its
+  /// callers are held to its signature.
+  static bool trusted(const FunctionDecl *FD) {
+    return unsafeFunction(FD) && !needsUnsafeForAttribute(FD);
+  }
+  /// What only an '__unsafe' function's signature can promise, whatever its
+  /// body: arguments to '...' are neither freed nor kept, and an '_Empties'
+  /// owner out parameter is left null.
+  static bool signatureNeedsUnsafe(const FunctionDecl *FD) {
+    return FD->isVariadic() ||
+           llvm::any_of(FD->parameters(), [](const ParmVarDecl *P) {
+             return ownerOut(P->getType()) &&
+                    pointerKind(P->getType()) == "empties";
+           });
   }
   bool mine(const Decl *D) const {
     SourceManager &SM = Ctx.getSourceManager();
@@ -184,10 +220,16 @@ public:
            });
   }
   void error(SourceLocation L, const Twine &Msg) {
+    if (Counting) {
+      ++*Counting;
+      return;
+    }
     DiagnosticsEngine &D = Ctx.getDiagnostics();
     D.Report(L, D.getCustomDiagID(DiagnosticsEngine::Error, "%0")) << Msg.str();
   }
   void note(SourceLocation L, const Twine &Msg) {
+    if (Counting)
+      return;
     DiagnosticsEngine &D = Ctx.getDiagnostics();
     D.Report(L, D.getCustomDiagID(DiagnosticsEngine::Note, "%0")) << Msg.str();
   }
@@ -197,11 +239,19 @@ public:
   const RecordDecl *view(QualType T) const {
     const RecordDecl *RD = T->getAsRecordDecl();
     RD = RD ? RD->getDefinition() : nullptr;
-    if (RD && mine(RD))
+    if (RD && (mine(RD) || restated(RD)))
       for (const auto *A : RD->specific_attrs<AnnotateAttr>())
         if (A->getAnnotation() == "safec_view")
           return RD;
     return nullptr;
+  }
+  /// A library struct a types file restated with its fields annotated
+  /// (mergeSafeCTypesRecord): described as fully as the program's own.
+  static bool restated(const Decl *RD) {
+    return RD && llvm::any_of(RD->specific_attrs<AnnotateAttr>(),
+                              [](const AnnotateAttr *A) {
+                                return A->getAnnotation() == "safec_types";
+                              });
   }
   static unsigned pointersIn(const RecordDecl *RD) {
     return llvm::count_if(RD->fields(), [](const FieldDecl *F) {
@@ -289,6 +339,53 @@ public:
            T->getPointeeType()->getPointeeType()->isAnyCharacterType() &&
            pointerKind(T->getPointeeType()) == "static";
   }
+  /// `T *_Owned _Nullable *p`, an owner out parameter: '*p' is an owner of the
+  /// caller's, as 'h->v' is for 'struct { T *_Owned _Nullable v; } *h'
+  /// (safe-c-lean/OUTARGS.md, rules 14 and 15).
+  static bool ownerOut(QualType T) {
+    return T->isPointerType() && T->getPointeeType()->isPointerType() &&
+           !T->getPointeeType()->getPointeeType()->isPointerType() &&
+           !T->getPointeeType()->getPointeeType()->isFunctionType() &&
+           !T->getPointeeType().isConstQualified() && isOwned(T->getPointeeType());
+  }
+  /// For '_Send': the first pointer reachable in T (through fields, nested
+  /// structs and arrays) that is neither '_Owned' nor '_Static', or null. Such
+  /// a pointer is a borrow of the sending thread's memory.
+  const FieldDecl *borrowIn(QualType T, unsigned Depth = 0) const {
+    T = Ctx.getBaseElementType(T).getCanonicalType();
+    const RecordDecl *RD = T->getAsRecordDecl();
+    if (!RD || !RD->getDefinition())
+      return nullptr;
+    // Too deep to look through: say so rather than pass it (a pointer ten
+    // structs down got past, review 2026-11-29).
+    if (Depth > 8)
+      return RD->getDefinition()->field_empty()
+                 ? nullptr
+                 : *RD->getDefinition()->field_begin();
+    for (const FieldDecl *F : RD->getDefinition()->fields()) {
+      QualType FT = Ctx.getBaseElementType(F->getType());
+      if (FT->isFunctionPointerType())
+        continue;
+      if (FT->isPointerType()) {
+        StringRef K = pointerKind(FT);
+        if (K != "owned" && K != "static")
+          return F;
+        if (K == "owned")
+          if (const FieldDecl *In = borrowIn(FT->getPointeeType(), Depth + 1))
+            return In;
+        continue;
+      }
+      if (const FieldDecl *In = borrowIn(FT, Depth + 1))
+        return In;
+    }
+    return nullptr;
+  }
+  static bool sends(const ParmVarDecl *P) {
+    for (const auto *A : P->specific_attrs<AnnotateAttr>())
+      if (A->getAnnotation() == "safec_send")
+        return true;
+    return false;
+  }
   static const FunctionProtoType *pointedProto(QualType T) {
     return T->isFunctionPointerType()
                ? T->getPointeeType()->getAs<FunctionProtoType>()
@@ -324,6 +421,18 @@ public:
         Called.insert(C->getCallee()->IgnoreParenImpCasts());
         return true;
       }
+      // A compound literal in a global's initializer is a global with no
+      // name, which any thread can change (review 2026-11-29: a 'const'
+      // table pointing at '(long[1]){0}').
+      bool VisitCompoundLiteralExpr(CompoundLiteralExpr *E) {
+        if (E->isFileScope() &&
+            !R.Ctx.getBaseElementType(E->getType()).isConstQualified())
+          R.error(E->getBeginLoc(),
+                  "a compound literal outside a function is a global any thread "
+                  "can change; make its type 'const', or name it as a global "
+                  "that is '_Thread_local', '_Atomic' or '_Guarded_by(lock)'");
+        return true;
+      }
       bool VisitDeclRefExpr(DeclRefExpr *E) {
         if (Called.contains(E))
           return true;
@@ -347,6 +456,12 @@ public:
   }
   void field(const FieldDecl *F) {
     QualType T = F->getType(), E = Ctx.getBaseElementType(T);
+    // The lock checker finds a field's declaration through its struct's name;
+    // a struct with none would let guarded fields go unchecked.
+    if ((F->hasAttr<GuardedByAttr>() || F->hasAttr<PtGuardedByAttr>()) &&
+        F->getParent()->getDeclName().isEmpty())
+      error(F->getLocation(), "a guarded field in a struct with no name has no rule "
+                              "yet; name the struct");
     if (view(E) || indirectView(T))
       return error(F->getLocation(),
                    "a '_View' lives only in locals and parameters; "
@@ -394,6 +509,14 @@ public:
   void global(const VarDecl *V) {
     if (V->hasInit())
       initializer(V->getInit());
+    if (safec::sharedGlobal(V))
+      error(V->getLocation(),
+            "'" + V->getNameAsString() +
+                "' can be changed by any thread, so two threads could race on "
+                "it; declare it '_Thread_local' (one per thread, the same as "
+                "now in a program with one thread), '_Atomic', "
+                "'_Guarded_by(lock)', 'const' if it never changes, or mark it "
+                "'__unsafe' if one thread sets it before the others start");
     if (!hasOwners(V->getType()) || isTable(V->getType()) ||
         isShareable(V->getType()))
       return;
@@ -448,6 +571,25 @@ public:
           "which copies its owners; fill one through a pointer");
     for (const ParmVarDecl *P : FD->parameters()) {
       QualType T = P->getType();
+      if (sends(P)) {
+        if (!T->isPointerType() || !isOwned(T))
+          Bad(P->getLocation(), "a '_Send' parameter is an '_Owned' pointer: "
+                                "what it points to moves to the other thread");
+        else if (const FieldDecl *F = borrowIn(T->getPointeeType()))
+          Bad(P->getLocation(),
+              "a '_Send' value goes to another thread, so everything it points "
+              "to must be its own; field '" + F->getNameAsString() +
+                  "' is a borrow, which this thread could free while the other "
+                  "uses it; make it '_Owned' (or '_Static' for constant data)");
+      }
+      // The checker does not yet prove a body leaves '*p' null, so only a
+      // declaration (a library's contract) or an '__unsafe' function says it.
+      if (ownerOut(T) && pointerKind(T) == "empties" && FD->hasBody() &&
+          !trusted(FD))
+        Bad(P->getLocation(),
+            "an '_Empties' owner out parameter is not yet checked in a "
+            "function body; mark the function '__unsafe', or free '*" +
+                P->getName() + "' and set it to NULL in the caller");
       if (T->isFunctionPointerType()) {
         if (!marks(pointedProto(T)))
           Bad(P->getLocation(), "this function pointer's type has no rule: its "
@@ -455,7 +597,8 @@ public:
                                 "function pointers, '...' or structs that own "
                                 "memory");
       } else if (T->isPointerType() && T->getPointeeType()->isPointerType() &&
-                 !pointsToUnchecked(T) && !pointsToStatic(T) && !FD->isMain())
+                 !pointsToUnchecked(T) && !pointsToStatic(T) && !ownerOut(T) &&
+                 !FD->isMain())
         Bad(P->getLocation(), "a pointer to a pointer parameter has no rule; "
                               "pass the struct that holds the pointer");
       else if (T->isPointerType() && pointerKind(T) == "static" &&
@@ -485,6 +628,12 @@ public:
         Bad(P->getLocation(), "a struct that owns memory is passed by value, "
                               "which copies its owners; pass a pointer");
     }
+    // A contract for a library function: the program redeclares one its
+    // system header leaves unannotated (and the compiler has no table entry
+    // for) with the annotations it lacks. That declaration is then the one
+    // calls are checked against, as for any function the program declares.
+    if (const FunctionDecl *Prev = FD->getPreviousDecl(); Prev && addsContract(FD, Prev))
+      return;
     if (const FunctionDecl *Prev = FD->getPreviousDecl())
       if (pointerKind(Prev->getReturnType()) != pointerKind(R))
         Bad(FD->getLocation(),
@@ -496,6 +645,25 @@ public:
             pointerKind(Prev->getParamDecl(I)->getType()))
           Bad(FD->getParamDecl(I)->getLocation(),
               "an earlier declaration marks this parameter differently");
+  }
+
+  /// Whether the compiler's own table gives library function N a contract.
+  bool (*BuiltInContract)(StringRef N) = nullptr;
+  bool addsContract(const FunctionDecl *FD, const FunctionDecl *Prev) const {
+    if (!mine(FD) || !Ctx.getSourceManager().isInSystemHeader(Prev->getLocation()) ||
+        !restated(FD))
+      return false;
+    if (BuiltInContract && BuiltInContract(FD->getName()))
+      return false;
+    for (const FunctionDecl *D = Prev; D; D = D->getPreviousDecl()) {
+      if (mine(D) || !pointerKind(D->getReturnType()).empty() ||
+          D->hasAttr<OwnershipAttr>() || D->hasAttr<RestrictAttr>())
+        return false;
+      for (const ParmVarDecl *P : D->parameters())
+        if (!pointerKind(P->getType()).empty())
+          return false;
+    }
+    return true;
   }
 
   struct Local {
@@ -549,10 +717,17 @@ public:
         bool Nested =
             E->isPointerType() &&
             (T->isArrayType() || E->getPointeeType()->isPointerType());
+        // A local table of string literals is the common case (usability
+        // round 2026-11-30): say the spelling that is accepted.
         if (Nested && !ownedAtEveryLevel(T))
           R.error(V->getLocation(),
-                  "this holds pointers that are not owners, "
-                  "which nothing can end when their owner does");
+                  T->isArrayType()
+                      ? "this array holds pointers that are not owners, which "
+                        "nothing can end when their owner does; a table that "
+                        "never changes (string literals, functions) is "
+                        "'static const char *const names[] = {...}'"
+                      : "this holds pointers that are not owners, which "
+                        "nothing can end when their owner does");
         return true;
       }
       bool VisitCompoundLiteralExpr(CompoundLiteralExpr *E) {
@@ -595,7 +770,7 @@ public:
           R.error(C->getExprLoc(),
                   "a pointer cast has no ownership rule; declare "
                   "the pointer with the type it has, or cast in a "
-                  "small function marked '_Trusted'");
+                  "small function marked '__unsafe'");
         return true;
       }
     } W(*this);

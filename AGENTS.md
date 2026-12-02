@@ -12,13 +12,13 @@ A change is judged by the gates below.
 1. **Soundness.** A program the compiler accepts must not have a memory error the rules claim to stop. A change that makes the
    compiler accept something it rejected before is the riskiest change there is.
 2. **Error messages.** Each error says what is wrong and what to write instead.
-3. **Cost.** Run time 0 to 7% today; keep it there.
+3. **Cost.** Run time 0 to 7% on small programs, and 0.58x to 0.97x of plain C's speed on ported libraries (see the README); a change must not make it worse.
 
 ## Scope
 
 | In scope | Out of scope |
 |---|---|
-| Fixing a hole (a program accepted with a memory error) | New language features or marks: the language is frozen ([rules.md](safe-c-docs/rules.md)) |
+| Fixing a hole (a program accepted with a memory error) | New language features or annotations: the language is frozen ([rules.md](safe-c-docs/rules.md)) |
 | Fixing a compiler crash | Anything in [later.md](safe-c-docs/later.md), unless a maintainer opens an issue for it |
 | Better error messages | Threads beyond `_Guarded_by` |
 | Wrappers in `safe-c-std` (no `__unsafe` inside) | C++ |
@@ -28,7 +28,7 @@ A change is judged by the gates below.
 | The browser playground (`playground/`) | |
 | Docs, when they say what the compiler does | |
 
-A language change (a new mark, a rule that accepts more code) starts as an issue and waits for a maintainer. An agent never decides one.
+A language change (a new annotation, a rule that accepts more code) starts as an issue and waits for a maintainer. An agent never decides one.
 
 ## Where the code is
 
@@ -38,8 +38,8 @@ A language change (a new mark, a rule that accepts more code) starts as an issue
 | `clang/lib/Sema/SafeCState.h` | Per-file state for those rules |
 | `clang/lib/Sema/SemaSafeCTags.cpp` | Tagged unions (`_Tagged_by`, `_When`): which member a read may use |
 | `clang/lib/CIR/FrontendAction/SafeCOwnership.cpp` | Ownership: use after free, double free, leaks, borrows, on ClangIR |
-| `clang/lib/CIR/FrontendAction/SafeCOwnershipRules.h` | The ownership checks on declarations (marks, library contracts), used by `SafeCOwnership.cpp` |
-| `clang/lib/Headers/safec.h` | The marks (`_Owned`, `_Nullable`, ...); `safe-c-std/safec.h` is a copy for other compilers and must stay identical |
+| `clang/lib/CIR/FrontendAction/SafeCOwnershipRules.h` | The ownership checks on declarations (annotations, library contracts), used by `SafeCOwnership.cpp` |
+| `clang/lib/Headers/safec.h` | The annotations (`_Owned`, `_Nullable`, ...); `safe-c-std/safec.h` is a copy for other compilers and must stay identical |
 | `safe-c-std/` | Safe library headers (`text.h`, `vec.h`, `json.h`, ...), programs written with them, misuse tests |
 | `safe-c-lean/` | Lean 4 model of the rules and its soundness theorem |
 | `clang/test/*/safe-c-*` | lit tests, one per rule |
@@ -53,7 +53,7 @@ New errors go in the table in `SemaSafeC.cpp` and are issued with `S.SafeCDiag(L
 ```sh
 cmake -G Ninja -S llvm -B build.noindex -DCMAKE_BUILD_TYPE=Release -DLLVM_ENABLE_ASSERTIONS=ON \
   -DLLVM_ENABLE_PROJECTS=clang -DCLANG_ENABLE_CIR=ON -DLLVM_TARGETS_TO_BUILD="AArch64;X86"
-ninja -C build.noindex clang FileCheck count not split-file llvm-lit
+ninja -C build.noindex clang FileCheck count not split-file   # llvm-lit is in build.noindex/bin already
 ```
 
 `-DCLANG_ENABLE_CIR=ON` is required: without it there is no ownership checker. The first build takes an hour or more; after that,
@@ -79,6 +79,7 @@ clang/utils/safe-c/check-all.sh lit corpus   # just these
 | `ports` | Ported libraries build and pass their own tests |
 | `headers` | The two copies of `safec.h` match |
 | `lean` | The Lean model builds, every file is imported, and no proof is skipped (`sorry`, `axiom`, ...) |
+| `races` | Thread programs Safe C accepts show no data race under ThreadSanitizer, and racy ones are rejected (and do race when built as plain C) |
 
 Run the narrowest gate while you work (one lit test: `build.noindex/bin/llvm-lit -v clang/test/Sema/safe-c-union.c`), and every
 gate before you open a pull request.

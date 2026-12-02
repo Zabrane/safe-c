@@ -3912,9 +3912,13 @@ static void RenderSCPOptions(const ToolChain &TC, const ArgList &Args,
       !EffectiveTriple.isRISCV() && !EffectiveTriple.isLoongArch())
     return;
 
+  // Safe C: a frame bigger than the guard page could step over it into
+  // another mapping; probing makes deep recursion stop at the guard.
   if (Args.hasFlag(options::OPT_fstack_clash_protection,
                    options::OPT_fno_stack_clash_protection,
-                   EffectiveTriple.isAndroid()))
+                   EffectiveTriple.isAndroid() ||
+                       Args.hasFlag(options::OPT_fsafe_c,
+                                    options::OPT_fno_safe_c, false)))
     CmdArgs.push_back("-fstack-clash-protection");
 }
 
@@ -8348,8 +8352,11 @@ void Clang::ConstructJob(Compilation &C, const JobAction &Job,
     // would win; reject the ones that undo Safe C.
     for (const Arg *A : Args.filtered(options::OPT_Xclang)) {
       StringRef V = A->getValue();
-      if (V.starts_with("-fno-bounds-safety") ||
-          V.starts_with("-fno-nullability") ||
+      // By what it turns off, not one spelling: -fno-bounds-attributes and
+      // -fno-experimental-bounds-safety are aliases (model audit 2026-11-30).
+      if ((V.starts_with("-fno-") &&
+           (V.contains("bounds") || V.contains("nullab") ||
+            V.contains("safe-c") || V.contains("ptrcheck"))) ||
           V.starts_with("-fnullability-default=") ||
           V.starts_with("-ftrivial-auto-var-init=") ||
           V.starts_with("-fno-sanitize") ||
@@ -8617,6 +8624,22 @@ void Clang::ConstructJob(Compilation &C, const JobAction &Job,
                       "overflow,shift-exponent,null,vla-bound");
     // String literals are const: writing one is undefined behavior.
     CmdArgs.push_back("-fconst-strings");
+  }
+  if (Args.hasFlag(options::OPT_fsafe_cxx, options::OPT_fno_safe_cxx, false) &&
+      types::isCXX(Input.getType())) {
+    CmdArgs.push_back("-fsafe-cxx");
+    // Hardened libc++ and bounded iterators are predefined by cc1
+    // (InitPreprocessor.cpp), where the source cannot undo them.
+    // Same integer and uninitialized-memory rules as Safe C, and the same
+    // stack probes, so a large frame cannot jump the guard page.
+    CmdArgs.push_back("-fstack-clash-protection");
+    CmdArgs.push_back("-ftrivial-auto-var-init=zero");
+    CmdArgs.push_back("-fwrapv");
+    // enum: loading a value outside an enum's range (static_cast<E>(7)).
+    CmdArgs.push_back("-fsanitize=integer-divide-by-zero,signed-integer-"
+                      "overflow,shift-exponent,null,vla-bound,enum,bool");
+    CmdArgs.push_back("-fsanitize-trap=integer-divide-by-zero,signed-integer-"
+                      "overflow,shift-exponent,null,vla-bound,enum,bool");
   }
   if (Args.hasFlag(options::OPT_fnullability_safety,
                    options::OPT_fno_nullability_safety, SafeC))

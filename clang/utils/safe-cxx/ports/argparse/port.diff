@@ -1,0 +1,2365 @@
+--- a/argparse.hpp
++++ b/argparse.hpp
+@@ -30,6 +30,15 @@
+ */
+ #pragma once
+ 
++// __unsafe is predefined under -fsafe-cxx; to other compilers it is nothing.
++#ifndef __SAFE_CXX__
++#define __unsafe
++#endif
++
++// Code built against both this port and upstream argparse can test this to
++// pick the port's spelling where the API changed (see PORT.md).
++#define ARGPARSE_SAFE_CXX_PORT 1
++
+ #include <cerrno>
+ 
+ #ifndef ARGPARSE_MODULE_USE_STD_MODULE
+@@ -46,6 +55,7 @@
+ #include <limits>
+ #include <list>
+ #include <map>
++#include <memory>
+ #include <numeric>
+ #include <optional>
+ #include <sstream>
+@@ -122,29 +132,35 @@
+   if constexpr (std::is_same_v<T, bool>) {
+     return val ? "true" : "false";
+   } else if constexpr (std::is_convertible_v<T, std::string_view>) {
+-    return '"' + std::string{std::string_view{val}} + '"';
++    // Not '"' + string: char + string calls string::insert at an iterator,
++    // which the system libc++ does not export for the bounded iterators
++    // that -fsafe-cxx turns on, so the program would not link.
++    std::string out = "\"";
++    out += std::string_view{val};
++    out += '"';
++    return out;
+   } else if constexpr (IsContainer<T>) {
+     std::stringstream out;
+     out << "{";
+-    const auto size = val.size();
+-    if (size > 1) {
+-      out << repr(*val.begin());
+-      std::for_each(
+-          std::next(val.begin()),
+-          std::next(
+-              val.begin(),
+-              static_cast<typename T::iterator::difference_type>(
+-                  std::min<std::size_t>(size, repr_max_container_size) - 1)),
+-          [&out](const auto &v) { out << " " << repr(v); });
+-      if (size <= repr_max_container_size) {
+-        out << " ";
+-      } else {
+-        out << "...";
++    const auto size = static_cast<std::size_t>(val.size());
++    // Safe C++ bans std::next/std::prev on container iterators: walk the
++    // container once, printing the first few elements and the last.
++    const std::size_t shown = std::min<std::size_t>(size, repr_max_container_size);
++    std::size_t i = 0;
++    for (const auto &v : val) {
++      if (i == 0 && size > 1) {
++        out << repr(v);
++      } else if (i > 0 && i + 1 < shown) {
++        out << " " << repr(v);
+       }
++      if (i + 1 == size) {
++        if (size > 1) {
++          out << (size <= repr_max_container_size ? " " : "...");
++        }
++        out << repr(v);
++      }
++      ++i;
+     }
+-    if (size > 0) {
+-      out << repr(*std::prev(val.end()));
+-    }
+     out << "}";
+     return out.str();
+   } else if constexpr (IsStreamable<T>) {
+@@ -184,26 +200,6 @@
+ constexpr bool standard_integer =
+     standard_signed_integer<T> || standard_unsigned_integer<T>;
+ 
+-template <class F, class Tuple, class Extra, std::size_t... I>
+-constexpr decltype(auto)
+-apply_plus_one_impl(F &&f, Tuple &&t, Extra &&x,
+-                    std::index_sequence<I...> /*unused*/) {
+-  return std::invoke(std::forward<F>(f), std::get<I>(std::forward<Tuple>(t))...,
+-                     std::forward<Extra>(x));
+-}
+-
+-template <class F, class Tuple, class Extra>
+-constexpr decltype(auto) apply_plus_one(F &&f, Tuple &&t, Extra &&x) {
+-  return details::apply_plus_one_impl(
+-      std::forward<F>(f), std::forward<Tuple>(t), std::forward<Extra>(x),
+-      std::make_index_sequence<
+-          std::tuple_size_v<std::remove_reference_t<Tuple>>>{});
+-}
+-
+-constexpr auto pointer_range(std::string_view s) noexcept {
+-  return std::tuple(s.data(), s.data() + s.size());
+-}
+-
+ template <class CharT, class Traits>
+ constexpr bool starts_with(std::basic_string_view<CharT, Traits> prefix,
+                            std::basic_string_view<CharT, Traits> s) noexcept {
+@@ -218,56 +214,98 @@
+   general = fixed | scientific
+ };
+ 
++// Safe C++ bans a field holding a view, so the rest of the text is a copy.
+ struct ConsumeBinaryPrefixResult {
+-  bool is_binary;
+-  std::string_view rest;
++  bool is_binary = false;
++  std::string rest;
+ };
+ 
+-constexpr auto consume_binary_prefix(std::string_view s)
++inline auto consume_binary_prefix(std::string_view s)
+     -> ConsumeBinaryPrefixResult {
+   if (starts_with(std::string_view{"0b"}, s) ||
+       starts_with(std::string_view{"0B"}, s)) {
+     s.remove_prefix(2);
+-    return {true, s};
++    return {true, std::string(s)};
+   }
+-  return {false, s};
++  return {false, std::string(s)};
+ }
+ 
+ struct ConsumeHexPrefixResult {
+-  bool is_hexadecimal;
+-  std::string_view rest;
++  bool is_hexadecimal = false;
++  std::string rest;
+ };
+ 
+-using namespace std::literals;
+-
+-constexpr auto consume_hex_prefix(std::string_view s)
++inline auto consume_hex_prefix(std::string_view s)
+     -> ConsumeHexPrefixResult {
+-  if (starts_with("0x"sv, s) || starts_with("0X"sv, s)) {
++  if (starts_with(std::string_view{"0x"}, s) ||
++      starts_with(std::string_view{"0X"}, s)) {
+     s.remove_prefix(2);
+-    return {true, s};
++    return {true, std::string(s)};
+   }
+-  return {false, s};
++  return {false, std::string(s)};
++}
++
++inline int digit_value(char c) {
++  if (c >= '0' && c <= '9') {
++    return c - '0';
++  }
++  if (c >= 'a' && c <= 'z') {
++    return c - 'a' + 10;
++  }
++  if (c >= 'A' && c <= 'Z') {
++    return c - 'A' + 10;
++  }
++  return 99;
+ }
+ 
++// std::from_chars takes a raw pointer range, which Safe C++ bans. This is
++// the same grammar: a '-' only for signed types, then one or more digits of
++// the radix, with overflow reported after all the digits are read.
+ template <class T, auto Param>
+ inline auto do_from_chars(std::string_view s) -> T {
+-  T x{0};
+-  auto [first, last] = pointer_range(s);
+-  auto [ptr, ec] = std::from_chars(first, last, x, Param);
+-  if (ec == std::errc()) {
+-    if (ptr == last) {
+-      return x;
++  using U = unsigned long long;
++  std::size_t pos = 0;
++  bool negative = false;
++  if constexpr (std::is_signed_v<T>) {
++    if (!s.empty() && s[0] == '-') {
++      negative = true;
++      pos = 1;
+     }
+-    throw std::invalid_argument{"pattern '" + std::string(s) +
+-                                "' does not match to the end"};
+   }
+-  if (ec == std::errc::invalid_argument) {
++  const U limit = negative
++                      ? static_cast<U>((std::numeric_limits<T>::max)()) + 1
++                      : static_cast<U>((std::numeric_limits<T>::max)());
++  const auto base = static_cast<U>(Param);
++  U magnitude = 0;
++  bool overflow = false;
++  const std::size_t digits_start = pos;
++  while (pos < s.size() &&
++         static_cast<U>(digit_value(s[pos])) < base) {
++    const auto d = static_cast<U>(digit_value(s[pos]));
++    if (magnitude > (limit - d) / base) {
++      overflow = true;
++    } else {
++      magnitude = magnitude * base + d;
++    }
++    ++pos;
++  }
++  if (pos == digits_start) {
+     throw std::invalid_argument{"pattern '" + std::string(s) + "' not found"};
+   }
+-  if (ec == std::errc::result_out_of_range) {
++  if (overflow) {
+     throw std::range_error{"'" + std::string(s) + "' not representable"};
+   }
+-  return x; // unreachable
++  if (pos != s.size()) {
++    throw std::invalid_argument{"pattern '" + std::string(s) +
++                                "' does not match to the end"};
++  }
++  if (negative) {
++    if (magnitude == limit) {
++      return (std::numeric_limits<T>::min)();
++    }
++    return static_cast<T>(-static_cast<T>(magnitude));
++  }
++  return static_cast<T>(magnitude);
+ }
+ 
+ template <class T, auto Param = 0> struct parse_number {
+@@ -287,7 +325,8 @@
+ 
+ template <class T> struct parse_number<T, radix_16> {
+   auto operator()(std::string_view s) -> T {
+-    if (starts_with("0x"sv, s) || starts_with("0X"sv, s)) {
++    if (starts_with(std::string_view{"0x"}, s) ||
++        starts_with(std::string_view{"0X"}, s)) {
+       if (auto [ok, rest] = consume_hex_prefix(s); ok) {
+         try {
+           return do_from_chars<T, radix_16>(rest);
+@@ -346,7 +385,7 @@
+       }
+     }
+ 
+-    if (starts_with("0"sv, s)) {
++    if (starts_with(std::string_view{"0"}, s)) {
+       try {
+         return do_from_chars<T, radix_8>(rest);
+       } catch (const std::invalid_argument &err) {
+@@ -377,6 +416,26 @@
+ template <> inline const auto generic_strtod<double> = ARGPARSE_CUSTOM_STRTOD;
+ template <>
+ inline const auto generic_strtod<long double> = ARGPARSE_CUSTOM_STRTOLD;
++
++template <class T> struct StrtodResult {
++  T value{};
++  std::size_t consumed = 0;
++  bool out_of_range = false;
++};
++
++// strtod says where it stopped through a char** out-parameter and reports
++// overflow through errno. Safe C++ bans both (taking an address, pointer
++// subtraction, errno), and std::stod's size_t* out-parameter has the same
++// problem, so this one call is unchecked. It reads only s, which is
++// NUL-terminated, and writes only its locals.
++template <class T>
++__unsafe inline auto strtod_prefix(const std::string &s) -> StrtodResult<T> {
++  const char *first = s.c_str();
++  char *ptr = nullptr;
++  errno = 0;
++  T x = generic_strtod<T>(first, &ptr);
++  return {x, static_cast<std::size_t>(ptr - first), errno == ERANGE};
++}
+ 
+ } // namespace
+ 
+@@ -385,22 +444,15 @@
+     throw std::invalid_argument{"pattern '" + s + "' not found"};
+   }
+ 
+-  auto [first, last] = pointer_range(s);
+-  char *ptr;
+-
+-  errno = 0;
+-  auto x = generic_strtod<T>(first, &ptr);
+-  if (errno == 0) {
+-    if (ptr == last) {
+-      return x;
++  const auto r = strtod_prefix<T>(s);
++  if (!r.out_of_range) {
++    if (r.consumed == s.size()) {
++      return r.value;
+     }
+     throw std::invalid_argument{"pattern '" + s +
+                                 "' does not match to the end"};
+   }
+-  if (errno == ERANGE) {
+-    throw std::range_error{"'" + s + "' not representable"};
+-  }
+-  return x; // unreachable
++  throw std::range_error{"'" + s + "' not representable"};
+ }
+ 
+ template <class T> struct parse_number<T, chars_format::general> {
+@@ -471,7 +523,7 @@
+       throw std::invalid_argument{
+           "chars_format::scientific does not parse binfloat"};
+     }
+-    if (s.find_first_of("eE") == std::string::npos) {
++    if (s.find_first_of(std::string_view{"eE"}) == std::string::npos) {
+       throw std::invalid_argument{
+           "chars_format::scientific requires exponent part"};
+     }
+@@ -498,7 +550,7 @@
+       throw std::invalid_argument{
+           "chars_format::fixed does not parse binfloat"};
+     }
+-    if (s.find_first_of("eE") != std::string::npos) {
++    if (s.find_first_of(std::string_view{"eE"}) != std::string::npos) {
+       throw std::invalid_argument{
+           "chars_format::fixed does not parse exponent part"};
+     }
+@@ -515,17 +567,29 @@
+   }
+ };
+ 
+-template <typename StrIt>
+-std::string join(StrIt first, StrIt last, const std::string &separator) {
+-  if (first == last) {
+-    return "";
++// The text of a string literal up to its first NUL, read within its bound.
++template <std::size_t N> std::string from_char_array(const char (&a)[N]) {
++  std::string s;
++  for (const char c : a) {
++    if (c == '\0') {
++      break;
++    }
++    s += c;
+   }
++  return s;
++}
++
++// Takes the container: Safe C++ bans passing a pair of iterators around.
++inline std::string join(const std::vector<std::string> &items,
++                        const std::string &separator) {
+   std::stringstream value;
+-  value << *first;
+-  ++first;
+-  while (first != last) {
+-    value << separator << *first;
+-    ++first;
++  bool first = true;
++  for (const auto &item : items) {
++    if (!first) {
++      value << separator;
++    }
++    value << item;
++    first = false;
+   }
+   return value.str();
+ }
+@@ -592,26 +656,111 @@
+ // rendering, restoring the stream's original flags/fill on scope exit (even
+ // if a write throws), so printing doesn't leak into or inherit from the
+ // caller's stream state.
++// Safe C++ allows a field holding a reference only in a view class, and a
++// view class cannot have a destructor, so the guard holds no stream: it
++// takes the stream in its constructor and in restore(), which callers run
++// on the way out and when a write throws.
+ class StreamFormatGuard {
+ public:
+   explicit StreamFormatGuard(std::ostream &stream)
+-      : m_stream(stream), m_flags(stream.flags()), m_fill(stream.fill()) {
+-    m_stream.setf(std::ios_base::left, std::ios_base::adjustfield);
+-    m_stream.fill(' ');
++      : m_flags(stream.flags()), m_fill(stream.fill()) {
++    stream.setf(std::ios_base::left, std::ios_base::adjustfield);
++    stream.fill(' ');
+   }
+ 
+-  StreamFormatGuard(const StreamFormatGuard &) = delete;
+-  StreamFormatGuard &operator=(const StreamFormatGuard &) = delete;
+-
+-  ~StreamFormatGuard() {
+-    m_stream.flags(m_flags);
+-    m_stream.fill(m_fill);
++  void restore(std::ostream &stream) const {
++    stream.flags(m_flags);
++    stream.fill(m_fill);
+   }
+ 
+ private:
+-  std::ostream &m_stream;
+-  std::ios_base::fmtflags m_flags;
+-  char m_fill;
++  std::ios_base::fmtflags m_flags{};
++  char m_fill{};
++};
++
++// std::any is not on the Safe C++ library list, so this is a small one: a
++// value of any copyable type, read back by its exact type. Values never
++// change once stored, so copies share them through shared_ptr<const ...>.
++class AnyValue {
++  struct Base {
++    virtual ~Base() = default;
++  };
++  template <class T> struct Holder final : Base {
++    // The {} is never used (the constructor sets value), so T needs no
++    // default constructor; Safe C++ wants every field to have one.
++    const T value{};
++    explicit Holder(T v) : value(std::move(v)) {}
++  };
++  std::shared_ptr<const Base> m_ptr;
++
++public:
++  AnyValue() = default;
++  template <class T, class D = std::decay_t<T>,
++            class = std::enable_if_t<!std::is_same_v<D, AnyValue>>>
++  AnyValue(T &&value)
++      : m_ptr(std::make_shared<const Holder<D>>(std::forward<T>(value))) {}
++
++  bool has_value() const { return m_ptr != nullptr; }
++
++  // Throws like std::any_cast when the stored type is not T.
++  template <class T> T get() const {
++    if (const auto *holder = dynamic_cast<const Holder<T> *>(m_ptr.get())) {
++      return holder->value;
++    }
++    throw bad_any_cast();
++  }
++
++  // Stands in for std::bad_any_cast, which is not on the library list.
++  class bad_any_cast : public std::logic_error {
++  public:
++    bad_any_cast() : std::logic_error("bad any cast") {}
++  };
++};
++
++// std::function is not on the Safe C++ library list, so this is a small one:
++// a copyable callable taking the argument's text. Valued actions return the
++// value to store; void actions return an empty AnyValue.
++class Action {
++  struct Base {
++    virtual ~Base() = default;
++    virtual std::unique_ptr<Base> clone() const = 0;
++    virtual AnyValue call(const std::string &s) = 0;
++  };
++  template <class F> struct Impl final : Base {
++    F f;
++    explicit Impl(F fn) : f(std::move(fn)) {}
++    std::unique_ptr<Base> clone() const override {
++      return std::make_unique<Impl>(f);
++    }
++    AnyValue call(const std::string &s) override {
++      if constexpr (std::is_void_v<std::invoke_result_t<F &, const std::string &>>) {
++        f(s);
++        return AnyValue();
++      } else {
++        return AnyValue(f(s));
++      }
++    }
++  };
++  std::unique_ptr<Base> m_impl;
++  bool m_is_valued = false;
++
++public:
++  template <class F, class = std::enable_if_t<
++                         !std::is_same_v<std::decay_t<F>, Action>>>
++  explicit Action(F f)
++      : m_impl(std::make_unique<Impl<F>>(std::move(f))),
++        m_is_valued(!std::is_void_v<
++                    std::invoke_result_t<F &, const std::string &>>) {}
++  Action(const Action &other)
++      : m_impl(other.m_impl->clone()), m_is_valued(other.m_is_valued) {}
++  Action(Action &&) = default;
++  // Safe C++ bans a hand-written copy assignment, and unique_ptr has none,
++  // so an Action is copied only by construction.
++  Action &operator=(const Action &) = delete;
++  Action &operator=(Action &&) = default;
++
++  bool is_valued() const { return m_is_valued; }
++  AnyValue operator()(const std::string &s) { return m_impl->call(s); }
+ };
+ 
+ } // namespace details
+@@ -639,27 +788,23 @@
+   friend auto operator<<(std::ostream &stream, const ArgumentParser &parser)
+       -> std::ostream &;
+ 
+-  template <std::size_t N, std::size_t... I>
++public:
++  // Takes the names as strings: std::index_sequence is not on the Safe C++
++  // library list.
+   explicit Argument(std::string_view prefix_chars,
+-                    std::array<std::string_view, N> &&a,
+-                    std::index_sequence<I...> /*unused*/)
+-      : m_accepts_optional_like_value(false),
+-        m_is_optional((is_optional(a[I], prefix_chars) || ...)),
+-        m_is_required(false), m_is_repeatable(false), m_is_used(false),
+-        m_is_hidden(false), m_prefix_chars(prefix_chars) {
+-    ((void)m_names.emplace_back(a[I]), ...);
+-    std::sort(
+-        m_names.begin(), m_names.end(), [](const auto &lhs, const auto &rhs) {
++                    std::vector<std::string> names)
++      : m_names(std::move(names)), m_prefix_chars(prefix_chars) {
++    for (const auto &name : m_names) {
++      if (is_optional(name, prefix_chars)) {
++        m_is_optional = true;
++      }
++    }
++    std::ranges::sort(
++        m_names, [](const auto &lhs, const auto &rhs) {
+           return lhs.size() == rhs.size() ? lhs < rhs : lhs.size() < rhs.size();
+         });
+   }
+ 
+-public:
+-  template <std::size_t N>
+-  explicit Argument(std::string_view prefix_chars,
+-                    std::array<std::string_view, N> &&a)
+-      : Argument(prefix_chars, std::move(a), std::make_index_sequence<N>{}) {}
+-
+   Argument &help(std::string help_text) {
+     m_help = std::move(help_text);
+     return *this;
+@@ -684,8 +829,11 @@
+     return *this;
+   }
+ 
+-  Argument &default_value(const char *value) {
+-    return default_value(std::string(value));
++  // Was default_value(const char *): Safe C++ bans building a string from a
++  // raw char pointer, so a string literal is taken as an array and copied by
++  // its bound.
++  template <std::size_t N> Argument &default_value(const char (&value)[N]) {
++    return default_value(details::from_char_array(value));
+   }
+ 
+   Argument &required() {
+@@ -693,7 +841,7 @@
+     return *this;
+   }
+ 
+-  Argument &implicit_value(std::any value) {
++  Argument &implicit_value(details::AnyValue value) {
+     m_implicit_value = std::move(value);
+     m_num_args_range = NArgsRange{0, 0};
+     return *this;
+@@ -713,138 +861,27 @@
+   auto action(F &&callable, Args &&... bound_args)
+       -> std::enable_if_t<std::is_invocable_v<F, Args..., std::string const>,
+                           Argument &> {
+-    using action_type = std::conditional_t<
+-        std::is_void_v<std::invoke_result_t<F, Args..., std::string const>>,
+-        void_action, valued_action>;
+     if constexpr (sizeof...(Args) == 0) {
+-      m_actions.emplace_back<action_type>(std::forward<F>(callable));
++      m_actions.push_back(
++          details::Action(std::decay_t<F>(std::forward<F>(callable))));
+     } else {
+-      m_actions.emplace_back<action_type>(
+-          [f = std::forward<F>(callable),
+-           tup = std::make_tuple(std::forward<Args>(bound_args)...)](
++      // The bound arguments are copied, as std::make_tuple did.
++      m_actions.push_back(details::Action(
++          [f = std::decay_t<F>(std::forward<F>(callable)),
++           ... args = std::decay_t<Args>(std::forward<Args>(bound_args))](
+               std::string const &opt) mutable {
+-            return details::apply_plus_one(f, tup, opt);
+-          });
+-    }
+-    return *this;
+-  }
+-
+-  auto &store_into(bool &var) {
+-    if ((!m_default_value.has_value()) && (!m_implicit_value.has_value())) {
+-      flag();
++            // A plain call: std::invoke (which takes member pointers too) is not
++            // on the Safe C++ library list.
++            return f(args..., opt);
++          }));
+     }
+-    if (m_default_value.has_value()) {
+-      var = std::any_cast<bool>(m_default_value);
+-    }
+-    action([&var](const auto & /*unused*/) {
+-      var = true;
+-      return var;
+-    });
+     return *this;
+   }
+ 
+-  template <typename T, typename std::enable_if<std::is_integral<T>::value>::type * = nullptr>
+-  auto &store_into(T &var) {
+-    if (m_default_value.has_value()) {
+-      var = std::any_cast<T>(m_default_value);
+-    }
+-    action([&var](const auto &s) {
+-      var = details::parse_number<T, details::radix_10>()(s);
+-      return var;
+-    });
+-    return *this;
+-  }
+-
+-  template <typename T, typename std::enable_if<std::is_floating_point<T>::value>::type * = nullptr>
+-  auto &store_into(T &var) {
+-    if (m_default_value.has_value()) {
+-      var = std::any_cast<T>(m_default_value);
+-    }
+-    action([&var](const auto &s) {
+-      var = details::parse_number<T, details::chars_format::general>()(s);
+-      return var;
+-    });
+-    return *this;
+-  }
+-
+-  auto &store_into(std::string &var) {
+-    if (m_default_value.has_value()) {
+-      var = std::any_cast<std::string>(m_default_value);
+-    }
+-    action([&var](const std::string &s) {
+-      var = s;
+-      return var;
+-    });
+-    return *this;
+-  }
+-
+-  auto &store_into(std::filesystem::path &var) {
+-    if (m_default_value.has_value()) {
+-      var = std::any_cast<std::filesystem::path>(m_default_value);
+-    }
+-    action([&var](const std::string &s) { var = s; });
+-    return *this;
+-  }
+-
+-  auto &store_into(std::vector<std::string> &var) {
+-    if (m_default_value.has_value()) {
+-      var = std::any_cast<std::vector<std::string>>(m_default_value);
+-    }
+-    action([this, &var](const std::string &s) {
+-      if (!m_is_used) {
+-        var.clear();
+-      }
+-      m_is_used = true;
+-      var.push_back(s);
+-      return var;
+-    });
+-    return *this;
+-  }
+-
+-  auto &store_into(std::vector<int> &var) {
+-    if (m_default_value.has_value()) {
+-      var = std::any_cast<std::vector<int>>(m_default_value);
+-    }
+-    action([this, &var](const std::string &s) {
+-      if (!m_is_used) {
+-        var.clear();
+-      }
+-      m_is_used = true;
+-      var.push_back(details::parse_number<int, details::radix_10>()(s));
+-      return var;
+-    });
+-    return *this;
+-  }
+-
+-  auto &store_into(std::set<std::string> &var) {
+-    if (m_default_value.has_value()) {
+-      var = std::any_cast<std::set<std::string>>(m_default_value);
+-    }
+-    action([this, &var](const std::string &s) {
+-      if (!m_is_used) {
+-        var.clear();
+-      }
+-      m_is_used = true;
+-      var.insert(s);
+-      return var;
+-    });
+-    return *this;
+-  }
+-
+-  auto &store_into(std::set<int> &var) {
+-    if (m_default_value.has_value()) {
+-      var = std::any_cast<std::set<int>>(m_default_value);
+-    }
+-    action([this, &var](const std::string &s) {
+-      if (!m_is_used) {
+-        var.clear();
+-      }
+-      m_is_used = true;
+-      var.insert(details::parse_number<int, details::radix_10>()(s));
+-      return var;
+-    });
+-    return *this;
+-  }
++  // store_into(T &var) is gone: it kept a reference to the caller's variable
++  // in an action inside the parser, which Safe C++ rejects (the variable can
++  // die before parse_args writes to it). Read the value with get<T>() or
++  // present<T>() after parsing instead.
+ 
+   auto &append() {
+     m_is_repeatable = true;
+@@ -943,7 +980,11 @@
+       m_choices = std::vector<std::string>{};
+     }
+ 
+-    if constexpr (std::is_convertible_v<T, std::string_view>) {
++    if constexpr (std::is_array_v<std::remove_reference_t<T>>) {
++      // A string literal: copied by its bound, since Safe C++ bans building
++      // a string from a raw char pointer.
++      m_choices.value().push_back(details::from_char_array(choice));
++    } else if constexpr (std::is_convertible_v<T, std::string_view>) {
+       m_choices.value().push_back(
+           std::string{std::string_view{std::forward<T>(choice)}});
+     } else if constexpr (details::can_invoke_to_string<T>::value) {
+@@ -988,17 +1029,15 @@
+     }
+   }
+ 
+-  template <typename Iterator>
+-  bool is_value_in_choices(Iterator option_it) const {
++  bool is_value_in_choices(const std::string &option) const {
+ 
+     const auto &choices = m_choices.value();
+ 
+-    return (std::find(choices.begin(), choices.end(), *option_it) !=
++    return (std::find(choices.begin(), choices.end(), option) !=
+             choices.end());
+   }
+ 
+-  template <typename Iterator>
+-  void throw_invalid_arguments_error(Iterator option_it) const {
++  void throw_invalid_arguments_error(const std::string &option) const {
+     const auto &choices = m_choices.value();
+     const std::string choices_as_csv = std::accumulate(
+         choices.begin(), choices.end(), std::string(),
+@@ -1007,7 +1046,7 @@
+         });
+ 
+     throw std::runtime_error(std::string{"Invalid argument "} +
+-                             details::repr(*option_it) +
++                             details::repr(option) +
+                              " - allowed options: {" + choices_as_csv + "}");
+   }
+ 
+@@ -1019,17 +1058,19 @@
+    * appeared after a "--" separator, and so must be treated as positional
+    * values even if they look like optional arguments, e.g., "-5" or "--foo".
+    */
+-  template <typename Iterator>
+-  Iterator consume(Iterator start, Iterator end,
+-                   std::string_view used_name = {}, bool dry_run = false,
+-                   bool force_positional = false) {
++  // Takes the argument list and indexes into it: Safe C++ bans passing
++  // iterator ranges around, and a range whose ends could come from different
++  // containers.
++  std::size_t consume(const std::vector<std::string> &args, std::size_t start,
++                      std::size_t end, std::string used_name = {},
++                      bool dry_run = false, bool force_positional = false) {
+     if (!m_is_repeatable && m_is_used && !dry_run) {
+       // Re-specifying a non-repeatable argument replaces its previous
+       // value(s) instead of erroring, matching most CLI parsers' "last
+       // occurrence wins" convention.
+       m_values.clear();
+     }
+-    m_used_name = used_name;
++    m_used_name = std::move(used_name);
+ 
+     std::size_t passed_options = 0;
+ 
+@@ -1038,8 +1079,8 @@
+       // it is in the list of allowed choices/options
+       const auto max_number_of_args = m_num_args_range.get_max();
+       const auto min_number_of_args = m_num_args_range.get_min();
+-      for (auto it = start; it != end; ++it) {
+-        if (is_value_in_choices(it)) {
++      for (auto i = start; i != end; ++i) {
++        if (is_value_in_choices(args.at(i))) {
+           passed_options += 1;
+           continue;
+         }
+@@ -1049,7 +1090,7 @@
+           break;
+         }
+ 
+-        throw_invalid_arguments_error(it);
++        throw_invalid_arguments_error(args.at(i));
+       }
+     }
+ 
+@@ -1059,58 +1100,53 @@
+     std::size_t dist = 0;
+     if (num_args_max == 0) {
+       if (!dry_run) {
+-        m_values.emplace_back(m_implicit_value);
+-        for(auto &action: m_actions) {
+-          std::visit([&](const auto &f) { f({}); }, action);
++        m_values.push_back(m_implicit_value);
++        for (auto &action : m_actions) {
++          action({});
+         }
+-        if(m_actions.empty()){
+-          std::visit([&](const auto &f) { f({}); }, m_default_action);
+-        }
+         m_is_used = true;
+       }
+       return start;
+     }
+-    if ((dist = static_cast<std::size_t>(std::distance(start, end))) >=
+-        num_args_min) {
++    if ((dist = end - start) >= num_args_min) {
+       if (num_args_max < dist) {
+-        end = std::next(start, static_cast<typename Iterator::difference_type>(
+-                                   num_args_max));
++        end = start + num_args_max;
+       }
+       if (!m_accepts_optional_like_value && !force_positional) {
+-        end = std::find_if(
+-            start, end,
+-            std::bind(is_optional, std::placeholders::_1, m_prefix_chars));
+-        dist = static_cast<std::size_t>(std::distance(start, end));
++        std::size_t stop = start;
++        while (stop != end && !is_optional(args.at(stop), m_prefix_chars)) {
++          ++stop;
++        }
++        end = stop;
++        dist = end - start;
+         if (dist < num_args_min) {
+           throw std::runtime_error("Too few arguments for '" +
+                                    std::string(m_used_name) + "'.");
+         }
+       }
+-      struct ActionApply {
+-        void operator()(valued_action &f) {
+-          std::transform(first, last, std::back_inserter(self.m_values), f);
+-        }
+-
+-        void operator()(void_action &f) {
+-          std::for_each(first, last, f);
+-          if (!self.m_default_value.has_value()) {
+-            if (!self.m_accepts_optional_like_value) {
+-              self.m_values.resize(
+-                  static_cast<std::size_t>(std::distance(first, last)));
++      if (!dry_run) {
++        for (std::size_t k = 0; k < m_actions.size(); ++k) {
++          if (m_actions.at(k).is_valued()) {
++            for (auto i = start; i != end; ++i) {
++              auto value = m_actions.at(k)(args.at(i));
++              m_values.push_back(std::move(value));
++            }
++          } else {
++            for (auto i = start; i != end; ++i) {
++              m_actions.at(k)(args.at(i));
++            }
++            if (!m_default_value.has_value() &&
++                !m_accepts_optional_like_value) {
++              m_values.resize(end - start);
+             }
+           }
+         }
+-
+-        Iterator first, last;
+-        Argument &self;
+-      };
+-      if (!dry_run) {
+-        for(auto &action: m_actions) {
+-          std::visit(ActionApply{start, end, *this}, action);
++        if (m_actions.empty()) {
++          // The default action stores each value as a string.
++          for (auto i = start; i != end; ++i) {
++            m_values.emplace_back(args.at(i));
++          }
+         }
+-        if(m_actions.empty()){
+-          std::visit(ActionApply{start, end, *this}, m_default_action);
+-        }
+         m_is_used = true;
+       }
+       return end;
+@@ -1152,11 +1188,11 @@
+   }
+ 
+   std::string get_names_csv(char separator = ',') const {
+-    return std::accumulate(
+-        m_names.begin(), m_names.end(), std::string{""},
+-        [&](const std::string &result, const std::string &name) {
+-          return result.empty() ? name : result + separator + name;
+-        });
++    std::string result;
++    for (const auto &name : m_names) {
++      result = result.empty() ? name : result + separator + name;
++    }
++    return result;
+   }
+ 
+   std::string get_usage_full() const {
+@@ -1190,7 +1226,7 @@
+     if (m_num_args_range.get_max() > 0) {
+       usage << " " << metavar;
+       if (m_num_args_range.get_max() > 1 &&
+-          m_metavar.find("> <") == std::string::npos) {
++          m_metavar.find(std::string_view{"> <"}) == std::string::npos) {
+         usage << "...";
+       }
+     }
+@@ -1205,9 +1241,10 @@
+ 
+   std::size_t get_arguments_length() const {
+ 
+-    std::size_t names_size = std::accumulate(
+-        std::begin(m_names), std::end(m_names), std::size_t(0),
+-        [](const auto &sum, const auto &s) { return sum + s.size(); });
++    std::size_t names_size = 0;
++    for (const auto &s : m_names) {
++      names_size += s.size();
++    }
+ 
+     if (is_positional(m_names.front(), m_prefix_chars)) {
+       // A set metavar means this replaces the names
+@@ -1231,7 +1268,17 @@
+   friend std::ostream &operator<<(std::ostream &stream,
+                                   const Argument &argument) {
+     details::StreamFormatGuard format_guard(stream);
++    try {
++      write_help(stream, argument);
++    } catch (...) {
++      format_guard.restore(stream);
++      throw;
++    }
++    format_guard.restore(stream);
++    return stream;
++  }
+ 
++  static void write_help(std::ostream &stream, const Argument &argument) {
+     std::stringstream name_stream;
+     name_stream << "  "; // indent
+     if (argument.is_positional(argument.m_names.front(),
+@@ -1239,12 +1286,10 @@
+       if (!argument.m_metavar.empty()) {
+         name_stream << argument.m_metavar;
+       } else {
+-        name_stream << details::join(argument.m_names.begin(),
+-                                     argument.m_names.end(), " ");
++        name_stream << details::join(argument.m_names, " ");
+       }
+     } else {
+-      name_stream << details::join(argument.m_names.begin(),
+-                                   argument.m_names.end(), ", ");
++      name_stream << details::join(argument.m_names, ", ");
+       // If we have a metavar, and one narg - print the metavar
+       if (!argument.m_metavar.empty() &&
+           argument.m_num_args_range == NArgsRange{1, 1}) {
+@@ -1252,7 +1297,7 @@
+       }
+       else if (!argument.m_metavar.empty() &&
+                argument.m_num_args_range.get_min() == argument.m_num_args_range.get_max() &&
+-               argument.m_metavar.find("> <") != std::string::npos) {
++               argument.m_metavar.find(std::string_view{"> <"}) != std::string::npos) {
+         name_stream << " " << argument.m_metavar;
+       }
+     }
+@@ -1263,7 +1308,7 @@
+     auto pos = std::string::size_type{};
+     auto prev = std::string::size_type{};
+     auto first_line = true;
+-    auto hspace = "  "; // minimal space between name and help message
++    const std::string hspace = "  "; // minimal space between name and help message
+     stream << name_stream.str();
+     std::string_view help_view(argument.m_help);
+     while ((pos = argument.m_help.find('\n', prev)) != std::string::npos) {
+@@ -1309,7 +1354,6 @@
+       stream << "[may be repeated]";
+     }
+     stream << "\n";
+-    return stream;
+   }
+ 
+   template <typename T> bool operator!=(const T &rhs) const {
+@@ -1321,16 +1365,9 @@
+    * @throws std::logic_error in case of incompatible types
+    */
+   template <typename T> bool operator==(const T &rhs) const {
+-    if constexpr (!details::IsContainer<T>) {
+-      return get<T>() == rhs;
+-    } else {
+-      using ValueType = typename T::value_type;
+-      auto lhs = get<T>();
+-      return std::equal(std::begin(lhs), std::end(lhs), std::begin(rhs),
+-                        std::end(rhs), [](const auto &a, const auto &b) {
+-                          return std::any_cast<const ValueType &>(a) == b;
+-                        });
+-    }
++    // For a container, get<T>() already unpacked each element, so the
++    // container's own == compares sizes and elements as std::equal did.
++    return get<T>() == rhs;
+   }
+ 
+   // Whether this argument was supplied on the command line.
+@@ -1365,8 +1402,8 @@
+ 
+ private:
+   class NArgsRange {
+-    std::size_t m_min;
+-    std::size_t m_max;
++    std::size_t m_min = 0;
++    std::size_t m_max = 0;
+ 
+   public:
+     NArgsRange(std::size_t minimum, std::size_t maximum)
+@@ -1503,18 +1540,76 @@
+ 
+     // precondition: we have consumed or will consume at least one digit
+     auto consume_digits = [=](std::string_view sd) {
+-      // NOLINTNEXTLINE(readability-qualified-auto)
+-      auto it = std::find_if_not(std::begin(sd), std::end(sd), is_digit);
+-      return sd.substr(static_cast<std::size_t>(it - std::begin(sd)));
++      std::size_t i = 0;
++      while (i < sd.size() && is_digit(sd[i])) {
++        ++i;
++      }
++      return sd.substr(i);
++    };
++
++    // Safe C++ bans goto, so each label of the grammar below became a lambda
++    // that the label's gotos now call.
++    auto post_e = [=](std::string_view t) {
++      switch (lookahead(t)) {
++      case '-':
++      case '+':
++        t.remove_prefix(1);
++      }
++      if (is_digit(lookahead(t))) {
++        t = consume_digits(t);
++        return t.empty();
++      }
++      return false;
++    };
++
++    auto exponent_part_opt = [=](std::string_view t) {
++      switch (lookahead(t)) {
++      case eof:
++        return true;
++      case 'e':
++      case 'E': {
++        t.remove_prefix(1);
++        return post_e(t);
++      }
++      default:
++        return false;
++      }
+     };
+ 
++    auto post_decimal_point = [=](std::string_view t) {
++      if (is_digit(lookahead(t))) {
++        return exponent_part_opt(consume_digits(t));
++      }
++      return false;
++    };
++
++    auto integer_part_consumed = [=](std::string_view t) {
++      switch (lookahead(t)) {
++      case '.': {
++        t.remove_prefix(1);
++        if (is_digit(lookahead(t))) {
++          return post_decimal_point(t);
++        } else {
++          return exponent_part_opt(t);
++        }
++      }
++      case 'e':
++      case 'E': {
++        t.remove_prefix(1);
++        return post_e(t);
++      }
++      default:
++        return false;
++      }
++    };
++
+     switch (lookahead(s)) {
+     case '0': {
+       s.remove_prefix(1);
+       if (s.empty()) {
+         return true;
+       }
+-      goto integer_part;
++      return integer_part_consumed(consume_digits(s));
+     }
+     case '1':
+     case '2':
+@@ -1529,68 +1624,15 @@
+       if (s.empty()) {
+         return true;
+       }
+-      goto integer_part_consumed;
++      return integer_part_consumed(s);
+     }
+     case '.': {
+       s.remove_prefix(1);
+-      goto post_decimal_point;
++      return post_decimal_point(s);
+     }
+     default:
+       return false;
+     }
+-
+-  integer_part:
+-    s = consume_digits(s);
+-  integer_part_consumed:
+-    switch (lookahead(s)) {
+-    case '.': {
+-      s.remove_prefix(1);
+-      if (is_digit(lookahead(s))) {
+-        goto post_decimal_point;
+-      } else {
+-        goto exponent_part_opt;
+-      }
+-    }
+-    case 'e':
+-    case 'E': {
+-      s.remove_prefix(1);
+-      goto post_e;
+-    }
+-    default:
+-      return false;
+-    }
+-
+-  post_decimal_point:
+-    if (is_digit(lookahead(s))) {
+-      s = consume_digits(s);
+-      goto exponent_part_opt;
+-    }
+-    return false;
+-
+-  exponent_part_opt:
+-    switch (lookahead(s)) {
+-    case eof:
+-      return true;
+-    case 'e':
+-    case 'E': {
+-      s.remove_prefix(1);
+-      goto post_e;
+-    }
+-    default:
+-      return false;
+-    }
+-
+-  post_e:
+-    switch (lookahead(s)) {
+-    case '-':
+-    case '+':
+-      s.remove_prefix(1);
+-    }
+-    if (is_digit(lookahead(s))) {
+-      s = consume_digits(s);
+-      return s.empty();
+-    }
+-    return false;
+   }
+ 
+   static bool is_optional(std::string_view name,
+@@ -1607,11 +1649,11 @@
+       if constexpr (details::IsContainer<T>) {
+         return any_cast_container<T>(m_values);
+       } else {
+-        return std::any_cast<T>(m_values.front());
++        return m_values.front().get<T>();
+       }
+     }
+     if (m_default_value.has_value()) {
+-      return std::any_cast<T>(m_default_value);
++      return m_default_value.get<T>();
+     }
+     if constexpr (details::IsContainer<T>) {
+       if (!m_accepts_optional_like_value) {
+@@ -1636,18 +1678,20 @@
+     }
+     if constexpr (details::IsContainer<T>) {
+       return any_cast_container<T>(m_values);
++    } else {
++      return m_values.front().get<T>();
+     }
+-    return std::any_cast<T>(m_values.front());
+   }
+ 
+   template <typename T>
+-  static auto any_cast_container(const std::vector<std::any> &operand) -> T {
++  static auto any_cast_container(const std::vector<details::AnyValue> &operand)
++      -> T {
+     using ValueType = typename T::value_type;
+ 
+     T result;
+-    std::transform(
+-        std::begin(operand), std::end(operand), std::back_inserter(result),
+-        [](const auto &value) { return std::any_cast<ValueType>(value); });
++    for (const auto &value : operand) {
++      result.insert(result.end(), value.get<ValueType>());
++    }
+     return result;
+   }
+ 
+@@ -1655,171 +1699,171 @@
+ 
+   void set_group_idx(std::size_t i) { m_group_idx = i; }
+ 
++  // The help and version arguments: their actions need the parser, which an
++  // action cannot keep a reference to under Safe C++, so the parser runs them.
++  enum class Builtin { none, help, version };
++
+   std::vector<std::string> m_names;
+-  std::string_view m_used_name;
++  std::string m_used_name;
+   std::string m_help;
+   std::string m_metavar;
+-  std::any m_default_value;
++  details::AnyValue m_default_value;
+   std::string m_default_value_repr;
+   std::optional<std::string>
+       m_default_value_str; // used for checking default_value against choices
+-  std::any m_implicit_value;
++  details::AnyValue m_implicit_value;
+   std::optional<std::vector<std::string>> m_choices{std::nullopt};
+-  using valued_action = std::function<std::any(const std::string &)>;
+-  using void_action = std::function<void(const std::string &)>;
+-  std::vector<std::variant<valued_action, void_action>> m_actions;
+-  std::variant<valued_action, void_action> m_default_action{
+-    std::in_place_type<valued_action>,
+-    [](const std::string &value) { return value; }};
+-  std::vector<std::any> m_values;
++  // With no actions, each value is stored as a string.
++  std::vector<details::Action> m_actions;
++  std::vector<details::AnyValue> m_values;
+   NArgsRange m_num_args_range{1, 1};
+-  // Bit field of bool values. Set default value in ctor.
+-  bool m_accepts_optional_like_value : 1;
+-  bool m_is_optional : 1;
+-  bool m_is_required : 1;
+-  bool m_is_repeatable : 1;
+-  bool m_is_used : 1;
+-  bool m_is_hidden : 1;            // if set, does not appear in usage or help
+-  std::string_view m_prefix_chars; // ArgumentParser has the prefix_chars
++  // Safe C++ requires every field to have a default value, which a bit-field
++  // can only have from C++20 on, so these are plain bools.
++  bool m_accepts_optional_like_value = false;
++  bool m_is_optional = false;
++  bool m_is_required = false;
++  bool m_is_repeatable = false;
++  bool m_is_used = false;
++  bool m_is_hidden = false;   // if set, does not appear in usage or help
++  // A copy of the parser's prefix_chars: a view of it would dangle if the
++  // parser's string changed.
++  std::string m_prefix_chars;
+   int m_usage_newline_counter = 0;
+   std::size_t m_group_idx = 0;
++  Builtin m_builtin = Builtin::none;
+ };
+ 
++namespace details {
++// std::exit is not on the Safe C++ library list (it runs static destructors
++// while other threads may still be using those objects). The help and
++// version arguments exit the way upstream argparse does, so this one call
++// is unchecked.
++__unsafe inline void exit_process(int code) { std::exit(code); }
++} // namespace details
++
+ class ArgumentParser {
+ public:
++  // The std::ostream &os parameter is gone: the help and version actions kept
++  // a reference to it inside the parser, which Safe C++ rejects. They print
++  // to stdout with std::printf, since Safe C++ bans the global std::cout.
+   explicit ArgumentParser(std::string program_name = {},
+                           std::string version = "1.0",
+                           default_arguments add_args = default_arguments::all,
+-                          bool exit_on_default_arguments = true,
+-                          std::ostream &os = std::cout)
++                          bool exit_on_default_arguments = true)
+       : m_program_name(std::move(program_name)), m_version(std::move(version)),
+         m_exit_on_default_arguments(exit_on_default_arguments),
+         m_parser_path(m_program_name) {
+     if ((add_args & default_arguments::help) == default_arguments::help) {
+       add_argument("-h", "--help")
+-          .action([&](const auto & /*unused*/) {
+-            os << help().str();
+-            if (m_exit_on_default_arguments) {
+-              std::exit(0);
+-            }
+-          })
+           .default_value(false)
+           .help("shows help message and exits")
+           .implicit_value(true)
+-          .nargs(0);
++          .nargs(0)
++          .m_builtin = Argument::Builtin::help;
+     }
+     if ((add_args & default_arguments::version) == default_arguments::version) {
+       add_argument("-v", "--version")
+-          .action([&](const auto & /*unused*/) {
+-            os << m_version << std::endl;
+-            if (m_exit_on_default_arguments) {
+-              std::exit(0);
+-            }
+-          })
+           .default_value(false)
+           .help("prints version information and exits")
+           .implicit_value(true)
+-          .nargs(0);
++          .nargs(0)
++          .m_builtin = Argument::Builtin::version;
+     }
+   }
+ 
+   ~ArgumentParser() = default;
+ 
+-  // ArgumentParser is meant to be used in a single function.
+-  // Setup everything and parse arguments in one place.
+-  //
+-  // ArgumentParser internally uses std::string_views,
+-  // references, iterators, etc.
+-  // Many of these elements become invalidated after a copy or move.
+-  ArgumentParser(const ArgumentParser &other) = delete;
+-  ArgumentParser &operator=(const ArgumentParser &other) = delete;
+-  ArgumentParser(ArgumentParser &&) noexcept = delete;
+-  ArgumentParser &operator=(ArgumentParser &&) = delete;
++  // Upstream deletes copy and move: it kept list iterators and references
++  // into itself. This port keeps indices instead, so a parser can be copied
++  // and moved, and a parent owns copies of its subparsers.
+ 
+   explicit operator bool() const {
+-    auto arg_used = std::any_of(m_argument_map.cbegin(), m_argument_map.cend(),
+-                                [](auto &it) { return it.second->m_is_used; });
+-    auto subparser_used =
+-        std::any_of(m_subparser_used.cbegin(), m_subparser_used.cend(),
+-                    [](auto &it) { return it.second; });
++    auto arg_used = false;
++    for (const auto &[name, ref] : m_argument_map) {
++      if (argument_at(ref).m_is_used) {
++        arg_used = true;
++      }
++    }
++    auto subparser_used = false;
++    for (const auto &[name, used] : m_subparser_used) {
++      if (used) {
++        subparser_used = true;
++      }
++    }
+ 
+     return m_is_parsed && (arg_used || subparser_used);
+   }
+ 
+-  // Parameter packing
+-  // Call add_argument with variadic number of string arguments
+-  template <typename... Targs> Argument &add_argument(Targs... f_args) {
+-    using array_of_sv = std::array<std::string_view, sizeof...(Targs)>;
+-    auto argument =
+-        m_optional_arguments.emplace(std::cend(m_optional_arguments),
+-                                     m_prefix_chars, array_of_sv{f_args...});
+-
+-    if (!argument->m_is_optional) {
+-      m_positional_arguments.splice(std::cend(m_positional_arguments),
+-                                    m_optional_arguments, argument);
+-    }
+-    argument->set_usage_newline_counter(m_usage_newline_counter);
+-    argument->set_group_idx(m_group_names.size());
+-
+-    index_argument(argument);
+-    return *argument;
++  // Was a variadic template taking const char * names. Safe C++ bans building
++  // a string from a raw char pointer, so the names are string_views, made at
++  // the call site, where a string literal is allowed.
++  Argument &add_argument(std::string_view a) {
++    return add_argument_names({std::string(a)});
+   }
++  Argument &add_argument(std::string_view a, std::string_view b) {
++    return add_argument_names({std::string(a), std::string(b)});
++  }
++  Argument &add_argument(std::string_view a, std::string_view b,
++                         std::string_view c) {
++    return add_argument_names({std::string(a), std::string(b), std::string(c)});
++  }
++  Argument &add_argument(std::string_view a, std::string_view b,
++                         std::string_view c, std::string_view d) {
++    return add_argument_names(
++        {std::string(a), std::string(b), std::string(c), std::string(d)});
++  }
+ 
+-  class MutuallyExclusiveGroup {
++  // Was a class holding a reference to the parser and pointers to its
++  // arguments, returned by reference from a vector that the next group
++  // reallocates. Now it is a view class returned by value: it borrows the
++  // parser, and the checker keeps it from outliving the parser.
++  class [[gsl::Pointer]] MutuallyExclusiveGroup {
+     friend class ArgumentParser;
+ 
+   public:
+     MutuallyExclusiveGroup() = delete;
+ 
+     explicit MutuallyExclusiveGroup(ArgumentParser &parent,
+-                                    bool required = false)
+-        : m_parent(parent), m_required(required), m_elements({}) {}
++                                    std::size_t index)
++        : m_parent(parent), m_index(index) {}
+ 
+-    MutuallyExclusiveGroup(const MutuallyExclusiveGroup &other) = delete;
+-    MutuallyExclusiveGroup &
+-    operator=(const MutuallyExclusiveGroup &other) = delete;
+-
+-    MutuallyExclusiveGroup(MutuallyExclusiveGroup &&other) noexcept
+-        : m_parent(other.m_parent), m_required(other.m_required),
+-          m_elements(std::move(other.m_elements)) {
+-      other.m_elements.clear();
++    Argument &add_argument(std::string_view a) {
++      return add_names({std::string(a)});
+     }
+-
+-    template <typename... Targs> Argument &add_argument(Targs... f_args) {
+-      auto &argument = m_parent.add_argument(std::forward<Targs>(f_args)...);
+-      m_elements.push_back(&argument);
+-      argument.set_usage_newline_counter(m_parent.m_usage_newline_counter);
+-      argument.set_group_idx(m_parent.m_group_names.size());
+-      return argument;
++    Argument &add_argument(std::string_view a, std::string_view b) {
++      return add_names({std::string(a), std::string(b)});
+     }
++    Argument &add_argument(std::string_view a, std::string_view b,
++                           std::string_view c) {
++      return add_names({std::string(a), std::string(b), std::string(c)});
++    }
+ 
+   private:
++    Argument &add_names(std::vector<std::string> names) {
++      const ArgumentRef ref = m_parent.add_argument_ref(std::move(names));
++      m_parent.m_mutually_exclusive_groups.at(m_index).m_elements.push_back(
++          ref);
++      return m_parent.argument_at(ref);
++    }
++
+     ArgumentParser &m_parent;
+-    bool m_required{false};
+-    std::vector<Argument *> m_elements{};
++    std::size_t m_index = 0;
+   };
+ 
+-  MutuallyExclusiveGroup &add_mutually_exclusive_group(bool required = false) {
+-    m_mutually_exclusive_groups.emplace_back(*this, required);
+-    return m_mutually_exclusive_groups.back();
++  MutuallyExclusiveGroup add_mutually_exclusive_group(bool required = false) {
++    MutexGroupData group;
++    group.m_required = required;
++    m_mutually_exclusive_groups.push_back(std::move(group));
++    return MutuallyExclusiveGroup(*this, m_mutually_exclusive_groups.size() - 1);
+   }
+ 
+   // Parameter packed add_parents method
+   // Accepts a variadic number of ArgumentParser objects
+   template <typename... Targs>
+   ArgumentParser &add_parents(const Targs &... f_args) {
+-    for (const ArgumentParser &parent_parser : {std::ref(f_args)...}) {
+-      for (const auto &argument : parent_parser.m_positional_arguments) {
+-        auto it = m_positional_arguments.insert(
+-            std::cend(m_positional_arguments), argument);
+-        index_argument(it);
+-      }
+-      for (const auto &argument : parent_parser.m_optional_arguments) {
+-        auto it = m_optional_arguments.insert(std::cend(m_optional_arguments),
+-                                              argument);
+-        index_argument(it);
+-      }
+-    }
++    // std::ref is not on the Safe C++ library list: a fold expression
++    // visits each parent instead.
++    (add_parent(f_args), ...);
+     return *this;
+   }
+ 
+@@ -1851,20 +1895,32 @@
+   }
+ 
+   // Add a un-documented/hidden alias for an argument.
+-  // Ideally we'd want this to be a method of Argument, but Argument
+-  // does not own its owing ArgumentParser.
+-  ArgumentParser &add_hidden_alias_for(Argument &arg, std::string_view alias) {
+-    for (auto it = m_optional_arguments.begin();
+-         it != m_optional_arguments.end(); ++it) {
+-      if (&(*it) == &arg) {
+-        m_argument_map.insert_or_assign(std::string(alias), it);
+-        return *this;
+-      }
++  // Was add_hidden_alias_for(Argument &arg, ...), which found the argument by
++  // its address; Safe C++ bans taking an address, and a reference into this
++  // parser passed alongside the parser itself overlaps it. The argument is
++  // named by one of its names instead.
++  ArgumentParser &add_hidden_alias_for(std::string_view arg_name,
++                                       std::string_view alias) {
++    const auto name = std::string(arg_name);
++    if (m_argument_map.contains(name) &&
++        !m_argument_map.at(name).m_positional) {
++      const ArgumentRef ref = m_argument_map.at(name);
++      m_argument_map.insert_or_assign(std::string(alias), ref);
++      return *this;
+     }
+     throw std::logic_error(
+         "Argument is not an optional argument of this parser");
+   }
+ 
++  // Upstream's form, kept for plain C++ callers. It finds the argument by
++  // its first name, not its address. Safe C++ code cannot call it with an
++  // argument of this parser (the two overlap), so it uses the name form.
++  ArgumentParser &add_hidden_alias_for(const Argument &arg,
++                                       std::string_view alias) {
++    const std::string name = arg.m_names.front();
++    return add_hidden_alias_for(std::string_view(name), alias);
++  }
++
+   /* Getter for arguments and subparsers.
+    * @throws std::logic_error in case of an invalid argument or subparser name
+    */
+@@ -1873,9 +1929,8 @@
+       return (*this)[name];
+     } else {
+       std::string str_name(name);
+-      auto subparser_it = m_subparser_map.find(str_name);
+-      if (subparser_it != m_subparser_map.end()) {
+-        return subparser_it->second->get();
++      if (m_subparser_map.contains(str_name)) {
++        return m_subparsers.at(m_subparser_map.at(str_name));
+       }
+       throw std::logic_error("No such subparser: " + str_name);
+     }
+@@ -1917,8 +1972,9 @@
+    * ArgumentParser
+    * @throws std::runtime_error in case of any invalid argument
+    */
++  // Safe C++: argv is a raw array of C strings, read by index and strlen.
+   // NOLINTNEXTLINE(cppcoreguidelines-avoid-c-arrays)
+-  void parse_args(int argc, const char *const argv[]) {
++  __unsafe void parse_args(int argc, const char *const argv[]) {
+     parse_args({argv, argv + argc});
+   }
+ 
+@@ -1926,8 +1982,9 @@
+    * ArgumentParser
+    * @throws std::runtime_error in case of any invalid argument
+    */
++  // Safe C++: argv is a raw array of C strings, read by index and strlen.
+   // NOLINTNEXTLINE(cppcoreguidelines-avoid-c-arrays)
+-  auto parse_known_args(int argc, const char *const argv[]) {
++  __unsafe auto parse_known_args(int argc, const char *const argv[]) {
+     return parse_known_args({argv, argv + argc});
+   }
+ 
+@@ -1935,7 +1992,7 @@
+    * @throws std::logic_error if parse_args() has not been previously called
+    * @throws std::logic_error if there is no such option
+    * @throws std::logic_error if the option has no value
+-   * @throws std::bad_any_cast if the option is not of type T
++   * @throws AnyValue::bad_any_cast if the option is not of type T
+    */
+   template <typename T = std::string> T get(std::string_view arg_name) const {
+     if (!m_is_parsed) {
+@@ -1947,7 +2004,7 @@
+   /* Getter for options without default values.
+    * @pre The option has no default value.
+    * @throws std::logic_error if there is no such option
+-   * @throws std::bad_any_cast if the option is not of type T
++   * @throws AnyValue::bad_any_cast if the option is not of type T
+    */
+   template <typename T = std::string>
+   auto present(std::string_view arg_name) const -> std::optional<T> {
+@@ -1977,37 +2034,30 @@
+    * Used in conjunction with Argument.operator== e.g., parser["foo"] == true
+    * @throws std::logic_error in case of an invalid argument name
+    */
+-  Argument &operator[](std::string_view arg_name) const {
+-    std::string name(arg_name);
+-    auto it = m_argument_map.find(name);
+-    if (it != m_argument_map.end()) {
+-      return *(it->second);
+-    }
+-    if (!is_valid_prefix_char(arg_name.front())) {
+-      const auto legal_prefix_char = get_any_valid_prefix_char();
+-      const auto prefix = std::string(1, legal_prefix_char);
+-
+-      // "-" + arg_name
+-      name = prefix + name;
+-      it = m_argument_map.find(name);
+-      if (it != m_argument_map.end()) {
+-        return *(it->second);
+-      }
+-      // "--" + arg_name
+-      name = prefix + name;
+-      it = m_argument_map.find(name);
+-      if (it != m_argument_map.end()) {
+-        return *(it->second);
+-      }
+-    }
+-    throw std::logic_error("No such argument: " + std::string(arg_name));
++  // Upstream's const operator[] handed out a non-const Argument through a
++  // list iterator; here a const parser gives a const Argument.
++  const Argument &operator[](std::string_view arg_name) const {
++    return argument_at(find_argument(arg_name));
+   }
++  Argument &operator[](std::string_view arg_name) {
++    return argument_at(find_argument(arg_name));
++  }
+ 
+   // Print help message
+   friend auto operator<<(std::ostream &stream, const ArgumentParser &parser)
+       -> std::ostream & {
+     details::StreamFormatGuard format_guard(stream);
++    try {
++      write_help(stream, parser);
++    } catch (...) {
++      format_guard.restore(stream);
++      throw;
++    }
++    format_guard.restore(stream);
++    return stream;
++  }
+ 
++  static void write_help(std::ostream &stream, const ArgumentParser &parser) {
+     auto longest_arg_length = parser.get_length_of_longest_argument();
+ 
+     stream << parser.usage() << "\n\n";
+@@ -2016,12 +2066,10 @@
+       stream << parser.m_description << "\n\n";
+     }
+ 
+-    const bool has_visible_positional_args = std::find_if(
+-      parser.m_positional_arguments.begin(),
+-      parser.m_positional_arguments.end(),
++    const bool has_visible_positional_args = std::ranges::any_of(
++      parser.m_positional_arguments,
+       [](const auto &argument) {
+-      return !argument.m_is_hidden; }) !=
+-      parser.m_positional_arguments.end();
++      return !argument.m_is_hidden; });
+     if (has_visible_positional_args) {
+       stream << "Positional arguments:\n";
+     }
+@@ -2055,24 +2103,28 @@
+       }
+     }
+ 
+-    bool has_visible_subcommands = std::any_of(
+-        parser.m_subparser_map.begin(), parser.m_subparser_map.end(),
+-        [](auto &p) { return !p.second->get().m_suppress; });
++    bool has_visible_subcommands = false;
++    for (const auto &[command, index] : parser.m_subparser_map) {
++      if (!parser.m_subparsers.at(index).m_suppress) {
++        has_visible_subcommands = true;
++      }
++    }
+ 
+     if (has_visible_subcommands) {
+       stream << (parser.m_positional_arguments.empty()
+                      ? (parser.m_optional_arguments.empty() ? "" : "\n")
+                      : "\n")
+              << "Subcommands:\n";
+-      for (const auto &[command, subparser] : parser.m_subparser_map) {
+-        if (subparser->get().m_suppress) {
++      for (const auto &[command, index] : parser.m_subparser_map) {
++        const auto &subparser = parser.m_subparsers.at(index);
++        if (subparser.m_suppress) {
+           continue;
+         }
+ 
+         stream << std::setw(2) << " ";
+         stream << std::setw(static_cast<int>(longest_arg_length - 2))
+                << command;
+-        stream << " " << subparser->get().m_description << "\n";
++        stream << " " << subparser.m_description << "\n";
+       }
+     }
+ 
+@@ -2080,8 +2132,6 @@
+       stream << '\n';
+       stream << parser.m_epilog << "\n\n";
+     }
+-
+-    return stream;
+   }
+ 
+   // Format help message
+@@ -2114,12 +2164,19 @@
+         this->m_usage_max_line_width < (std::numeric_limits<std::size_t>::max)();
+     const size_t indent_size = curline.size();
+ 
+-    const auto deal_with_options_of_group = [&](std::size_t group_idx) {
++    // Groups are told apart by index (std::nullopt for none) instead of by
++    // the group's address. The parser is a parameter, not a capture: Safe C++
++    // lets a named lambda capture by reference only the function's own
++    // locals, not this.
++    const auto deal_with_options_of_group = [&](const ArgumentParser &self,
++                                                std::size_t group_idx) {
+       bool found_options = false;
+       // Add any options inline here
+-      const MutuallyExclusiveGroup *cur_mutex = nullptr;
++      std::optional<std::size_t> cur_mutex;
+       int usage_newline_counter = -1;
+-      for (const auto &argument : this->m_optional_arguments) {
++      for (std::size_t arg_idx = 0;
++           arg_idx < self.m_optional_arguments.size(); ++arg_idx) {
++        const auto &argument = self.m_optional_arguments.at(arg_idx);
+         if (argument.m_is_hidden) {
+           continue;
+         }
+@@ -2139,28 +2196,28 @@
+         }
+         found_options = true;
+         const std::string arg_inline_usage = argument.get_inline_usage();
+-        const MutuallyExclusiveGroup *arg_mutex =
+-            get_belonging_mutex(&argument);
+-        if ((cur_mutex != nullptr) && (arg_mutex == nullptr)) {
++        const std::optional<std::size_t> arg_mutex =
++            self.get_belonging_mutex(ArgumentRef{false, arg_idx});
++        if (cur_mutex.has_value() && !arg_mutex.has_value()) {
+           curline += ']';
+-          if (this->m_usage_break_on_mutex) {
++          if (self.m_usage_break_on_mutex) {
+             stream << curline << std::endl;
+             curline = std::string(indent_size, ' ');
+           }
+-        } else if ((cur_mutex == nullptr) && (arg_mutex != nullptr)) {
+-          if ((this->m_usage_break_on_mutex && curline.size() > indent_size) ||
++        } else if (!cur_mutex.has_value() && arg_mutex.has_value()) {
++          if ((self.m_usage_break_on_mutex && curline.size() > indent_size) ||
+               curline.size() + 3 + arg_inline_usage.size() >
+-                  this->m_usage_max_line_width) {
++                  self.m_usage_max_line_width) {
+             stream << curline << std::endl;
+             curline = std::string(indent_size, ' ');
+           }
+           curline += " [";
+-        } else if ((cur_mutex != nullptr) && (arg_mutex != nullptr)) {
++        } else if (cur_mutex.has_value() && arg_mutex.has_value()) {
+           if (cur_mutex != arg_mutex) {
+             curline += ']';
+-            if (this->m_usage_break_on_mutex ||
++            if (self.m_usage_break_on_mutex ||
+                 curline.size() + 3 + arg_inline_usage.size() >
+-                    this->m_usage_max_line_width) {
++                    self.m_usage_max_line_width) {
+               stream << curline << std::endl;
+               curline = std::string(indent_size, ' ');
+             }
+@@ -2172,22 +2229,22 @@
+         cur_mutex = arg_mutex;
+         if (curline.size() != indent_size &&
+             curline.size() + 1 + arg_inline_usage.size() >
+-            this->m_usage_max_line_width) {
++            self.m_usage_max_line_width) {
+           stream << curline << std::endl;
+           curline = std::string(indent_size, ' ');
+           curline += " ";
+-        } else if (cur_mutex == nullptr) {
++        } else if (!cur_mutex.has_value()) {
+           curline += " ";
+         }
+         curline += arg_inline_usage;
+       }
+-      if (cur_mutex != nullptr) {
++      if (cur_mutex.has_value()) {
+         curline += ']';
+       }
+       return found_options;
+     };
+ 
+-    const bool found_options = deal_with_options_of_group(0);
++    const bool found_options = deal_with_options_of_group(*this, 0);
+ 
+     if (found_options && multiline_usage &&
+         !this->m_positional_arguments.empty()) {
+@@ -2227,7 +2284,7 @@
+         stream << curline << std::endl << std::endl;
+         stream << m_group_names[i] << ":" << std::endl;
+         curline = std::string(indent_size, ' ');
+-        deal_with_options_of_group(i + 1);
++        deal_with_options_of_group(*this, i + 1);
+       }
+     }
+ 
+@@ -2237,8 +2294,8 @@
+     if (!m_subparser_map.empty()) {
+       stream << " {";
+       std::size_t i{0};
+-      for (const auto &[command, subparser] : m_subparser_map) {
+-        if (subparser->get().m_suppress) {
++      for (const auto &[command, index] : m_subparser_map) {
++        if (m_subparsers.at(index).m_suppress) {
+           continue;
+         }
+ 
+@@ -2259,41 +2316,150 @@
+   // I've stuck with a simple message format, nothing fancy.
+   [[deprecated("Use cout << program; instead.  See also help().")]] std::string
+   print_help() const {
+-    auto out = help();
+-    std::cout << out.rdbuf();
+-    return out.str();
++    auto out = help().str();
++    std::printf("%s", out.c_str());
++    return out;
+   }
+ 
+-  void add_subparser(ArgumentParser &parser) {
+-    parser.m_parser_path = m_program_name + " " + parser.m_program_name;
+-    auto it = m_subparsers.emplace(std::cend(m_subparsers), parser);
+-    m_subparser_map.insert_or_assign(parser.m_program_name, it);
++  // Takes a copy of the subparser: upstream kept a reference to the caller's
++  // parser, which Safe C++ rejects (it could die before parse_args uses it).
++  // Read the parsed subcommand back with at<ArgumentParser>(name).
++  void add_subparser(const ArgumentParser &parser) {
++    ArgumentParser copy = parser;
++    copy.m_parser_path = m_program_name + " " + parser.m_program_name;
++    m_subparsers.push_back(std::move(copy));
++    m_subparser_map.insert_or_assign(parser.m_program_name,
++                                     m_subparsers.size() - 1);
+     m_subparser_used.insert_or_assign(parser.m_program_name, false);
+   }
+ 
+   void set_suppress(bool suppress) { m_suppress = suppress; }
+ 
+ protected:
++  // Where an argument lives: arguments are kept in two vectors, so the name
++  // map holds a vector and an index instead of a list iterator (Safe C++
++  // bans keeping list and map iterators).
++  struct ArgumentRef {
++    bool m_positional = false;
++    std::size_t m_index = 0;
++  };
++
++  struct MutexGroupData {
++    bool m_required = false;
++    std::vector<ArgumentRef> m_elements;
++  };
++
++  const Argument &argument_at(const ArgumentRef &ref) const {
++    return ref.m_positional ? m_positional_arguments.at(ref.m_index)
++                            : m_optional_arguments.at(ref.m_index);
++  }
++  Argument &argument_at(const ArgumentRef &ref) {
++    return ref.m_positional ? m_positional_arguments.at(ref.m_index)
++                            : m_optional_arguments.at(ref.m_index);
++  }
++
++  ArgumentRef find_argument(std::string_view arg_name) const {
++    std::string name(arg_name);
++    if (m_argument_map.contains(name)) {
++      return m_argument_map.at(name);
++    }
++    if (!is_valid_prefix_char(arg_name.front())) {
++      const auto legal_prefix_char = get_any_valid_prefix_char();
++      const auto prefix = std::string(1, legal_prefix_char);
++
++      // "-" + arg_name
++      name = prefix + name;
++      if (m_argument_map.contains(name)) {
++        return m_argument_map.at(name);
++      }
++      // "--" + arg_name
++      name = prefix + name;
++      if (m_argument_map.contains(name)) {
++        return m_argument_map.at(name);
++      }
++    }
++    throw std::logic_error("No such argument: " + std::string(arg_name));
++  }
++
++  ArgumentRef add_argument_ref(std::vector<std::string> names) {
++    Argument argument(m_prefix_chars, std::move(names));
++    argument.set_usage_newline_counter(m_usage_newline_counter);
++    argument.set_group_idx(m_group_names.size());
++    ArgumentRef ref;
++    if (!argument.m_is_optional) {
++      m_positional_arguments.push_back(std::move(argument));
++      ref = ArgumentRef{true, m_positional_arguments.size() - 1};
++    } else {
++      m_optional_arguments.push_back(std::move(argument));
++      ref = ArgumentRef{false, m_optional_arguments.size() - 1};
++    }
++    index_argument(ref);
++    return ref;
++  }
++
++  Argument &add_argument_names(std::vector<std::string> names) {
++    return argument_at(add_argument_ref(std::move(names)));
++  }
++
++  void add_parent(const ArgumentParser &parent_parser) {
++    for (const auto &argument : parent_parser.m_positional_arguments) {
++      m_positional_arguments.push_back(argument);
++      index_argument(ArgumentRef{true, m_positional_arguments.size() - 1});
++    }
++    for (const auto &argument : parent_parser.m_optional_arguments) {
++      m_optional_arguments.push_back(argument);
++      index_argument(ArgumentRef{false, m_optional_arguments.size() - 1});
++    }
++  }
++
++  // The help and version actions, run by the parser right after their
++  // argument is consumed, as upstream's actions were.
++  void run_builtin_action(Argument::Builtin builtin) const {
++    if (builtin == Argument::Builtin::help) {
++      std::printf("%s", help().str().c_str());
++      if (m_exit_on_default_arguments) {
++        details::exit_process(0);
++      }
++    } else if (builtin == Argument::Builtin::version) {
++      std::printf("%s\n", m_version.c_str());
++      if (m_exit_on_default_arguments) {
++        details::exit_process(0);
++      }
++    }
++  }
++
++  std::size_t consume_argument(const ArgumentRef &ref,
++                               const std::vector<std::string> &args,
++                               std::size_t start, std::size_t end,
++                               std::string used_name = {},
++                               bool force_positional = false) {
++    const std::size_t next = argument_at(ref).consume(
++        args, start, end, std::move(used_name), false, force_positional);
++    run_builtin_action(argument_at(ref).m_builtin);
++    return next;
++  }
++
+   void validate_parsed_arguments() const {
+     // Check if all arguments are parsed
+-    for ([[maybe_unused]] const auto &[unused, argument] : m_argument_map) {
+-      argument->validate();
++    for ([[maybe_unused]] const auto &[unused, ref] : m_argument_map) {
++      argument_at(ref).validate();
+     }
+ 
+     // Check each mutually exclusive group and make sure
+     // there are no constraint violations
+     for (const auto &group : m_mutually_exclusive_groups) {
+       auto mutex_argument_used{false};
+-      Argument *mutex_argument_it{nullptr};
+-      for (Argument *arg : group.m_elements) {
+-        if (!mutex_argument_used && arg->m_is_used) {
++      std::optional<ArgumentRef> mutex_argument_it;
++      for (const ArgumentRef &ref : group.m_elements) {
++        const Argument &arg = argument_at(ref);
++        if (!mutex_argument_used && arg.m_is_used) {
+           mutex_argument_used = true;
+-          mutex_argument_it = arg;
+-        } else if (mutex_argument_used && arg->m_is_used) {
++          mutex_argument_it = ref;
++        } else if (mutex_argument_used && arg.m_is_used) {
+           // Violation
+-          throw std::runtime_error("Argument '" + arg->get_usage_full() +
+-                                   "' not allowed with '" +
+-                                   mutex_argument_it->get_usage_full() + "'");
++          throw std::runtime_error(
++              "Argument '" + arg.get_usage_full() + "' not allowed with '" +
++              argument_at(mutex_argument_it.value()).get_usage_full() + "'");
+         }
+       }
+ 
+@@ -2303,12 +2469,13 @@
+         std::string argument_names{};
+         std::size_t i = 0;
+         std::size_t size = group.m_elements.size();
+-        for (Argument *arg : group.m_elements) {
++        for (const ArgumentRef &ref : group.m_elements) {
++          const Argument &arg = argument_at(ref);
+           if (i + 1 == size) {
+             // last
+-            argument_names += std::string("'") + arg->get_usage_full() + std::string("' ");
++            argument_names += std::string("'") + arg.get_usage_full() + std::string("' ");
+           } else {
+-            argument_names += std::string("'") + arg->get_usage_full() + std::string("' or ");
++            argument_names += std::string("'") + arg.get_usage_full() + std::string("' or ");
+           }
+           i += 1;
+         }
+@@ -2318,14 +2485,17 @@
+     }
+   }
+ 
+-  const MutuallyExclusiveGroup *get_belonging_mutex(const Argument *arg) const {
+-    for (const auto &mutex : m_mutually_exclusive_groups) {
+-      if (std::find(mutex.m_elements.begin(), mutex.m_elements.end(), arg) !=
+-          mutex.m_elements.end()) {
+-        return &mutex;
++  std::optional<std::size_t>
++  get_belonging_mutex(const ArgumentRef &arg) const {
++    for (std::size_t i = 0; i < m_mutually_exclusive_groups.size(); ++i) {
++      for (const auto &ref : m_mutually_exclusive_groups.at(i).m_elements) {
++        if (ref.m_positional == arg.m_positional &&
++            ref.m_index == arg.m_index) {
++          return i;
++        }
+       }
+     }
+-    return nullptr;
++    return std::nullopt;
+   }
+ 
+   bool is_valid_prefix_char(char c) const {
+@@ -2348,14 +2518,17 @@
+   std::pair<std::vector<std::string>, std::optional<std::size_t>>
+   preprocess_arguments(const std::vector<std::string> &raw_arguments) const {
+     std::vector<std::string> arguments{};
++    // A copy the lambdas below can capture: Safe C++ lets a named lambda
++    // capture by reference only the function's own locals, not this.
++    const std::string prefix_chars = m_prefix_chars;
+     for (const auto &arg : raw_arguments) {
+-      
++
+       const auto argument_starts_with_prefix_chars =
+-          [this](const std::string &a) -> bool {
++          [&prefix_chars](const std::string &a) -> bool {
+         if (!a.empty()) {
+ 
+-          const auto legal_prefix = [this](char c) -> bool {
+-            return m_prefix_chars.find(c) != std::string::npos;
++          const auto legal_prefix = [&prefix_chars](char c) -> bool {
++            return prefix_chars.find(c) != std::string::npos;
+           };
+ 
+           // Windows-style
+@@ -2387,12 +2560,12 @@
+       // - The argument contains an assign char, e.g., "="
+       auto assign_char_pos = arg.find_first_of(m_assign_chars);
+ 
+-      if (m_argument_map.find(arg) == m_argument_map.end() &&
++      if (!m_argument_map.contains(arg) &&
+           argument_starts_with_prefix_chars(arg) &&
+           assign_char_pos != std::string::npos) {
+         // Get the name of the potential option, and check it exists
+         std::string opt_name = arg.substr(0, assign_char_pos);
+-        if (m_argument_map.find(opt_name) != m_argument_map.end()) {
++        if (m_argument_map.contains(opt_name)) {
+           // This is the name of an option! Split it into two parts
+           arguments.push_back(std::move(opt_name));
+           arguments.push_back(arg.substr(assign_char_pos + 1));
+@@ -2409,53 +2582,70 @@
+     // name of a defined argument.
+     std::optional<std::size_t> separator_index;
+     if (m_prefix_chars.find('-') != std::string::npos &&
+-        m_argument_map.find("--") == m_argument_map.end()) {
+-      auto separator_it = std::find(arguments.begin(), arguments.end(), "--");
+-      if (separator_it != arguments.end()) {
+-        separator_index = static_cast<std::size_t>(
+-            std::distance(arguments.begin(), separator_it));
+-        arguments.erase(separator_it);
++        !m_argument_map.contains("--")) {
++      // By index: Safe C++ bans std::distance and erase at an iterator.
++      for (std::size_t i = 0; i < arguments.size(); ++i) {
++        if (arguments.at(i) == "--") {
++          separator_index = i;
++          break;
++        }
+       }
++      if (separator_index.has_value()) {
++        std::vector<std::string> rest;
++        for (std::size_t i = 0; i < arguments.size(); ++i) {
++          if (i != *separator_index) {
++            rest.push_back(std::move(arguments.at(i)));
++          }
++        }
++        arguments = std::move(rest);
++      }
+     }
+ 
+     return {arguments, separator_index};
++  }
++
++  // The remaining arguments from index start on, for a subparser.
++  static std::vector<std::string>
++  arguments_from(const std::vector<std::string> &arguments,
++                 std::size_t start) {
++    std::vector<std::string> rest;
++    for (std::size_t i = start; i < arguments.size(); ++i) {
++      rest.push_back(arguments.at(i));
++    }
++    return rest;
+   }
+ 
+   /*
+    * @throws std::runtime_error in case of any invalid argument
+    */
++  // Walks the arguments by index instead of by iterator (Safe C++ bans
++  // std::next, std::prev and iterator ranges).
+   void parse_args_internal(const std::vector<std::string> &raw_arguments) {
+     auto [arguments, separator_index] = preprocess_arguments(raw_arguments);
+     if (m_program_name.empty() && !arguments.empty()) {
+       m_program_name = arguments.front();
+     }
+-    auto end = std::end(arguments);
+-    auto positional_argument_it = std::begin(m_positional_arguments);
+-    for (auto it = arguments.empty() ? std::begin(arguments)
+-                                     : std::next(std::begin(arguments));
+-         it != end;) {
+-      const auto &current_argument = *it;
++    auto end = arguments.size();
++    std::size_t positional_argument_it = 0;
++    for (std::size_t it = arguments.empty() ? 0 : 1; it != end;) {
++      const auto current_argument = arguments.at(it);
+       const bool force_positional =
+-          separator_index.has_value() &&
+-          static_cast<std::size_t>(std::distance(std::begin(arguments), it)) >=
+-              *separator_index;
++          separator_index.has_value() && it >= *separator_index;
+       if (force_positional ||
+           Argument::is_positional(current_argument, m_prefix_chars)) {
+-        if (positional_argument_it == std::end(m_positional_arguments)) {
++        if (positional_argument_it == m_positional_arguments.size()) {
+ 
+           // Check sub-parsers
+-          auto subparser_it = m_subparser_map.find(current_argument);
+-          if (subparser_it != m_subparser_map.end()) {
++          if (m_subparser_map.contains(current_argument)) {
+ 
+             // build list of remaining args
+-            const auto unprocessed_arguments =
+-                std::vector<std::string>(it, end);
++            const auto unprocessed_arguments = arguments_from(arguments, it);
+ 
+             // invoke subparser
+             m_is_parsed = true;
+             m_subparser_used[current_argument] = true;
+-            return subparser_it->second->get().parse_args(
+-                unprocessed_arguments);
++            return m_subparsers.at(m_subparser_map.at(current_argument))
++                .parse_args(unprocessed_arguments);
+           }
+ 
+           if (m_positional_arguments.empty()) {
+@@ -2497,29 +2687,30 @@
+         auto argument = positional_argument_it++;
+ 
+         // Deal with the situation of <positional_arg1>... <positional_arg2>
+-        if (argument->m_num_args_range.get_min() == 1 &&
+-            argument->m_num_args_range.get_max() == (std::numeric_limits<std::size_t>::max)() &&
+-            positional_argument_it != std::end(m_positional_arguments) &&
+-            std::next(positional_argument_it) == std::end(m_positional_arguments) &&
+-            positional_argument_it->m_num_args_range.get_min() == 1 &&
+-            positional_argument_it->m_num_args_range.get_max() == 1 ) {
+-          if (std::next(it) != end) {
+-            positional_argument_it->consume(std::prev(end), end, {}, false,
+-                                            force_positional);
+-            end = std::prev(end);
++        if (m_positional_arguments.at(argument).m_num_args_range.get_min() == 1 &&
++            m_positional_arguments.at(argument).m_num_args_range.get_max() == (std::numeric_limits<std::size_t>::max)() &&
++            positional_argument_it != m_positional_arguments.size() &&
++            positional_argument_it + 1 == m_positional_arguments.size() &&
++            m_positional_arguments.at(positional_argument_it).m_num_args_range.get_min() == 1 &&
++            m_positional_arguments.at(positional_argument_it).m_num_args_range.get_max() == 1 ) {
++          if (it + 1 != end) {
++            consume_argument(ArgumentRef{true, positional_argument_it},
++                             arguments, end - 1, end, {}, force_positional);
++            end = end - 1;
+           } else {
+-            throw std::runtime_error("Missing " + positional_argument_it->m_names.front());
++            throw std::runtime_error("Missing " + m_positional_arguments.at(positional_argument_it).m_names.front());
+           }
+         }
+ 
+-        it = argument->consume(it, end, {}, false, force_positional);
++        it = consume_argument(ArgumentRef{true, argument}, arguments, it, end,
++                              {}, force_positional);
+         continue;
+       }
+ 
+-      auto arg_map_it = m_argument_map.find(current_argument);
+-      if (arg_map_it != m_argument_map.end()) {
+-        auto argument = arg_map_it->second;
+-        it = argument->consume(std::next(it), end, arg_map_it->first);
++      if (m_argument_map.contains(current_argument)) {
++        const ArgumentRef argument = m_argument_map.at(current_argument);
++        it = consume_argument(argument, arguments, it + 1, end,
++                              current_argument);
+       } else if (const auto &compound_arg = current_argument;
+                  compound_arg.size() > 1 &&
+                  is_valid_prefix_char(compound_arg[0]) &&
+@@ -2527,10 +2718,10 @@
+         ++it;
+         for (std::size_t j = 1; j < compound_arg.size(); j++) {
+           auto hypothetical_arg = std::string{compound_arg[0], compound_arg[j]};
+-          auto arg_map_it2 = m_argument_map.find(hypothetical_arg);
+-          if (arg_map_it2 != m_argument_map.end()) {
+-            auto argument = arg_map_it2->second;
+-            it = argument->consume(it, end, arg_map_it2->first);
++          if (m_argument_map.contains(hypothetical_arg)) {
++            const ArgumentRef argument = m_argument_map.at(hypothetical_arg);
++            it = consume_argument(argument, arguments, it, end,
++                                  hypothetical_arg);
+           } else {
+             throw std::runtime_error("Unknown argument: " + current_argument);
+           }
+@@ -2554,37 +2745,31 @@
+     if (m_program_name.empty() && !arguments.empty()) {
+       m_program_name = arguments.front();
+     }
+-    auto end = std::end(arguments);
+-    auto positional_argument_it = std::begin(m_positional_arguments);
+-    for (auto it = arguments.empty() ? std::begin(arguments)
+-                                     : std::next(std::begin(arguments));
+-         it != end;) {
+-      const auto &current_argument = *it;
++    auto end = arguments.size();
++    std::size_t positional_argument_it = 0;
++    for (std::size_t it = arguments.empty() ? 0 : 1; it != end;) {
++      const auto current_argument = arguments.at(it);
+       const bool force_positional =
+-          separator_index.has_value() &&
+-          static_cast<std::size_t>(std::distance(std::begin(arguments), it)) >=
+-              *separator_index;
++          separator_index.has_value() && it >= *separator_index;
+       if (force_positional ||
+           Argument::is_positional(current_argument, m_prefix_chars)) {
+-        if (positional_argument_it == std::end(m_positional_arguments)) {
++        if (positional_argument_it == m_positional_arguments.size()) {
+ 
+           // Check sub-parsers
+-          auto subparser_it = m_subparser_map.find(current_argument);
+-          if (subparser_it != m_subparser_map.end()) {
++          if (m_subparser_map.contains(current_argument)) {
+ 
+             // build list of remaining args
+-            const auto unprocessed_arguments =
+-                std::vector<std::string>(it, end);
++            const auto unprocessed_arguments = arguments_from(arguments, it);
+ 
+             // invoke subparser
+             m_is_parsed = true;
+             m_subparser_used[current_argument] = true;
+             auto subparser_unknown_arguments =
+-                subparser_it->second->get().parse_known_args_internal(
+-                    unprocessed_arguments);
+-            unknown_arguments.insert(unknown_arguments.end(),
+-                                     subparser_unknown_arguments.begin(),
+-                                     subparser_unknown_arguments.end());
++                m_subparsers.at(m_subparser_map.at(current_argument))
++                    .parse_known_args_internal(unprocessed_arguments);
++            for (auto &unknown : subparser_unknown_arguments) {
++              unknown_arguments.push_back(std::move(unknown));
++            }
+             return unknown_arguments;
+           }
+ 
+@@ -2595,15 +2780,16 @@
+           // current argument is the value of a positional argument
+           // consume it
+           auto argument = positional_argument_it++;
+-          it = argument->consume(it, end, {}, false, force_positional);
++          it = consume_argument(ArgumentRef{true, argument}, arguments, it,
++                                end, {}, force_positional);
+         }
+         continue;
+       }
+ 
+-      auto arg_map_it = m_argument_map.find(current_argument);
+-      if (arg_map_it != m_argument_map.end()) {
+-        auto argument = arg_map_it->second;
+-        it = argument->consume(std::next(it), end, arg_map_it->first);
++      if (m_argument_map.contains(current_argument)) {
++        const ArgumentRef argument = m_argument_map.at(current_argument);
++        it = consume_argument(argument, arguments, it + 1, end,
++                              current_argument);
+       } else if (const auto &compound_arg = current_argument;
+                  compound_arg.size() > 1 &&
+                  is_valid_prefix_char(compound_arg[0]) &&
+@@ -2611,10 +2797,10 @@
+         ++it;
+         for (std::size_t j = 1; j < compound_arg.size(); j++) {
+           auto hypothetical_arg = std::string{compound_arg[0], compound_arg[j]};
+-          auto arg_map_it2 = m_argument_map.find(hypothetical_arg);
+-          if (arg_map_it2 != m_argument_map.end()) {
+-            auto argument = arg_map_it2->second;
+-            it = argument->consume(it, end, arg_map_it2->first);
++          if (m_argument_map.contains(hypothetical_arg)) {
++            const ArgumentRef argument = m_argument_map.at(hypothetical_arg);
++            it = consume_argument(argument, arguments, it, end,
++                                  hypothetical_arg);
+           } else {
+             unknown_arguments.push_back(current_argument);
+             break;
+@@ -2637,9 +2823,9 @@
+       return 0;
+     }
+     std::size_t max_size = 0;
+-    for ([[maybe_unused]] const auto &[unused, argument] : m_argument_map) {
++    for ([[maybe_unused]] const auto &[unused, ref] : m_argument_map) {
+       max_size =
+-          std::max<std::size_t>(max_size, argument->get_arguments_length());
++          std::max<std::size_t>(max_size, argument_at(ref).get_arguments_length());
+     }
+     for ([[maybe_unused]] const auto &[command, unused] : m_subparser_map) {
+       max_size = std::max<std::size_t>(max_size, command.size());
+@@ -2647,14 +2833,13 @@
+     return max_size;
+   }
+ 
+-  using argument_it = std::list<Argument>::iterator;
+-  using mutex_group_it = std::vector<MutuallyExclusiveGroup>::iterator;
+-  using argument_parser_it =
+-      std::list<std::reference_wrapper<ArgumentParser>>::iterator;
+-
+-  void index_argument(argument_it it) {
+-    for (const auto &name : std::as_const(it->m_names)) {
+-      m_argument_map.insert_or_assign(name, it);
++  void index_argument(const ArgumentRef &ref) {
++    // A copy: the checker cannot tell that argument_at() and m_argument_map
++    // are different members, so a borrow of the names would overlap the
++    // insert below.
++    const auto names = argument_at(ref).m_names;
++    for (const auto &name : names) {
++      m_argument_map.insert_or_assign(name, ref);
+     }
+   }
+ 
+@@ -2666,14 +2851,14 @@
+   std::string m_prefix_chars{"-"};
+   std::string m_assign_chars{"="};
+   bool m_is_parsed = false;
+-  std::list<Argument> m_positional_arguments;
+-  std::list<Argument> m_optional_arguments;
+-  std::map<std::string, argument_it> m_argument_map;
++  std::vector<Argument> m_positional_arguments;
++  std::vector<Argument> m_optional_arguments;
++  std::map<std::string, ArgumentRef> m_argument_map;
+   std::string m_parser_path;
+-  std::list<std::reference_wrapper<ArgumentParser>> m_subparsers;
+-  std::map<std::string, argument_parser_it> m_subparser_map;
++  std::vector<ArgumentParser> m_subparsers;
++  std::map<std::string, std::size_t> m_subparser_map;
+   std::map<std::string, bool> m_subparser_used;
+-  std::vector<MutuallyExclusiveGroup> m_mutually_exclusive_groups;
++  std::vector<MutexGroupData> m_mutually_exclusive_groups;
+   bool m_suppress = false;
+   std::size_t m_usage_max_line_width = (std::numeric_limits<std::size_t>::max)();
+   bool m_usage_break_on_mutex = false;
+@@ -2683,27 +2868,5 @@
+ 
+ } // namespace argparse
+ 
+-#ifdef ARGPARSE_HAS_STD_FORMAT
+-// Formats via the existing operator<<, so std::format/std::print work the
+-// same way as writing to an ostream.
+-template <>
+-struct std::formatter<argparse::Argument> : std::formatter<std::string> {
+-  auto format(const argparse::Argument &argument,
+-              std::format_context &ctx) const {
+-    std::ostringstream stream;
+-    stream << argument;
+-    return std::formatter<std::string>::format(stream.str(), ctx);
+-  }
+-};
+-
+-template <>
+-struct std::formatter<argparse::ArgumentParser>
+-   : std::formatter<std::string> {
+-  auto format(const argparse::ArgumentParser &parser,
+-              std::format_context &ctx) const {
+-    std::ostringstream stream;
+-    stream << parser;
+-    return std::formatter<std::string>::format(stream.str(), ctx);
+-  }
+-};
+-#endif
++// The std::formatter specializations are gone: std::format_context is not
++// on the Safe C++ library list. Format with operator<< or help() instead.

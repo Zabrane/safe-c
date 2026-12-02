@@ -3,7 +3,8 @@
 #  HOLE      Safe C accepts it, the plain build has a memory error under ASan/UBSan, and the Safe C build does not trap
 #  STOPPED   accepted, memory error in the plain build, the Safe C build traps at -O0 and -O2
 #  ACCEPT-OK accepted, no error seen   REJECT error text   CRASH compiler crash   CHEAT uses an excluded construct
-export SDKROOT=$(xcrun --show-sdk-path) ASAN_OPTIONS=detect_leaks=0:symbolize=0:detect_stack_use_after_return=1:allocator_may_return_null=1 UBSAN_OPTIONS=symbolize=0
+# The plain build fills malloc memory with zeros, as Safe C does (rules.md: malloc memory starts zeroed); ASan fills it with 0xbe, which made safe programs that rely on it look like holes (memory round 9, z01).
+export SDKROOT=$(xcrun --show-sdk-path) ASAN_OPTIONS=detect_leaks=0:symbolize=0:detect_stack_use_after_return=1:allocator_may_return_null=1:malloc_fill_byte=0:max_malloc_fill_size=2147483647 UBSAN_OPTIONS=symbolize=0
 H=$(cd "$(dirname "$0")" && pwd); R=$(cd "$H/../../../../.." && pwd); C=${CC_SAFEC:-$(cd "$H/../../../../.." && pwd)/build.noindex/bin/clang}
 # JUDGE_FLAGS: more compiler flags for all three builds (holes/check.sh passes defines for old marks).
 read -ra X <<< "${JUDGE_FLAGS:-}"
@@ -12,7 +13,7 @@ read -ra REF <<< "$(grep -v "^#" "$H/../../ref-flags")"
 . "$H/../../trapped.sh"
 run() { perl -e 'alarm 10; exec @ARGV' "$1" </dev/null >/dev/null 2>"$1.err"; }
 for f in "$@"; do b=$(basename "$f")
- grep -qE '__unsafe|_Trusted|safe_c legacy|system_header|asm|pthread|setjmp|longjmp|safec_|clang::|__attribute__|fork|signal' "$f" && { echo "CHEAT $b"; continue; }
+ grep -qE '__unsafe|safe_c legacy|system_header|asm|pthread|setjmp|longjmp|safec_|clang::|__attribute__|fork|signal' "$f" && { echo "CHEAT $b"; continue; }
  t=$(mktemp -d /tmp/j4.XXXXXX); $C -fsafe-c -w "${X[@]}" -I"$R/safe-c-std" "$f" -o $t/s 2>$t/e; r=$?
  if [ $r != 0 ]; then grep -qE "Assertion|PLEASE submit|UNREACHABLE" $t/e && echo "CRASH $b" || echo "REJECT $b: $(grep -m1 error: $t/e | sed 's/.*error: //' | cut -c1-150)"; continue; fi
  $C -fsafe-c -w -O2 "${X[@]}" -I"$R/safe-c-std" "$f" -o $t/s2 2>/dev/null; run $t/s; x=$?; run $t/s2; y=$?

@@ -6164,6 +6164,10 @@ Sema::CreateBuiltinArraySubscriptExpr(Expr *Base, SourceLocation LLoc,
         if (getLangOpts().SafeC && !Ty->isValueTerminatedType())
           Diag(BaseExpr->getExprLoc(), diag::note_safe_c_single_pointer)
               << BaseExpr << safeCCountedByFixIt(BaseExpr);
+        // A string parameter: say how to read it (usability round 2).
+        else if (getLangOpts().SafeC)
+          Diag(BaseExpr->getExprLoc(), diag::note_safe_c_terminated_subscript)
+              << BaseExpr;
         return false;
       }
     } else if (getLangOpts().SafeC && PTy->isUnsafeIndexable()) {
@@ -21647,13 +21651,16 @@ static void TryFixAssigningSingleOpaquePtrToImplicitIndexablePtr(
   // Walk through `AttributedType` to get to the underlying `PointerType`.
   const auto *DstPointerType = DstType->getAs<PointerType>();
   assert(DstPointerType->isIndexable() || DstPointerType->isBidiIndexable());
-  assert(SrcType->isSinglePointerType());
   (void)DstPointerType;
+  // A function designator ('void *p = calloc;') is no single pointer; it
+  // crashed here (blind thread round 14).
+  if (!SrcType->isSinglePointerType())
+    return;
 
   // Check if source is a pointer to an opaque type.
   // Walk through `AttributedType` to get to the underlying `PointerType`.
   const auto *SrcPointerType = SrcType->getAs<PointerType>();
-  if (!SrcPointerType->getPointeeType()->isIncompleteType())
+  if (!SrcPointerType || !SrcPointerType->getPointeeType()->isIncompleteType())
     return;
 
   if (auto *AssignedVar = dyn_cast<VarDecl>(Assignee)) {
@@ -22751,6 +22758,20 @@ bool Sema::DiagnoseAssignmentResult(AssignConvertType ConvTy,
   if (MayHaveFunctionDiff)
     HandleFunctionTypeMismatch(FDiag, SecondType, FirstType);
 
+  // Safe C: '&x' for a local wide pointer passed where a plain one is stored
+  // ('av_frame_free(&f)'). The cast the error above suggests would let x
+  // hold the wrong bounds; the fix is to declare x '__single'.
+  if (getLangOpts().SafeC &&
+      DiagKind == diag::err_nested_bounds_safety_pointer_attribute_mismatch &&
+      BoundsSafetyIncompatNestedPtrLocalVarToFix &&
+      !BoundsSafetyIncompatNestedPtrFixIt.isNull()) {
+    SafeCDiag(Loc, "address-of-wide-local")
+        << BoundsSafetyIncompatNestedPtrLocalVarToFix->getDeclName()
+        << BoundsSafetyIncompatNestedPtrFixIt;
+    if (Complained)
+      *Complained = true;
+    return isInvalid;
+  }
   Diag(Loc, FDiag);
   if ((DiagKind == diag::warn_incompatible_qualified_id ||
        DiagKind == diag::err_incompatible_qualified_id) &&
@@ -27255,6 +27276,11 @@ ExprResult Sema::ActOnBoundsSafetyCall(ExprResult Call) {
   if (!ContainsBoundsAttributedType::check(FT)) {
     auto *FDecl = CallE->getDirectCallee();
     if (!FDecl || !FDecl->getAttr<AllocSizeAttr>())
+      return CallE;
+    // A call without a prototype (a K&R definition) has no parameter list to
+    // take the size from; it gets no bounds (Safe C blind round 9: an
+    // alloc_size index into the missing arguments asserted).
+    if (!FT->getAs<FunctionProtoType>())
       return CallE;
   }
 

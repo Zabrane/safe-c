@@ -4,7 +4,7 @@
 #define _Owned [[clang::annotate_type("safec_owned")]]
 #define _Static [[clang::annotate_type("safec_static")]]
 #define _Unchecked [[clang::annotate_type("safec_unchecked")]]
-#define _Trusted __attribute__((annotate("safec_trusted")))
+#define __unsafe [[clang::suppress("safe-c")]]
 #define __single __attribute__((__single__))
 #define _Take(p) __builtin_safec_take(p)
 void free(void *_Nullable);
@@ -23,7 +23,7 @@ struct ops { int (*add)(int, int); const char *_Static name; };
 static int plus(int a, int b) { return a + b; }
 static int minus(int a, int b) { return a - b; }
 static const struct ops table[] = {{plus, "plus"}, {minus, "minus"}};
-static struct ops current = {plus, "plus"};
+static _Thread_local struct ops current = {plus, "plus"};
 int run(int i) {
   struct ops local = {minus, "minus"};
   int (*f)(int, int) = table[i].add;
@@ -43,7 +43,11 @@ static void tree_free(struct tree *_Owned _Nullable t) {
   tree_free(_Take(t->kid));
   free(t);
 }
-_Trusted int up_value(const struct tree *_Unchecked _Nullable u) { return u ? u->v : 0; }
+int up_value(const struct tree *_Unchecked _Nullable u) {
+  int v = 0;
+  __unsafe { v = u ? u->v : 0; }
+  return v;
+}
 void attach(struct tree *p, struct tree *_Owned k) {
   k->up = p;
   tree_free(_Take(p->kid));
@@ -100,7 +104,7 @@ int changes(struct lists *o, struct list *l) {
 int followed(struct tree *t) {
   struct tree *_Unchecked _Nullable up = t->up;
   if (!up) return 0;
-  return up->v; // expected-error {{an '_Unchecked' pointer is followed only inside a '_Trusted' function}}
+  return up->v; // expected-error {{an '_Unchecked' pointer is followed only inside '__unsafe'}}
 }
 void laundered(struct tree *t) {
   struct tree *_Nullable up = t->up; // expected-error {{an '_Unchecked' pointer is followed only}}

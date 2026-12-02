@@ -11,8 +11,9 @@
 //===----------------------------------------------------------------------===//
 
 #include "DynamicCountPointerAssignmentAnalysis.h"
-#include "TreeTransform.h"
 #include "SafeCState.h"
+#include "SemaSafeCXX.h"
+#include "TreeTransform.h"
 #include "TypeLocBuilder.h"
 #include "clang/AST/ASTConsumer.h"
 #include "clang/AST/ASTContext.h"
@@ -29,8 +30,9 @@
 #include "clang/AST/ExprObjC.h"
 #include "clang/AST/MangleNumberingContext.h"
 #include "clang/AST/NonTrivialTypeVisitor.h"
-#include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/Randstruct.h"
+#include "clang/AST/RecursiveASTVisitor.h"
+#include "clang/AST/SafeCTypes.h"
 #include "clang/AST/StmtCXX.h"
 #include "clang/AST/Type.h"
 #include "clang/AST/TypedMemoryInference.h"
@@ -5387,6 +5389,17 @@ bool Sema::MergeCompatibleFunctionDecls(FunctionDecl *New, FunctionDecl *Old,
       return false;
     }
   }
+  // Safe C: a program's redeclaration of a library function gives it the
+  // annotations (_Owned, _Nullable on the result) its system header lacks;
+  // the merged type would keep the header's. The ownership checker decides
+  // whether such a redeclaration is allowed.
+  // Only a types file's is believed (checkDeclAllowed in SemaSafeC.cpp).
+  if (getLangOpts().SafeC &&
+      getSourceManager().isInSystemHeader(Old->getLocation()) &&
+      !getSourceManager().isInSystemHeader(New->getLocation()) &&
+      Old->getType().getCanonicalType() == New->getType().getCanonicalType() &&
+      !Context.mergeTypes(Old->getType(), New->getType()).isNull())
+    return false;
 
   // Merge the function types so the we get the composite types for the return
   // and argument types. Per C11 6.2.7/4, only update the type if the old decl
@@ -8009,6 +8022,21 @@ void Sema::deduceOpenCLAddressSpace(VarDecl *Var) {
 }
 
 /* TO_UPSTREAM(BoundsSafety) ON*/
+// Safe C: the pointer kind for what a declaration in an unannotated system
+// header (glibc, musl; not Apple's SDK, which sets its own) gives the program:
+// a global such as stdout, a field, a return value (not a parameter). Unannotated, they would be
+// __unsafe_indexable, which the program cannot use at all. __single is what
+// annotated headers assume: one object, never indexed past it.
+static BoundsSafetyPointerAttributes safeCSystemAbi(Sema &S, const Decl *D) {
+  BoundsSafetyPointerAttributes A = S.CurPointerAbi;
+  // Not parameters: what a program passes to libc is checked by its own rules
+  // (terminated strings, sizes), which an unannotated parameter keeps.
+  if (S.getLangOpts().SafeC && A.isUnspecified() && !isa<ParmVarDecl>(D) &&
+      S.getSourceManager().isInSystemHeader(D->getLocation()))
+    A.setSingle();
+  return A;
+}
+
 void Sema::deduceBoundsSafetyPointerTypes(ValueDecl *Decl) {
   bool ShouldAutoBound = false;
   if (VarDecl *Var = dyn_cast<VarDecl>(Decl)) {
@@ -8021,9 +8049,22 @@ void Sema::deduceBoundsSafetyPointerTypes(ValueDecl *Decl) {
     // converting into it crashed when an attribute sat between the two.
     if (getLangOpts().SafeC && Var->getType()->isAtomicType())
       ShouldAutoBound = false;
+    // Safe C: a pointer to a struct the file only declares (a library's
+    // handle) cannot be indexed or stepped, so its
+    // bounds would be useless; and it could not be set from the __single
+    // pointer a library returns. Not void: a void * local carries the bounds
+    // memcpy and friends are checked against.
+    if (getLangOpts().SafeC && ShouldAutoBound) {
+      QualType T = Var->getType();
+      if (T->isPointerType() && !T->getPointeeType()->isVoidType() &&
+          T->getPointeeType()->isIncompleteType())
+        ShouldAutoBound = false;
+    }
   }
   Decl->setType(Context.getBoundsSafetyAutoPointerType(
-      Decl->getType(), CurPointerAbi, ShouldAutoBound));
+      Decl->getType(),
+      ShouldAutoBound ? CurPointerAbi : safeCSystemAbi(*this, Decl),
+      ShouldAutoBound));
 }
 
 static QualType deduceBoundsSafetyFuncType(Sema &S, const FunctionDecl *Decl,
@@ -8038,7 +8079,7 @@ static QualType deduceBoundsSafetyFuncType(Sema &S, const FunctionDecl *Decl,
   }
 
   QualType NewRetTy = S.Context.getBoundsSafetyAutoPointerType(
-      Decl->getReturnType(), S.CurPointerAbi,
+      Decl->getReturnType(), safeCSystemAbi(S, Decl),
       /*ShouldAutoBound=*/false);
 
   if (NewRetTy == Decl->getReturnType())
@@ -11941,13 +11982,16 @@ Sema::ActOnFunctionDeclarator(Scope *S, Declarator &D, DeclContext *DC,
     ParmVarDecl *Argc = Params[0], *Argv = Params[1];
     Expr *Count =
         BuildDeclRefExpr(Argc, Argc->getType(), VK_LValue, Argv->getLocation());
-    // The strings in argv are terminated: char *__null_terminated *.
+    // The strings in argv are terminated, and read only: const char
+    // *__null_terminated *. Any thread may be handed one (they live as long
+    // as the program), so a write would race (blind thread attack, rounds 8
+    // and 9: through helpers, memcpy, and merged pointers).
     QualType ArgvTy = Argv->getType();
     if (const auto *PT = ArgvTy->getAs<PointerType>();
         PT && PT->getPointeeType()->isPointerType() &&
         PT->getPointeeType()->getPointeeType()->isCharType() &&
         !PT->getPointeeType()->isValueTerminatedType()) {
-      QualType CharTy = PT->getPointeeType()->getPointeeType();
+      QualType CharTy = Context.getConstType(PT->getPointeeType()->getPointeeType());
       ExprResult Term = IntegerLiteral::Create(
           Context, llvm::APInt(Context.getIntWidth(Context.IntTy), 0),
           Context.IntTy, Argv->getLocation());
@@ -11974,6 +12018,45 @@ Sema::ActOnFunctionDeclarator(Scope *S, Declarator &D, DeclContext *DC,
       }
     }
   }
+  // main's argument strings written out in full must say they are read only
+  // (the forms above are made so): 'const char *__null_terminated _Static
+  // const *__counted_by(argc) argv' (round 9: z14-z72 wrote them).
+  if (getLangOpts().SafeC && NewFD->isMain())
+    for (unsigned I = 1; I < Params.size(); ++I)
+        if (const auto *PT = Params[I]->getType()->getAs<PointerType>();
+            PT && PT->getPointeeType()->isPointerType()) {
+          QualType C = PT->getPointeeType()->getPointeeType();
+          // (A plain 'char **' is made const below; any annotated spelling
+          // says so itself.)
+          if (C->isCharType() && !C.isConstQualified() &&
+              (Params[I]->getType()->isCountAttributedType() ||
+               !isa<PointerType>(PT->getPointeeType().getTypePtr())))
+            SafeCDiag(Params[I]->getLocation(), "main-args-const") << Params[I];
+        }
+  // main's later parameters, envp and Apple's fourth: their strings are read
+  // only too (round 8, y92; round 10, q52).
+  for (unsigned I = 2; getLangOpts().SafeC && NewFD->isMain() && I < Params.size(); ++I)
+    if (const auto *EP = Params[I]->getType()->getAs<PointerType>();
+        EP && isa<PointerType>(EP->getPointeeType().getTypePtr()) &&
+        EP->getPointeeType()->getPointeeType()->isCharType() &&
+        !EP->getPointeeType()->getPointeeType().isConstQualified()) {
+      QualType Inner = EP->getPointeeType();
+      const auto *IP = Inner->getAs<PointerType>();
+      QualType NewInner = Context.getQualifiedType(
+          Context.getPointerType(Context.getConstType(IP->getPointeeType()),
+                                 IP->getPointerAttributes()),
+          Inner.getQualifiers());
+      QualType NewEnvp = Context.getQualifiedType(
+          Context.getPointerType(NewInner, EP->getPointerAttributes()),
+          Params[I]->getType().getQualifiers());
+      Params[I]->setType(NewEnvp);
+      if (const auto *FPT = NewFD->getType()->getAs<FunctionProtoType>()) {
+        SmallVector<QualType, 4> ParamTys(FPT->param_types());
+        ParamTys[I] = NewEnvp;
+        NewFD->setType(Context.getFunctionType(FPT->getReturnType(), ParamTys,
+                                               FPT->getExtProtoInfo()));
+      }
+    }
 
   if (getLangOpts().BoundsSafety) {
     // This is a good place to make sure that no array parameter has decayed
@@ -15311,6 +15394,28 @@ static bool unannotatedStaticPointerIsNonnull(Sema &S, const VarDecl *VD) {
   return !S.getSourceManager().isInSystemHeader(VD->getLocation());
 }
 
+/// Safe C: whether \p E hands its caller a new owner: a call whose result
+/// is '_Owned' (by its declaration, a types file or the C library table), or
+/// '_Take(...)'. Casts between pointer types keep it ('(char *)malloc(n)').
+static bool isSafeCFreshOwner(const Expr *E) {
+  E = E->IgnoreParenCasts();
+  while (const auto *OVE = dyn_cast<OpaqueValueExpr>(E)) {
+    if (!OVE->getSourceExpr())
+      break;
+    E = OVE->getSourceExpr()->IgnoreParenCasts();
+  }
+  if (const auto *MSE = dyn_cast<MaterializeSequenceExpr>(E))
+    return isSafeCFreshOwner(MSE->getWrappedExpr());
+  if (const auto *PPE = dyn_cast<BoundsSafetyPointerPromotionExpr>(E))
+    return isSafeCFreshOwner(PPE->getPointer());
+  const auto *CE = dyn_cast<CallExpr>(E);
+  if (!CE)
+    return false;
+  if (CE->getBuiltinCallee() == Builtin::BI__builtin_safec_take)
+    return true;
+  return safec::returnsOwner(CE->getDirectCallee());
+}
+
 void Sema::AddInitializerToDecl(Decl *RealDecl, Expr *Init, bool DirectInit) {
   llvm::scope_exit ResetDeclForInitializer([this]() {
     if (!this->ExprEvalContexts.empty())
@@ -15366,6 +15471,23 @@ void Sema::AddInitializerToDecl(Decl *RealDecl, Expr *Init, bool DirectInit) {
         VDecl->setType(
             Context.getQualifiedType(NewTy, VDecl->getType().getQualifiers()));
       }
+  // Safe C: an unannotated local pointer initialized from a fresh owner (a
+  // call that returns one, or '_Take(...)') is that owner, exactly as if
+  // '_Owned' were written, so every ownership check after it is unchanged.
+  // Not from another variable: 'char *d = c' could be a move or a borrow, and
+  // a silent move there would surprise; that one stays explicit (issue #1).
+  if (getLangOpts().SafeC && VDecl && Init && VDecl->isLocalVarDecl() &&
+      VDecl->hasLocalStorage() && VDecl->getTypeSourceInfo() &&
+      !Init->isTypeDependent() && VDecl->getType()->isPointerType() &&
+      !VDecl->getType()->isFunctionPointerType() &&
+      safec::pointerKind(VDecl->getTypeSourceInfo()->getType()).empty() &&
+      safec::pointerKind(VDecl->getType()).empty() && isSafeCFreshOwner(Init)) {
+    QualType T = VDecl->getType();
+    auto *A = AnnotateTypeAttr::CreateImplicit(Context, "safec_owned", nullptr, 0);
+    QualType Bare = T.getUnqualifiedType();
+    VDecl->setType(Context.getQualifiedType(
+        Context.getAttributedType(A, Bare, Bare), T.getQualifiers()));
+  }
   if (!VDecl) {
     assert(!isa<FieldDecl>(RealDecl) && "field init shouldn't get here");
     Diag(RealDecl->getLocation(), diag::err_illegal_initializer);
@@ -16420,6 +16542,9 @@ void Sema::addLifetimeBoundToImplicitThis(CXXMethodDecl *MD) {
 void Sema::CheckCompleteVariableDeclaration(VarDecl *var) {
   if (var->isInvalidDecl()) return;
 
+  if (getLangOpts().SafeCXX && !var->isTemplated())
+    SafeCXXCheckVar(*this, var);
+
   CUDA().MaybeAddConstantAttr(var);
 
   if (getLangOpts().OpenCL) {
@@ -16816,13 +16941,113 @@ void Sema::CheckThreadLocalForLargeAlignment(VarDecl *VD) {
   }
 }
 
+/// RD holds a pthread mutex, which must start as PTHREAD_MUTEX_INITIALIZER.
+static bool holdsPthreadMutex(const RecordDecl *RD, unsigned Depth = 0) {
+  if (!RD || !RD->getDefinition() || Depth > 4)
+    return false;
+  for (const FieldDecl *F : RD->getDefinition()->fields()) {
+    QualType T = F->getType();
+    if (const auto *TT = T->getAs<TypedefType>();
+        TT && TT->getDecl()->getName() == "pthread_mutex_t")
+      return true;
+    if (holdsPthreadMutex(T->getAsRecordDecl(), Depth + 1))
+      return true;
+  }
+  return false;
+}
+/// Each lock in E is written as MUTEX_INIT (or PTHREAD_MUTEX_INITIALIZER):
+/// '{0}' is no lock on macOS, and '{{1}}' is none anywhere (round 4: u27,
+/// u44, u46, u47). An array of locks lists one per element.
+static bool lockInitialized(Sema &S, const Expr *E, unsigned Depth = 0) {
+  E = E->IgnoreParenImpCasts();
+  if (Depth > 8)
+    return false;
+  if (const auto *ILE = dyn_cast<InitListExpr>(E);
+      ILE && ILE->getType()->isArrayType()) {
+    const auto *AT = S.Context.getAsConstantArrayType(ILE->getType());
+    if (!AT || ILE->getNumInits() != AT->getZExtSize())
+      return false;
+    return llvm::all_of(ILE->inits(), [&](const Expr *I) {
+      return lockInitialized(S, I, Depth + 1);
+    });
+  }
+  SourceManager &SM = S.getSourceManager();
+  bool Named = false;
+  for (SourceLocation L = E->getBeginLoc(); L.isMacroID() && !Named;
+       L = SM.getImmediateMacroCallerLoc(L)) {
+    StringRef Name = Lexer::getImmediateMacroName(L, SM, S.getLangOpts());
+    Named = Name == "MUTEX_INIT" || Name == "PTHREAD_MUTEX_INITIALIZER";
+  }
+  if (!Named)
+    return false;
+  // The name alone is not enough: a redefined macro spells any bytes (blind
+  // thread round 12, '{{0}}' locks nothing on macOS). The value must be the
+  // system's: Darwin's signature then zeros, elsewhere all zeros.
+  SmallVector<const Expr *, 8> Leaves;
+  std::function<void(const Expr *)> Walk = [&](const Expr *X) {
+    X = X->IgnoreParenImpCasts();
+    if (const auto *IL = dyn_cast<InitListExpr>(X)) {
+      for (const Expr *I : IL->inits())
+        Walk(I);
+      return;
+    }
+    if (!isa<ImplicitValueInitExpr>(X))
+      Leaves.push_back(X);
+  };
+  Walk(E);
+  bool Darwin = S.Context.getTargetInfo().getTriple().isOSDarwin();
+  for (unsigned I = 0; I != Leaves.size(); ++I) {
+    Expr::EvalResult R;
+    if (Leaves[I]->isValueDependent() ||
+        !Leaves[I]->EvaluateAsInt(R, S.Context))
+      return false;
+    uint64_t Want = Darwin && I == 0 ? 0x32AAABA7 : 0;
+    if (R.Val.getInt().getZExtValue() != Want)
+      return false;
+  }
+  return !Darwin || !Leaves.empty();
+}
+
 void Sema::FinalizeDeclaration(Decl *ThisDecl) {
+  if (getLangOpts().SafeCXX)
+    if (const auto *VD = dyn_cast_or_null<VarDecl>(ThisDecl))
+      SafeCXXCheckGlobalInit(*this, VD);
   if (getLangOpts().SafeC && ThisDecl && isa<VarDecl>(ThisDecl)) {
     // Locals are checked with their function body.
     auto *VD = cast<VarDecl>(ThisDecl);
     if (VD->hasGlobalStorage() && !VD->isLocalVarDecl() && VD->getInit() &&
         !SourceMgr.isInSystemHeader(VD->getLocation()))
       checkSafeCPointerKindsIn(*this, VD);
+    // A static local any thread can change (see sharedGlobal; the ownership
+    // checker reports file-scope globals, beside its other global rules).
+    // Inside '__unsafe' it may be anything (SafeCDiag is silent there).
+    if (VD->isStaticLocal() && safec::sharedGlobal(VD))
+      SafeCDiag(VD->getLocation(), "global-shared") << VD;
+    // A lock all threads share starts initialized: an all-zero pthread mutex
+    // locks nothing on some systems (blind attack 2026-11-29, g12).
+    // (Only a lock built on a pthread mutex: zero is not one on macOS, so
+    // '= {0}' does not count either. A lock type of the program's own may
+    // start at zero.)
+    if (const RecordDecl *LR = Context.getBaseElementType(VD->getType())->getAsRecordDecl();
+        LR && LR->hasAttr<CapabilityAttr>() && VD->hasGlobalStorage() &&
+        !VD->getTLSKind() &&
+        VD->isThisDeclarationADefinition() != VarDecl::DeclarationOnly &&
+        !SourceMgr.isInSystemHeader(VD->getLocation()) && holdsPthreadMutex(LR) &&
+        (!VD->getInit() || !lockInitialized(*this, VD->getInit())))
+      SafeCDiag(VD->getLocation(), "lock-init") << VD;
+    // The lock a global is guarded by is one global lock all threads share:
+    // not '_Thread_local', not a local (review 2026-11-29).
+    if (VD->hasGlobalStorage() && !SourceMgr.isInSystemHeader(VD->getLocation()))
+      for (const auto *G : VD->specific_attrs<GuardedByAttr>())
+        for (const Expr *L : G->args()) {
+          const Expr *E = L->IgnoreParenImpCasts();
+          if (const auto *U = dyn_cast<UnaryOperator>(E); U && U->getOpcode() == UO_AddrOf)
+            E = U->getSubExpr()->IgnoreParenImpCasts();
+          const auto *D = dyn_cast<DeclRefExpr>(E);
+          const auto *LV = D ? dyn_cast<VarDecl>(D->getDecl()) : nullptr;
+          if (!LV || !LV->hasGlobalStorage() || LV->getTLSKind())
+            SafeCDiag(VD->getLocation(), "guard-not-shared") << VD;
+        }
   }
 
   // Note that we are no longer parsing the initializer for this declaration.
@@ -17997,38 +18222,105 @@ static void checkSafeCAllocatorBody(Sema &S, const FunctionDecl *FD,
     const auto *CE = dyn_cast<CallExpr>(E);
     if (!CE)
       return false;
-    struct Ops : RecursiveASTVisitor<Ops> {
-      const FunctionDecl *FD;
-      llvm::SmallPtrSet<const ParmVarDecl *, 2> Named;
-      bool Shrinks = false;
-      bool VisitDeclRefExpr(DeclRefExpr *D) {
-        if (const auto *P = dyn_cast<ParmVarDecl>(D->getDecl()))
-          Named.insert(P);
-        return true;
-      }
-      bool VisitBinaryOperator(BinaryOperator *B) {
-        Shrinks |= B->getOpcode() != BO_Mul && B->getOpcode() != BO_Add;
-        return true;
-      }
-      bool VisitOpaqueValueExpr(OpaqueValueExpr *E) {
-        return !E->getSourceExpr() || TraverseStmt(E->getSourceExpr());
-      }
-      bool VisitConditionalOperator(ConditionalOperator *) {
-        Shrinks = true;
-        return true;
-      }
-    } O;
-    for (const Expr *A : CE->arguments())
-      O.TraverseStmt(const_cast<Expr *>(A));
+    // The size given is exactly the size promised: the parameter itself, or
+    // for two, calloc's own (overflow-checked) product. Any arithmetic, even
+    // one that names the parameter, can make it smaller ('n * 0 + 1', a sum
+    // that wraps: blind round 6).
     const auto *AS = FD->getAttr<AllocSizeAttr>();
-    if (!AS || O.Shrinks)
+    const FunctionDecl *Callee = CE->getDirectCallee();
+    if (!AS || !Callee)
       return true;
-    auto Uses = [&](ParamIdx I) {
-      return !I.isValid() ||
-             O.Named.contains(FD->getParamDecl(I.getASTIndex()));
+    auto Param = [&](ParamIdx I) -> const ParmVarDecl * {
+      return I.isValid() ? FD->getParamDecl(I.getASTIndex()) : nullptr;
     };
-    return !Uses(AS->getElemSizeParam()) || !Uses(AS->getNumElemsParam());
+    const ParmVarDecl *Size = Param(AS->getElemSizeParam());
+    const ParmVarDecl *Count = Param(AS->getNumElemsParam());
+    // Bounds checking wraps an allocator's arguments in opaque values.
+    // An implicit conversion that narrows ('size_t' to 'unsigned char') would
+    // allocate less than the caller asked for (blind round 7), so only reads,
+    // no-op conversions and widening integer conversions are looked through.
+    auto Strip = [&](const Expr *A) {
+      for (;;) {
+        A = A->IgnoreParens();
+        if (const auto *O = dyn_cast<OpaqueValueExpr>(A); O && O->getSourceExpr()) {
+          A = O->getSourceExpr();
+          continue;
+        }
+        const auto *IC = dyn_cast<ImplicitCastExpr>(A);
+        if (!IC)
+          return A;
+        const Expr *Sub = IC->getSubExpr();
+        bool Widens =
+            IC->getCastKind() == CK_IntegralCast &&
+            S.Context.getTypeSize(IC->getType()) >=
+                S.Context.getTypeSize(Sub->getType()) &&
+            !Sub->getType()->isBooleanType();
+        if (IC->getCastKind() != CK_LValueToRValue &&
+            IC->getCastKind() != CK_NoOp && !Widens)
+          return A;
+        A = Sub;
+      }
+    };
+    auto Is = [&](const Expr *A, const ParmVarDecl *P) {
+      const auto *D = dyn_cast<DeclRefExpr>(Strip(A));
+      return P && D && D->getDecl() == P;
+    };
+    auto One = [&](const Expr *A) {
+      A = Strip(A);
+      return A->isIntegerConstantExpr(S.Context) &&
+             A->getIntegerConstantExpr(S.Context)->getZExtValue() == 1;
+    };
+    // The arguments a call gives as its block's size (and count).
+    const Expr *GotSize = nullptr, *GotCount = nullptr;
+    StringRef N = Callee->getIdentifier() ? Callee->getName() : StringRef();
+    if (const auto *CAS = Callee->getAttr<AllocSizeAttr>()) {
+      GotSize = CE->getArg(CAS->getElemSizeParam().getASTIndex());
+      if (CAS->getNumElemsParam().isValid())
+        GotCount = CE->getArg(CAS->getNumElemsParam().getASTIndex());
+    } else if (N == "malloc" && CE->getNumArgs() == 1) {
+      GotSize = CE->getArg(0);
+    } else if ((N == "aligned_alloc" || N == "realloc") && CE->getNumArgs() == 2) {
+      GotSize = CE->getArg(1);
+    } else if (N == "calloc" && CE->getNumArgs() == 2) {
+      GotCount = CE->getArg(0);
+      GotSize = CE->getArg(1);
+    } else {
+      return true;
+    }
+    if (!Count) // one size parameter: n, or n times the constant 1
+      return !((Is(GotSize, Size) && (!GotCount || One(GotCount))) ||
+               (GotCount && Is(GotCount, Size) && One(GotSize)));
+    return !(GotCount && ((Is(GotSize, Size) && Is(GotCount, Count)) ||
+                          (Is(GotSize, Count) && Is(GotCount, Size))));
   };
+  // The size parameters keep the value the caller passed: one that is set,
+  // stepped or has its address taken could promise more than is allocated
+  // ('if (n > 16) n = 16;': blind round 6).
+  if (const auto *AS = FD->getAttr<AllocSizeAttr>()) {
+    for (ParamIdx I : {AS->getElemSizeParam(), AS->getNumElemsParam()}) {
+      if (!I.isValid())
+        continue;
+      const ParmVarDecl *P = FD->getParamDecl(I.getASTIndex());
+      std::function<void(const Stmt *)> Writes = [&](const Stmt *St) {
+        if (!St)
+          return;
+        const Expr *Target = nullptr;
+        if (const auto *BO = dyn_cast<BinaryOperator>(St); BO && BO->isAssignmentOp())
+          Target = BO->getLHS();
+        else if (const auto *UO = dyn_cast<UnaryOperator>(St);
+                 UO && (UO->isIncrementDecrementOp() || UO->getOpcode() == UO_AddrOf))
+          Target = UO->getSubExpr();
+        if (Target)
+          if (const auto *D = dyn_cast<DeclRefExpr>(Target->IgnoreParenImpCasts());
+              D && D->getDecl() == P)
+            S.Diag(St->getBeginLoc(), diag::warn_safe_c_alloc_size_body)
+                << FD << St->getSourceRange();
+        for (const Stmt *C : St->children())
+          Writes(C);
+      };
+      Writes(Body);
+    }
+  }
   for (const ReturnStmt *RS : Returns)
     if (const Expr *V = RS->getRetValue())
       if (!isSafeCFreshAllocation(S.Context, V, FreshLocals) || Smaller(V))
@@ -20672,9 +20964,15 @@ Sema::ActOnTag(Scope *S, unsigned TagSpec, TagUseKind TUK, SourceLocation KWLoc,
                 // check in C11 6.2.7/1 (or 6.1.2.6/1 in C89).
                 NamedDecl *Hidden = nullptr;
                 bool HiddenDefVisible = false;
+                // (Safe C: a types file restates a system header's struct
+                // to annotate its fields, in any C version; see
+                // ActOnDuplicateDefinition.)
                 if (SkipBody && (isRedefinitionAllowedFor(Def, NameLoc, &Hidden,
                                                           HiddenDefVisible) ||
-                                 getLangOpts().C23)) {
+                                 getLangOpts().C23 ||
+                                 (getLangOpts().SafeC &&
+                                  SourceMgr.isInSystemHeader(Def->getLocation()) &&
+                                  !SourceMgr.isInSystemHeader(NameLoc)))) {
                   // There is a definition of this tag, but it is not visible.
                   // We explicitly make use of C++'s one definition rule here,
                   // and assume that this definition is identical to the hidden
@@ -21111,6 +21409,14 @@ void Sema::ActOnTagStartDefinition(Scope *S, Decl *TagD) {
 
 bool Sema::ActOnDuplicateDefinition(Scope *S, Decl *Prev,
                                     SkipBodyInfo &SkipBody) {
+  // Safe C: a types file restates a library struct with its pointers
+  // annotated; the library's fields take the annotations.
+  if (getLangOpts().SafeC &&
+      mergeSafeCTypesRecord(*this, dyn_cast<RecordDecl>(Prev),
+                            dyn_cast_or_null<RecordDecl>(SkipBody.New))) {
+    makeMergedDefinitionVisible(SkipBody.Previous);
+    return true;
+  }
   if (!hasStructuralCompatLayout(Prev, SkipBody.New))
     return false;
 

@@ -7,9 +7,9 @@
 // RUN: %clang_cc1 -mllvm -safe-c-redeclared=false -fsyntax-only -include safec.h -verify=plain %s
 
 __SIZE_TYPE__ strlen(const char *);
-int counter;
+_Thread_local int counter;
 const int limit = 10;
-volatile int reg;
+_Thread_local volatile int reg;
 void log_it(int);
 __attribute__((pure)) int peek(const int *p);
 __attribute__((const)) int square(int x);

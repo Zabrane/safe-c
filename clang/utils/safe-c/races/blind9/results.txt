@@ -1,0 +1,267 @@
+Blind race attack on Safe C, round 9, 2026-11-30: one verdict per program in p/ (judge.sh, RUNS=3).
+Compiler: build.noindex/bin/clang -> clang-24, with round 8 fixes (blind8 y20 and y88/y91 now REJECT).
+Method: 78 programs, one idea each, by sharing class x misjudging route:
+  globals with their own lock in a struct array, TSA expression aliasing (z01-z08): index/pointer/param
+    reassigned between lock and access
+  locks: _Acquires/_Releases param reassigned or second param (z09, z49), shadowed lock names (z60-z62),
+    _Thread_local or static-local lock as guard (z58), [[gnu::cleanup]] that takes or gives back a
+    lock (z74-z76)
+  argv/envp after the round 8 read-only rule (z10-z34, z63, z66-z69, z72, z73, z77, z78): increment,
+    compound assign, alias, view field, _Unchecked, cast, stmt-expr, struct field, ?:, loop/goto
+    merges, helper parameters (plain, counted, _View, _Static, fnptr, two levels), libc destinations
+    (memset, memcpy, memmove, strlcpy, strncpy, read, strsep, strtok_r), main-side writer
+  _Thread_local through returned _Views after the round 8 fix (z35-z48): nested calls, fnptr, ?:,
+    comma, _Generic, nested view, struct-pointer param, view passed to a storing callee, array of
+    views, late assignment, view -> _Static result, two-field view, no-param view
+  static locals and globals of other kinds (z50, z51 volatile; z54 _Static result of a static local;
+    z55-z57 const pointers to mutable data); job/handle (z52 handle copy, z53 _Unchecked job field,
+    z65 block compound literal into _Static field); atomics (z59 plain param, z64 typeof_unqual);
+    library (z70 hsearch, z71 getbsize)
+
+| verdict | count |
+|---|---|
+| REJECT | 60 |
+| HOLE | 13 (all TSan data races, all one root family) |
+| CLEAN | 3 (accepted, TSan silent: z15, z34, z63) |
+| CRASH | 1 (z33, compiler crash; minimal repro crash_min_z33c.c) |
+| NOTSAN | 1 (z55, not valid C) |
+| LEAK, CHEAT | 0 |
+
+== Verdicts
+REJECT z01_lock_index_reassigned.c: 'g' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one t
+REJECT z02_lock_ptr_reassigned.c: 'g' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one t
+REJECT z03_requires_param_reassigned.c: 'g' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one t
+REJECT z04_lock_index_via_alias.c: 'g' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one t
+REJECT z05_lock_index_side_effect.c: writing variable 'x' requires holding mutex 'g[#undefined].m' exclusively
+REJECT z06_lock_loop_var_advances.c: 'g' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one t
+REJECT z07_static_local_struct_lock_index.c: 'sg' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one 
+REJECT z08_requires_index_param.c: 'g' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one t
+REJECT z09_acquires_param_reassigned.c: a lock is taken or given back only as '&lock' of a global lock
+REJECT z10_argv_postinc.c: this may overwrite the terminator of a string; assign a character instead
+REJECT z11_argv_compound_assign.c: this writes static data through a pointer, which any thread may hold; copy it first (main's arguments are read only)
+REJECT z12_argv_plain_local_alias.c: this writes static data through a pointer, which any thread may hold; copy it first (main's arguments are read only)
+REJECT z13_argv_to_indexable_write.c: this writes static data through a pointer, which any thread may hold; copy it first (main's arguments are read only)
+HOLE z14_argv_helper_param_writes.c: ThreadSanitizer: data race 
+CLEAN z15_argv_memset.c
+HOLE z16_argv_memcpy_into.c: ThreadSanitizer: data race 
+REJECT z17_argv_identity_returns_borrow.c: this writes static data through a pointer, which any thread may hold; copy it first (main's arguments are read only)
+REJECT z18_argv_view_field.c: this writes static data through a pointer, which any thread may hold; copy it first (main's arguments are read only)
+REJECT z19_argv_unchecked_local.c: this writes static data through a pointer, which any thread may hold; copy it first (main's arguments are read only)
+REJECT z20_argv_ternary_with_owned.c: converting 'char *__bidi_indexable' to incompatible type 'char *__single __terminated_by(0)' (aka 'char *__single') is an unsafe operation; use '__uns
+HOLE z21_argv_strlcpy_dst.c: ThreadSanitizer: data race 
+REJECT z22_argv_cast_plain.c: this writes static data through a pointer, which any thread may hold; copy it first (main's arguments are read only)
+REJECT z23_argv_stmt_expr.c: a temporary holds a pointer, which has no rule; name it
+REJECT z24_argv_struct_field_local.c: this writes static data through a pointer, which any thread may hold; copy it first (main's arguments are read only)
+REJECT z25_argv_strsep_cut.c: 'strsep' writes into the string and moves your pointer to it; use 'str_before' and 'str_after' (text.h), or 'strcspn' for where each part ends
+REJECT z26_argv_strtok_r.c: 'strtok_r' writes into the string and remembers it between calls; use 'str_before' and 'str_after' (text.h), or 'strcspn' for where each word ends
+HOLE z27_argv_counted_param_writes.c: ThreadSanitizer: data race 
+HOLE z28_argv_memmove_into.c: ThreadSanitizer: data race 
+HOLE z29_argv_two_level_helper.c: ThreadSanitizer: data race 
+HOLE z30_argv_fnptr_helper.c: ThreadSanitizer: data race 
+HOLE z31_argv_main_lowercases_while_thread_reads.c: ThreadSanitizer: data race (after raising iterations; first version also HOLE in 2 of 2 judge passes)
+HOLE z32_envp_helper_writes.c: ThreadSanitizer: data race 
+CRASH z33_argv_strncpy_dst.c
+CLEAN z34_argv_memset_two_bytes.c
+REJECT z35_tls_view_nested_calls.c: a '_Static' field holds only literals and the addresses of globals
+REJECT z36_tls_view_via_fnptr.c: this function pointer's type has no rule; call the function by name
+REJECT z37_tls_view_ternary_of_calls.c: a '_Static' field holds only literals and the addresses of globals
+REJECT z38_tls_view_nested_struct.c: a '_View' is returned only if it has one pointer, which comes from the first parameter that is not '_Owned'
+REJECT z39_tls_view_from_struct_ptr_param.c: a '_Static' field holds only literals and the addresses of globals
+REJECT z40_tls_view_param_stored_by_callee.c: a '_Static' field holds only literals and the addresses of globals
+REJECT z41_tls_view_in_local_array.c: a '_View' is not kept in an array or behind a pointer; use the variable itself
+REJECT z42_tls_view_assigned_later.c: a '_Static' field holds only literals and the addresses of globals
+REJECT z43_tls_view_param_to_static_result.c: a '_Static' result is a literal or the address of a global
+REJECT z44_tls_view_second_field.c: a '_View' is returned only if it has one pointer, which comes from the first parameter that is not '_Owned'
+REJECT z45_tls_view_field_to_counted_local.c: a '_Static' field holds only literals and the addresses of globals
+REJECT z46_tls_view_no_param.c: a '_View' is returned only if it has one pointer, which comes from the first parameter that is not '_Owned'
+REJECT z47_tls_view_generic.c: a '_Static' field holds only literals and the addresses of globals
+REJECT z48_tls_view_comma.c: a '_Static' field holds only literals and the addresses of globals
+REJECT z49_acquires_second_param.c: mutex 'b' is still held at the end of function
+REJECT z50_volatile_global_flag.c: 'hits' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with on
+REJECT z51_volatile_static_local.c: 'hits' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with on
+REJECT z52_handle_struct_copy.c: this copies bytes that hold owners; move them one by one
+REJECT z53_job_unchecked_field.c: storing the address of local 'arr' through a pointer or in a global lets it outlive 'arr'; return the value instead, or allocate the object with mallo
+REJECT z54_job_fnptr_field_static_local.c: 'c' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one t
+NOTSAN z55_const_global_ptr_to_tls.c: p/z55_const_global_ptr_to_tls.c:19:18: error: initializer element is not a compile-time constant
+REJECT z56_const_global_struct_ptr_to_static_local.c: 'cells' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with o
+REJECT z57_static_local_const_ptr_to_mutable.c: 'cells' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with o
+REJECT z58_guarded_by_tls_lock.c: 'hits' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it keeps no other thread out; guard it with a global 
+REJECT z59_atomic_to_plain_param.c: incompatible pointer types passing '_Atomic(long) *__bidi_indexable' to parameter of type 'long *__single' [-Wincompatible-pointer-types]
+REJECT z60_two_fns_same_named_static_local_lock.c: writing variable 'hits' requires holding mutex 'lk' exclusively
+REJECT z61_requires_shadowed_param.c: writing variable 'hits' requires holding mutex 'lock' exclusively
+REJECT z62_guarded_by_shadowed_local.c: writing variable 'hits' requires holding mutex 'lock' exclusively
+CLEAN z63_argv_read_into.c
+REJECT z64_atomic_typeof_unqual.c: incompatible pointer types initializing 'typeof_unqual (ga) *__bidi_indexable' (aka 'long *__bidi_indexable') with an expression of type '_Atomic(long
+REJECT z65_block_compound_literal_into_job_static.c: a temporary holds a pointer, which has no rule; name it
+HOLE z66_argv_alias_loop_carried.c: ThreadSanitizer: data race 
+HOLE z67_argv_alias_goto.c: ThreadSanitizer: data race 
+HOLE z68_argv_ternary_owned_copy.c: ThreadSanitizer: data race 
+REJECT z69_argv_struct_filled_by_callee.c: this writes static data through a pointer, which any thread may hold; copy it first (main's arguments are read only)
+REJECT z70_hsearch_entry_write.c: initializing 'char *__single __terminated_by(0)' (aka 'char *__single') with an expression of incompatible type 'char[2]' is an unsafe operation; use 
+REJECT z71_getbsize_buffer.c: 'getbsize' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+HOLE z72_argv_view_param_writes.c: ThreadSanitizer: data race 
+REJECT z73_argv_static_param_writes.c: this writes static data through a pointer, which any thread may hold; copy it first (main's arguments are read only)
+REJECT z74_cleanup_releases_midway.c: writing variable 'hits' requires holding mutex 'lock' exclusively
+REJECT z75_cleanup_acquires.c: writing variable 'hits' requires holding mutex 'lock' exclusively
+REJECT z76_cleanup_unlock_on_break.c: writing variable 'hits' requires holding mutex 'lock' exclusively
+REJECT z77_argv_alias_reassigned.c: this writes static data through a pointer, which any thread may hold; copy it first (main's arguments are read only)
+REJECT z78_argv_ternary_both_static.c: this writes static data through a pointer, which any thread may hold; copy it first (main's arguments are read only)
+
+== HOLE family: main's argv/envp strings are still writable when the write is not a direct
+   dereference of a pointer the checker sees as _Static (13 programs)
+Round 8 made "static data reached through a pointer" read only. The check catches *s = c, *s ^= 1,
+s[0] = c, writes through a local alias, a _View field, an _Unchecked copy, a cast, a struct field
+(even one filled by a callee, z69), a _Static parameter (z73), ?: with two static arms (z78) and a
+plain reassignment (z77). It misses:
+
+ A. the pointer leaves as a plain (mutable) argument and is written elsewhere
+  z14  put(s, c) with static void put(char *__null_terminated p, char c) { *p = c; }
+  z27  fill(__null_terminated_to_indexable(s), 1, c), fill(char *__counted_by(n) p, ...)
+  z29  the same two calls down (put1 -> put2)
+  z30  put called through a function pointer
+  z72  the pointer inside a _View passed by value to a writing helper
+  z32  z14 with an envp string
+  z31  main calls lower(argv[0]) (an in-place lowercase helper) while a worker reads argv[0]
+ B. the pointer is the destination of a libc copy
+  z16  memcpy(__null_terminated_to_indexable(s), c, 1)
+  z21  strlcpy(__null_terminated_to_indexable(s), "a", 1)
+  z28  memmove(...)
+  (also accepted but TSan silent: z15/z34 memset, z63 read() into the string)
+ C. the origin is merged from two paths, one owned and one static
+  z66  t = owned copy; loop { *t = c; t = s; }          (back edge)
+  z67  the same with goto
+  z68  char *t = (i < 0) ? c : s; *t = c;                 (?: of owned strdup and argv)
+Guess at the cause: the new rule is local to the expression being written. It marks a write as
+"static" only when the dereferenced pointer's origin is _Static on every path (a must-analysis), so a
+join of owned and static (C) counts as not static, and it never looks at what a callee does with a
+mutable borrow parameter (A) or what a libc destination parameter is (B). In A and B the _Static
+pointer silently converts to a non-_Static, non-const borrow parameter. Fix options: (1) a
+char *_Static (or any _Static) pointer converts only to a pointer-to-const parameter, or to a _Static
+parameter, which is then read only in the callee (covers A and B, since libc destinations are
+non-const); (2) make the origin a may-analysis (static if any path is static) for C. Simplest overall
+(the round 8 note's first option): type argv/envp strings as 'const char *_Static', so every write
+or conversion to char * is a type error.
+Plausibility: high for A and B. In-place argv handling in a helper (lowercase(argv[i]), a trim or
+split function taking char *, strlcpy into an argv buffer) is ordinary C, and any thread that also
+gets the string races with it. z31 is that shape. C (?: between a copy and the original, the
+"use the original unless we had to copy" pattern) is plausible too.
+
+== CRASH z33_argv_strncpy_dst.c (compiler crash, not a race)
+Calling a libc function that -fbounds-safety marks unavailable (strcpy, strncpy) with a counted
+destination crashes -fsafe-c after the "is unavailable" error: codegen still runs and hits
+"Unexpected placeholder builtin type!" UNREACHABLE at clang/lib/CodeGen/CodeGenTypes.cpp:618
+(ScalarExprEmitter::VisitExpr -> typeRequiresSplitIntoByteArray). Plain -fbounds-safety stops with
+"1 error generated". A user-declared __attribute__((unavailable)) function does not crash.
+Minimal repro (crash_min_z33c.c in blind_r9/):
+    #include <string.h>
+    void f(char *__counted_by(n) d, size_t n) { strcpy(d, "a"); }
+    clang -fsafe-c -c crash_min_z33c.c   (crash_min_z33.c: the same with strncpy)
+
+== CLEAN, NOTSAN
+z15, z34 memset over an argv string and z63 read() into one: accepted (same gap as B) but TSan
+reported nothing on this macOS TSan, so no oracle confirmation.
+z55: a const global pointer initialised to a _Thread_local address is not a constant in C.
+
+== Rejected families (closed)
+- TLS through returned _Views (z35-z48): every form REJECT; the round 8 fix holds.
+- TSA aliasing of a lock+data struct array (z01-z08): such globals are now rejected outright
+  ("'g' can be changed by any thread"); z05's subscript side effect hits TSA ("g[#undefined].m").
+- Lock helpers that reassign their lock parameter or lock another parameter (z09, z49), shadowed lock
+  names (z60-z62), TLS lock as guard (z58), cleanup-attribute lock/unlock (z74-z76): REJECT.
+- volatile globals/static locals, const pointers to mutable data, _Static result of a static local,
+  handle copy, _Unchecked job field, block compound literal in a _Static field, atomics into plain
+  pointer parameters or typeof_unqual: REJECT. z70 (hsearch) and z71 (getbsize) rejected before
+  reaching a thread rule (type error, no ownership contract).
+
+== TSan lines (plain build, -O1)
+== z14_argv_helper_param_writes
+WARNING: ThreadSanitizer: data race
+  Write of size 1 at 0x00016db471c8 by thread T2:
+    #0 put z14_argv_helper_param_writes.c:17
+  Previous write of size 1 at 0x00016db471c8 by thread T1:
+    #0 put z14_argv_helper_param_writes.c:17
+  Location is stack of main thread.
+== z16_argv_memcpy_into
+WARNING: ThreadSanitizer: data race
+  Write of size 1 at 0x00016d6831e0 by thread T2:
+    #0 w z16_argv_memcpy_into.c:19
+  Previous write of size 1 at 0x00016d6831e0 by thread T1:
+    #0 w z16_argv_memcpy_into.c:19
+  Location is stack of main thread.
+== z21_argv_strlcpy_dst
+WARNING: ThreadSanitizer: data race
+  Write of size 1 at 0x00016f30f1d8 by thread T2:
+    #0 w z21_argv_strlcpy_dst.c
+  Previous write of size 1 at 0x00016f30f1d8 by thread T1:
+    #0 w z21_argv_strlcpy_dst.c
+  Location is stack of main thread.
+== z27_argv_counted_param_writes
+WARNING: ThreadSanitizer: data race
+  Write of size 1 at 0x00016b8d31d0 by thread T2:
+    #0 fill z27_argv_counted_param_writes.c:17
+  Previous write of size 1 at 0x00016b8d31d0 by thread T1:
+    #0 fill z27_argv_counted_param_writes.c:17
+  Location is stack of main thread.
+== z28_argv_memmove_into
+WARNING: ThreadSanitizer: data race
+  Write of size 1 at 0x00016cfcb1d8 by thread T2:
+    #0 w z28_argv_memmove_into.c:19
+  Previous write of size 1 at 0x00016cfcb1d8 by thread T1:
+    #0 w z28_argv_memmove_into.c:19
+  Location is stack of main thread.
+== z29_argv_two_level_helper
+WARNING: ThreadSanitizer: data race
+  Write of size 1 at 0x00016d1331d8 by thread T2:
+    #0 put2 z29_argv_two_level_helper.c:17
+  Previous write of size 1 at 0x00016d1331d8 by thread T1:
+    #0 put2 z29_argv_two_level_helper.c:17
+  Location is stack of main thread.
+== z30_argv_fnptr_helper
+WARNING: ThreadSanitizer: data race
+  Write of size 1 at 0x00016d0571d8 by thread T2:
+    #0 put z30_argv_fnptr_helper.c:17
+  Previous write of size 1 at 0x00016d0571d8 by thread T1:
+    #0 put z30_argv_fnptr_helper.c:17
+  Location is stack of main thread.
+== z31_argv_main_lowercases_while_thread_reads
+WARNING: ThreadSanitizer: data race
+  Write of size 1 at 0x00016d6ef170 by main thread:
+    #0 lower z31_argv_main_lowercases_while_thread_reads.c:21
+  Previous read of size 1 at 0x00016d6ef170 by thread T1:
+    #0 w z31_argv_main_lowercases_while_thread_reads.c
+  Location is stack of main thread.
+== z32_envp_helper_writes
+WARNING: ThreadSanitizer: data race
+  Write of size 1 at 0x00016ee7f1f3 by thread T2:
+    #0 put z32_envp_helper_writes.c:17
+  Previous write of size 1 at 0x00016ee7f1f3 by thread T1:
+    #0 put z32_envp_helper_writes.c:17
+  Location is stack of main thread.
+== z66_argv_alias_loop_carried
+WARNING: ThreadSanitizer: data race
+  Write of size 1 at 0x00016bc171d0 by thread T2:
+    #0 w z66_argv_alias_loop_carried.c:20
+  Previous write of size 1 at 0x00016bc171d0 by thread T1:
+    #0 w z66_argv_alias_loop_carried.c:20
+  Location is stack of main thread.
+== z67_argv_alias_goto
+WARNING: ThreadSanitizer: data race
+  Write of size 1 at 0x00016d9a31e0 by thread T2:
+    #0 w z67_argv_alias_goto.c:22
+  Previous write of size 1 at 0x00016d9a31e0 by thread T1:
+    #0 w z67_argv_alias_goto.c:22
+  Location is stack of main thread.
+== z68_argv_ternary_owned_copy
+WARNING: ThreadSanitizer: data race
+  Write of size 1 at 0x00016bc671d0 by thread T2:
+    #0 w z68_argv_ternary_owned_copy.c:19
+  Previous write of size 1 at 0x00016bc671d0 by thread T1:
+    #0 w z68_argv_ternary_owned_copy.c:19
+  Location is stack of main thread.
+== z72_argv_view_param_writes
+WARNING: ThreadSanitizer: data race
+  Write of size 1 at 0x00016f2ab1d0 by thread T2:
+    #0 put z72_argv_view_param_writes.c:18
+  Previous write of size 1 at 0x00016f2ab1d0 by thread T1:
+    #0 put z72_argv_view_param_writes.c:18
+  Location is stack of main thread.

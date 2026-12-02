@@ -14,8 +14,8 @@
 
 #include "clang/Sema/AnalysisBasedWarnings.h"
 // TO_UPSTREAM(BoundsSafety)
-#include "clang/Sema/BoundsSafetySuggestions.h"
 #include "SemaLifetimeSafety.h"
+#include "SemaSafeCXX.h"
 #include "TypeLocBuilder.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclCXX.h"
@@ -49,6 +49,7 @@
 #include "clang/Basic/SourceLocation.h"
 #include "clang/Basic/SourceManager.h"
 #include "clang/Lex/Preprocessor.h"
+#include "clang/Sema/BoundsSafetySuggestions.h"
 #include "clang/Sema/ScopeInfo.h"
 #include "clang/Sema/SemaInternal.h"
 #include "llvm/ADT/ArrayRef.h"
@@ -62,6 +63,7 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/Support/CommandLine.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/TimeProfiler.h"
 #include <algorithm>
@@ -70,6 +72,14 @@
 #include <optional>
 
 using namespace clang;
+
+// Tests only: Safe C turns Clang's thread-safety analysis on and its errors
+// cannot be silenced, which would hide whether the ownership checker's own lock
+// rules (SafeCOwnership.cpp) reject a program by themselves.
+static llvm::cl::opt<bool> SafeCNoThreadSafety(
+    "safe-c-no-thread-safety-analysis", llvm::cl::Hidden,
+    llvm::cl::desc("Do not force Clang's thread-safety analysis on under "
+                   "-fsafe-c (tests of Safe C's own lock checker)"));
 
 //===----------------------------------------------------------------------===//
 // Unreachable code analysis.
@@ -3619,8 +3629,11 @@ sema::AnalysisBasedWarnings::getPolicyInEffectAt(SourceLocation Loc) {
       P.enableCheckUnreachable |= PolicyOverrides.enableCheckUnreachable;
       P.enableThreadSafetyAnalysis |=
           PolicyOverrides.enableThreadSafetyAnalysis;
-      P.enableThreadSafetyAnalysis |= S.getLangOpts().SafeC;
+      P.enableThreadSafetyAnalysis |=
+          S.getLangOpts().SafeC && !SafeCNoThreadSafety;
       P.enableConsumedAnalysis |= PolicyOverrides.enableConsumedAnalysis;
+      if (SafeCNoThreadSafety)
+        P.enableThreadSafetyAnalysis = false;
       return P;
     }
   }
@@ -3643,8 +3656,10 @@ sema::AnalysisBasedWarnings::getPolicyInEffectAt(SourceLocation Loc) {
   P.enableCheckUnreachable |= PolicyOverrides.enableCheckUnreachable;
   P.enableThreadSafetyAnalysis |= PolicyOverrides.enableThreadSafetyAnalysis;
   // Safe C (M5): locked data is checked always, like lifetimes.
-  P.enableThreadSafetyAnalysis |= S.getLangOpts().SafeC;
+  P.enableThreadSafetyAnalysis |= S.getLangOpts().SafeC && !SafeCNoThreadSafety;
   P.enableConsumedAnalysis |= PolicyOverrides.enableConsumedAnalysis;
+  if (SafeCNoThreadSafety)
+    P.enableThreadSafetyAnalysis = false;
   return P;
 }
 
@@ -3800,7 +3815,8 @@ static bool shouldSkipAnalysisForDecl(Sema &S, const Decl *D) {
   DiagnosticsEngine &Diags = S.getDiagnostics();
   // Safe C: the analyses report safety errors, which -w does not turn off
   // (its other warnings are still dropped when emitted).
-  if ((Diags.getIgnoreAllWarnings() && !S.getLangOpts().SafeC) ||
+  if ((Diags.getIgnoreAllWarnings() && !S.getLangOpts().SafeC &&
+       !S.getLangOpts().SafeCXX) ||
       (Diags.getSuppressSystemWarnings() &&
        S.SourceMgr.isInSystemHeader(D->getLocation())))
     return true;
@@ -4077,7 +4093,8 @@ void clang::sema::AnalysisBasedWarnings::IssueWarnings(
   DiagnosticsEngine &Diags = S.getDiagnostics();
 
   if (S.hasUncompilableErrorOccurred() ||
-      (Diags.getIgnoreAllWarnings() && !S.getLangOpts().SafeC))
+      (Diags.getIgnoreAllWarnings() && !S.getLangOpts().SafeC &&
+       !S.getLangOpts().SafeCXX))
     // exit if having uncompilable errors or ignoring all warnings:
     return;
 
@@ -4316,14 +4333,29 @@ void clang::sema::AnalysisBasedWarnings::IssueWarnings(
     }
   }
 
-  if (EnableLifetimeSafetyAnalysis) {
-    if (AC.getCFG()) {
+  // Safe C++ checks borrows on a CFG of its own with the edges into catch
+  // handlers, so a change in a try block reaches a use in its handler. The
+  // other warnings keep the usual CFG (with these edges -Wreturn-type sees
+  // paths that do not exist).
+  std::optional<AnalysisDeclContext> SafeCXXAC;
+  if (S.getLangOpts().SafeCXX) {
+    SafeCXXAC.emplace(/*AnalysisDeclContextManager=*/nullptr, D);
+    SafeCXXAC->getCFGBuildOptions() = AC.getCFGBuildOptions();
+    SafeCXXAC->getCFGBuildOptions().AddEHEdges = true;
+    SafeCXXAC->getCFGBuildOptions().EveryElementInTryThrows = true;
+  }
+  AnalysisDeclContext &BorrowAC = SafeCXXAC ? *SafeCXXAC : AC;
+  if (EnableLifetimeSafetyAnalysis &&
+      !(S.getLangOpts().SafeCXX && SafeCXXIsUnsafeFunction(D))) {
+    if (BorrowAC.getCFG()) {
       lifetimes::LifetimeSafetySemaHelperImpl LifetimeSafetySemaHelper(S);
       lifetimes::runLifetimeSafetyAnalysis(
-          AC, &LifetimeSafetySemaHelper, lifetimes::GetLifetimeSafetyOpts(S, D),
-          LSStats, S.CollectStats);
+          BorrowAC, &LifetimeSafetySemaHelper,
+          lifetimes::GetLifetimeSafetyOpts(S, D), LSStats, S.CollectStats);
     }
   }
+  if (S.getLangOpts().SafeCXX)
+    SafeCXXCheckFunction(S, D, BorrowAC);
   // Check for violations of "called once" parameter properties.
   if (S.getLangOpts().ObjC && !S.getLangOpts().CPlusPlus &&
       shouldAnalyzeCalledOnceParameters(Diags, D->getBeginLoc())) {

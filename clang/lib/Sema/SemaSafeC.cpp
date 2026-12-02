@@ -14,6 +14,8 @@
 //===----------------------------------------------------------------------===//
 
 #include "SafeCState.h"
+#include "TreeTransform.h"
+#include "clang/Basic/TargetInfo.h"
 #include "clang/AST/Attr.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/Expr.h"
@@ -98,6 +100,8 @@ void Sema::noteSafeCUnsafeRegionUsed(SourceLocation Loc) {
   }
   if (Best)
     Best->Used = true;
+  else
+    St.EarlyUses.push_back(Loc);
 }
 
 void Sema::emitSafeCUnusedUnsafeWarnings() {
@@ -107,9 +111,14 @@ void Sema::emitSafeCUnusedUnsafeWarnings() {
   // some diagnostics were never issued, so say nothing.
   if (!getLangOpts().SafeC || !SafeC || getDiagnostics().hasErrorOccurred())
     return;
+  llvm::SmallVector<SourceLocation, 2> Early;
+  std::swap(Early, SafeC->EarlyUses);
+  for (SourceLocation L : Early)
+    noteSafeCUnsafeRegionUsed(L);
   for (const SafeCState::Region &R : SafeC->Regions) {
     SourceLocation B = R.Range.getBegin();
     if (R.Used || B.isInvalid() || SourceMgr.isInSystemHeader(B) ||
+        (R.IsFunction && SafeCOwnershipReportsUnusedUnsafe) ||
         (B.isMacroID() && SourceMgr.getImmediateMacroCallerLoc(B).isMacroID()))
       continue;
     Diag(B, diag::warn_safe_c_unused_unsafe) << R.IsFunction;
@@ -140,6 +149,11 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "%0 is '_No_bounds_checks', which compiles it without run-time bounds "
      "checks; that is a promise only an audited function can make, so mark "
      "it '__unsafe' too (and say in a comment why every access is in bounds)"},
+    {"constructor-needs-unsafe", false,
+     "a '%0' function runs before or after 'main', in an order the linker "
+     "picks, so it can run before the program's startup checks (that every "
+     "struct the files pass between them has one definition); mark it "
+     "'__unsafe', or call it from 'main'"},
     {"outparam-local-type", true,
      "the callee stores a pointer without bounds into %0, but a local "
      "pointer carries them by default; declare it as '%1;'"},
@@ -218,6 +232,19 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "%0 of this function has different ownership or bounds annotations than "
      "in %1, so a call through the pointer would not be checked the same way; "
      "write the function's annotations in the pointer's type"},
+    {"lock-field", false,
+     "a lock's fields are used only by its lock and unlock functions (marked "
+     "'__unsafe'); a write here races with every thread that takes the lock"},
+    {"guard-not-shared", false,
+     "%0 is guarded by a lock each thread has its own copy of, or that is not a "
+     "global, so holding it keeps no other thread out; guard it with a global "
+     "lock"},
+    {"global-shared", false,
+     "%0 can be changed by any thread, so two threads could race on it; "
+     "declare it '_Thread_local' (one per thread, the same as now in a program "
+     "with one thread), '_Atomic', '_Guarded_by(lock)', 'const' if it never "
+     "changes, or mark it '__unsafe' if one thread sets it before the others "
+     "start"},
     {"fn-library-pointer", false,
      "%0 is checked only when called by name; call it inside a function of "
      "your own and use that one's address"},
@@ -227,11 +254,19 @@ const SafeCDiagInfo SafeCDiagTable[] = {
     {"tag-address", false,
      "%0 is a tag: changing it through a pointer would leave the union holding "
      "another member's bytes; assign it by name, together with the member"},
+    {"address-of-wide-local", false,
+     "the address of %0 is passed where a pointer to one element is stored, "
+     "so %0 must be one too; declare it '__single' (as in 'T *__single "
+     "_Owned _Nullable x')"},
     {"library-unchecked", false,
      "nothing says how much memory %0 accesses or keeps, so this call cannot "
      "be checked; use a checked function ('snprintf', 'fread', 'strtol'), or "
      "write one wrapper for it that checks its sizes, with the call itself in "
      "'__unsafe'"},
+    {"library-unchecked-ncmp", false,
+     "%0 is checked only with strings ('__null_terminated'), and this "
+     "argument is a buffer; to compare a prefix of a buffer use 'memcmp', "
+     "which checks the length against both buffers"},
     {"builtin-unchecked-name", false,
      "'%0' is a compiler builtin that accesses memory without any check; use "
      "'<stdatomic.h>' operations on an '_Atomic' object"},
@@ -258,6 +293,19 @@ const SafeCDiagInfo SafeCDiagTable[] = {
     {"out-arg", false,
      "%0 writes through this pointer unchecked; pass '&variable' of a plain "
      "local variable and copy the value where it belongs after the call"},
+    {"over-aligned", false,
+     "%0 needs more alignment than 'malloc' gives, so this pointer may be "
+     "misaligned; use a type with at most 16-byte alignment"},
+    {"aligned-typedef", false,
+     "an 'aligned' type alias changes what a pointer to it promises without "
+     "a cast Safe C can check; put '_Alignas' on the variable or field"},
+    {"vla-type-name", false,
+     "a run-time array length in a cast or compound literal's type is not "
+     "checked; give the length to a local variable-length array, or use a "
+     "pointer to the element"},
+    {"offsetof-index", false,
+     "'offsetof' with an index known only at run time is not supported; use "
+     "a constant index, or add the element's offset times its size"},
     {"vla-pointer", false,
      "the length in this pointer's type (%0) is not checked against what it "
      "points to; use a pointer to the element with '__counted_by(n)'"},
@@ -315,6 +363,21 @@ const SafeCDiagInfo SafeCDiagTable[] = {
     {"atomic-pointer", false,
      "this pointer's bounds are not checked by an atomic operation; pass "
      "'&variable' or '&s.field', or store it in a '__single' pointer first"},
+    {"returns-one-char", false,
+     "this returns a pointer into a buffer as a pointer to one %0, so the "
+     "caller can neither read it as a string nor index past it; return the "
+     "index instead, or give the result a size ('__counted_by')"},
+    {"alloc-size-differs", false,
+     "an earlier declaration of %0 gives 'alloc_size' different sizes, and "
+     "its callers took their bounds from it; give every declaration the "
+     "same 'alloc_size'"},
+    {"alloc-size-redecl", false,
+     "%0 is already defined, and its body was checked against the "
+     "'alloc_size' written there; put 'alloc_size' on the definition"},
+    {"types-file", false,
+     "%0 here is believed as the library's contract, and nothing checks it; "
+     "put it in a types file, a header that starts with '#pragma clang "
+     "safe_c types' (types.md)"},
     {"redeclared", false,
      "%0 is a library function; include its header, whose declaration says "
      "what it accesses"},
@@ -348,6 +411,35 @@ const SafeCDiagInfo SafeCDiagTable[] = {
     {"atomic-member", false,
      "a field of an '_Atomic' struct is accessed without synchronization; load "
      "or store the whole struct"},
+    {"strerror-shared", false,
+     "'strerror' may write its text into one buffer every thread shares, so "
+     "two threads calling it race; use 'perror', or print 'errno' as a "
+     "number"},
+    {"atomic-bool", false,
+     "an '_Atomic _Bool' is not supported yet; use an '_Atomic int' holding 0 "
+     "or 1"},
+    {"unchecked-copy", false,
+     "%0 holds state its library or an '__unsafe' function manages (an "
+     "'_Unchecked' or library-private pointer), so a copy would share it and "
+     "both could free it; pass a pointer to the one you have"},
+    {"promise-redecl", false,
+     "%0 gains a promise (noreturn, pure, const, malloc, nonnull, alignment) "
+     "its earlier declaration does not make; calls checked before here did "
+     "not rely on it; put it on the first declaration"},
+    {"malloc-attr", false,
+     "'malloc' promises fresh memory and nothing checks it; use "
+     "'alloc_size', whose body Safe C checks returns only fresh memory"},
+    {"lock-annot-redecl", false,
+     "%0 gains a lock annotation its earlier declaration does not have; a "
+     "pointer to it taken before here would skip the lock; put the "
+     "annotation on the first declaration"},
+    {"macro-protected", false,
+     "%select{redefining|undefining}0 %1 changes what %select{the system "
+     "header|Safe C}2 defined, and nothing checks the new meaning; use a name "
+     "of your own"},
+    {"packed-member-addr", false,
+     "the address of %0 in packed %1 may not be aligned for its type; copy "
+     "the field into a local, or take it as a 'char *' or 'void *'"},
     {"cast-align", false,
      "%0 needs stricter alignment than %1 has, and the address may not have "
      "it; 'memcpy' the bytes into a variable of type %0"},
@@ -368,14 +460,40 @@ const SafeCDiagInfo SafeCDiagTable[] = {
     {"const-end", false,
      "%0 would set a pointer that can write to text that must not change; pass "
      "NULL for the end, and use 'str_int' (text.h) to know where a number ends"},
-    {"const-search", false,
-     "%0 drops the 'const' of what it searches, so this could write memory "
-     "that must not change; keep the result in a 'const' pointer"},
     {"library-field", false,
      "the fields of %0 belong to the library; use its functions"},
     {"atomic-cast", false,
      "a pointer to an '_Atomic' object used as a plain pointer makes "
      "unsynchronized accesses; keep the '_Atomic' type"},
+    {"private-field", false,
+     "%0 is a field of %1, which is '_Private': its fields are used only "
+     "inside '__unsafe', by the functions that keep its promises; call them "
+     "instead"},
+    {"main-args-const", false,
+     "the strings in %0 are read only, since any thread may be handed one; "
+     "declare them 'const char', as in 'const char *__null_terminated _Static "
+     "const *__counted_by(argc) argv', or write 'char **argv'"},
+    {"library-global", false,
+     "%0 is a variable of the C library that any thread may change, so two "
+     "threads could race on it; use it only inside '__unsafe' while one thread "
+     "runs (as 'getopt' and 'optind' are used before threads start)"},
+    {"atomic-init", false,
+     "'atomic_init' is not an atomic operation, so another thread's atomic "
+     "access races with it; assign it ('x = 0;' is atomic) or use 'atomic_store'"},
+    {"sync-copy", false,
+     "%0 holds an '_Atomic' or a lock, and copying, assigning or clearing it "
+     "whole touches them without the atomic operations or the lock; use its "
+     "fields one by one with atomic operations"},
+    {"guarded-released", false,
+     "%0 is guarded by a lock that %1 gives back, so %1 could use this pointer "
+     "after unlocking; pass a copy of the value, or keep the lock in the caller"},
+    {"lock-init", false,
+     "%0 is a lock, and a lock that is not initialized may lock nothing; "
+     "initialize it, as in '= MUTEX_INIT'"},
+    {"guarded-result", false,
+     "%0 is guarded by a lock, and this call returns a pointer that may be into "
+     "it, which could be used after the lock is given back; read what you need "
+     "under the lock, or pass it to a function that returns a number"},
     {"guarded-address", false,
      "%0 is guarded by a lock, and a pointer to it kept here could be used "
      "without the lock; pass '&%0' directly to the function that needs it"},
@@ -429,9 +547,22 @@ struct UnsafeFunction {
   StringRef Name, Why, Instead;
 };
 } // namespace
-/// Library functions with no safe use, or none that can be checked. (Apple's
-/// headers already name the replacements of gets, strcpy, strcat, sprintf...)
+/// Library functions with no safe use, or none that can be checked. Apple's
+/// headers also mark gets, strcpy, strcat and sprintf unavailable; glibc's do
+/// not, so they are listed here too.
 static const UnsafeFunction UnsafeFunctions[] = {
+    {"gets", "writes a line of any length into the buffer it is given",
+     "'fgets(buffer, sizeof buffer, stdin)'"},
+    {"strcpy", "writes a string of any length into the buffer it is given",
+     "'snprintf(buffer, sizeof buffer, \"%s\", s)'"},
+    {"stpcpy", "writes a string of any length into the buffer it is given",
+     "'snprintf(buffer, sizeof buffer, \"%s\", s)'"},
+    {"strcat", "writes a string of any length into the buffer it is given",
+     "'snprintf' at the end of what the buffer holds"},
+    {"sprintf", "writes text of any length into the buffer it is given",
+     "'snprintf(buffer, sizeof buffer, ...)'"},
+    {"vsprintf", "writes text of any length into the buffer it is given",
+     "'vsnprintf(buffer, sizeof buffer, ...)'"},
     {"strtok", "writes into the string and remembers it between calls",
      "'str_before' and 'str_after' (text.h), or 'strcspn' for where each "
      "word ends"},
@@ -448,6 +579,38 @@ static const UnsafeFunction UnsafeFunctions[] = {
     {"tempnam", "names a file that another program may create first", "'mkstemp'"},
     {"mktemp", "names a file that another program may create first", "'mkstemp'"},
     {"asctime", "writes into one buffer the whole program shares", "'strftime'"},
+    // (blind attack 2026-11-29, g62: ctime returns asctime's buffer. glibc's
+    // localtime and gmtime share one struct tm too.)
+    {"ctime", "writes into one buffer the whole program shares",
+     "'localtime_r' and 'strftime'"},
+    {"localtime", "returns one struct the whole program shares", "'localtime_r'"},
+    // (round 7: x97-x106; with a NULL locale it only reads, which is allowed.)
+    {"setlocale", "changes the locale every thread is using",
+     "a small function marked '__unsafe' that sets it before threads start; "
+     "'setlocale(category, NULL)' reads it"},
+    {"setlogmask", "changes the log mask every thread uses",
+     "a small function marked '__unsafe' that sets it before threads start"},
+    // (round 6: w40-w46, w60, w61: state the whole program shares.)
+    {"mbtowc", "keeps a conversion state the whole program shares", "'mbrtowc' with a state of your own"},
+    {"mblen", "keeps a conversion state the whole program shares", "'mbrlen' with a state of your own"},
+    {"wctomb", "keeps a conversion state the whole program shares", "'wcrtomb' with a state of your own"},
+    {"rand", "uses one generator the whole program shares", "'rand_r', or 'arc4random'"},
+    {"srand", "seeds one generator the whole program shares", "'rand_r', or 'arc4random'"},
+    {"random", "uses one generator the whole program shares", "'arc4random'"},
+    {"srandom", "seeds one generator the whole program shares", "'arc4random'"},
+    {"sranddev", "seeds one generator the whole program shares", "'arc4random'"},
+    {"drand48", "uses one generator the whole program shares", "'erand48' with a state of your own"},
+    {"lrand48", "uses one generator the whole program shares", "'nrand48' with a state of your own"},
+    {"mrand48", "uses one generator the whole program shares", "'jrand48' with a state of your own"},
+    {"srand48", "seeds one generator the whole program shares", "'erand48' with a state of your own"},
+    {"lgamma", "writes 'signgam', which the whole program shares", "'lgamma_r'"},
+    {"lgammaf", "writes 'signgam', which the whole program shares", "'lgammaf_r'"},
+    {"lgammal", "writes 'signgam', which the whole program shares", "'lgammal_r'"},
+    // (round 5: v90, v91.)
+    {"hcreate", "makes the one hash table the whole program shares", "a map of your own (map.h)"},
+    {"hsearch", "uses the one hash table the whole program shares", "a map of your own (map.h)"},
+    {"hdestroy", "frees the one hash table the whole program shares", "a map of your own (map.h)"},
+    {"gmtime", "returns one struct the whole program shares", "'gmtime_r'"},
     {"asctime_r", "writes a string of any length", "'strftime'"},
     {"ctime_r", "writes a string of any length", "'localtime_r' and 'strftime'"},
     {"putenv", "keeps the string it is given",
@@ -483,16 +646,134 @@ static const UnsafeFunction UnsafeFunctions[] = {
     {"atoll", "is undefined for a number too big", "'strtoll'"},
 };
 
+namespace {
+/// Moves a field's type from the types file's struct to the library's: the
+/// count in '__counted_by(size)' names the library's 'size'.
+struct FieldRebinder : TreeTransform<FieldRebinder> {
+  llvm::DenseMap<Decl *, Decl *> Map;
+  FieldRebinder(Sema &S) : TreeTransform(S) {}
+  bool AlwaysRebuild() { return true; }
+  Decl *TransformDecl(SourceLocation, Decl *D) {
+    auto It = Map.find(D);
+    return It != Map.end() ? It->second : D;
+  }
+  // The count names a field, which C only does inside an attribute: refer to
+  // the library's field directly rather than look the name up again.
+  ExprResult TransformDeclRefExpr(DeclRefExpr *E) {
+    auto It = Map.find(E->getDecl());
+    if (It == Map.end())
+      return E;
+    auto *F = cast<ValueDecl>(It->second);
+    return DeclRefExpr::Create(SemaRef.Context, E->getQualifierLoc(),
+                               E->getTemplateKeywordLoc(), F,
+                               E->refersToEnclosingVariableOrCapture(),
+                               E->getLocation(), F->getType(), E->getValueKind());
+  }
+};
+} // namespace
+
+bool clang::mergeSafeCTypesRecord(Sema &S, RecordDecl *Prev, RecordDecl *New) {
+  SourceManager &SM = S.getSourceManager();
+  if (!S.getLangOpts().SafeC || !Prev || !New || Prev->isUnion() != New->isUnion() ||
+      !SM.isInSystemHeader(Prev->getLocation()) ||
+      SM.isInSystemHeader(New->getLocation()))
+    return false;
+  // Believed only from a types file, which one line marks: elsewhere it
+  // would let a program annotate a library's struct however it likes (blind
+  // round 5: 'char *_Owned tm_zone', then free what gmtime_r set). Taken as
+  // the library's own definition, so no second error follows.
+  if (!S.getPreprocessor().isSafeCTypesFile(New->getLocation())) {
+    S.SafeCDiag(New->getLocation(), "types-file")
+        << ("this restatement of '" + New->getName() + "'").str();
+    return true;
+  }
+  ASTContext &Ctx = S.Context;
+  // Field for field: the same name, the same type but for what the pointers
+  // are annotated with, and the same size, so the library's layout stands.
+  auto Bare = [&](QualType T) {
+    return T.getDesugaredType(Ctx).getCanonicalType().getUnqualifiedType();
+  };
+  // A count or a pointer kind of the same size changes nothing in memory; what
+  // a pointer points to must be laid out the same all the way down.
+  auto SameLayout = [&](QualType A, QualType B) {
+    A = Ctx.getBaseElementType(A);
+    B = Ctx.getBaseElementType(B);
+    if (A->isPointerType() && B->isPointerType())
+      return Ctx.getTypeSize(A) == Ctx.getTypeSize(B) &&
+             Ctx.hasSameBoundsSafetyPointerLayout(A->getPointeeType(),
+                                                  B->getPointeeType());
+    return Ctx.hasSameBoundsSafetyPointerLayout(A, B);
+  };
+  SmallVector<std::pair<FieldDecl *, FieldDecl *>, 8> Pairs;
+  auto PI = Prev->field_begin(), PE = Prev->field_end();
+  auto NI = New->field_begin(), NE = New->field_end();
+  for (; PI != PE && NI != NE; ++PI, ++NI) {
+    QualType PT = PI->getType(), NT = NI->getType();
+    if (PI->getDeclName() != NI->getDeclName() ||
+        PI->isBitField() != NI->isBitField() ||
+        Ctx.getTypeSize(PT) != Ctx.getTypeSize(NT) ||
+        !SameLayout(PT, NT) ||
+        !Ctx.hasSimilarType(Bare(PT), Bare(NT)) ||
+        PT.getLocalQualifiers() != NT.getLocalQualifiers())
+      return false;
+    if (PI->isBitField() &&
+        PI->getBitWidthValue() != NI->getBitWidthValue())
+      return false;
+    Pairs.push_back({*PI, *NI});
+  }
+  if (PI != PE || NI != NE)
+    return false;
+  // A field the types file marks '_Unchecked' is state the library manages:
+  // the struct is not copied (memory round 13, z_stream t = s).
+  if (llvm::any_of(Pairs, [](auto PN) {
+        QualType T = PN.second->getType();
+        return T->isAnyPointerType() && safec::pointerKind(T) == "unchecked";
+      }))
+    Prev->addAttr(AnnotateAttr::CreateImplicit(Ctx, "safec_nocopy", nullptr, 0));
+  FieldRebinder R(S);
+  for (auto [P, N] : Pairs)
+    R.Map[N] = P;
+  for (auto [P, N] : Pairs) {
+    if (P->getType() == N->getType())
+      continue;
+    // From the type, not its source info: the bounds attributes change a
+    // field's type after its source info is made.
+    TypeSourceInfo *TSI =
+        R.TransformType(Ctx.getTrivialTypeSourceInfo(N->getType(), N->getLocation()));
+    if (!TSI)
+      return false;
+    P->setType(TSI->getType());
+    P->setTypeSourceInfo(TSI);
+    if (const auto *CAT = TSI->getType()->getAs<CountAttributedType>())
+      S.AttachDependerDeclsAttr(P, CAT, /*Level=*/0);
+  }
+  // Every field is described now, so the ownership checker reads its
+  // pointers as it does the program's own structs'.
+  Prev->addAttr(AnnotateAttr::CreateImplicit(Ctx, "safec_types", nullptr, 0));
+  // And what the types file says of the struct itself ('struct _View').
+  for (const auto *A : New->specific_attrs<AnnotateAttr>())
+    if (A->getAnnotation().starts_with("safec_"))
+      Prev->addAttr(AnnotateAttr::CreateImplicit(Ctx, A->getAnnotation(),
+                                                 nullptr, 0));
+  return true;
+}
+
 bool clang::checkSafeCUnsafeFunction(Sema &S, const FunctionDecl *F,
                                      SourceLocation Loc, ArrayRef<Expr *> Args) {
   if (!S.getLangOpts().SafeC || !F || !F->getIdentifier() || !F->isExternC() ||
       S.getSourceManager().isInSystemHeader(Loc) ||
       !S.getSourceManager().isInSystemHeader(F->getLocation()))
     return false;
+  // The header already made naming it an error that says what to use instead;
+  // the call's other checks skip it. The call itself is built as usual: a
+  // failed one would reach code generation, which still runs after this
+  // error (round 9: z33 crashed it).
+  if (F->hasAttr<UnavailableAttr>())
+    return false;
   for (const UnsafeFunction &U : UnsafeFunctions)
     if (F->getName() == U.Name) {
       // With no buffer it allocates one.
-      if (U.Name == "realpath" && Args.size() == 2 &&
+      if ((U.Name == "realpath" || U.Name == "setlocale") && Args.size() == 2 &&
           Args[1]->isNullPointerConstant(S.Context, Expr::NPC_ValueDependentIsNotNull))
         return false;
       S.SafeCDiag(Loc, "unsafe-function") << U.Name << U.Why << U.Instead;
@@ -729,55 +1010,18 @@ static const FieldDecl *pointerUnionMember(const ASTContext &Ctx,
 namespace {
 class PointerKindChecker : public RecursiveASTVisitor<PointerKindChecker> {
   Sema &S;
-  /// `char *t = strchr(constant, 'x')`.
-  void checkConstSearch(const Expr *Src) {
-    const auto *Call =
-        dyn_cast<CallExpr>(safec::peel(Src)->IgnoreParenCasts());
-    const FunctionDecl *F = Call ? Call->getDirectCallee() : nullptr;
-    // Text the library keeps.
-    if (F && F->isExternC() && F->getIdentifier() &&
-        llvm::is_contained({"strerror", "getenv", "setlocale", "strsignal", "tmpnam"},
-                           F->getName())) {
-      S.SafeCDiag(Call->getExprLoc(), "const-search") << F;
-      return;
-    }
-    if (!F || !F->isExternC() || !F->getIdentifier() ||
-        !llvm::is_contained({"strchr", "strrchr", "strstr", "strpbrk", "memchr",
-                             "strcasestr", "strnstr", "index", "rindex"},
-                            F->getName()))
-      return;
-    const Expr *A = Call->getArg(0);
-    for (;;) {
-      A = safec::peel(A)->IgnoreParens();
-      if (const auto *PPE = dyn_cast<BoundsSafetyPointerPromotionExpr>(A))
-        A = PPE->getPointer();
-      else if (const auto *T = dyn_cast<TerminatedByFromIndexableExpr>(A))
-        A = T->getPointer();
-      else
-        break;
-    }
-    QualType T = A->getType();
-    QualType Elem = T->isPointerType() ? T->getPointeeType()
-                    : T->isArrayType()
-                        ? QualType(T->getPointeeOrArrayElementType(), 0)
-                        : QualType();
-    bool Const = !Elem.isNull() && (Elem.isConstQualified() ||
-                                    T.isConstQualified() ||
-                                    isa<StringLiteral>(A));
-    if (const auto *AT = T->getAsArrayTypeUnsafe())
-      Const |= AT->getElementType().isConstQualified();
-    if (Const)
-      S.SafeCDiag(Call->getExprLoc(), "const-search") << F;
-  }
 
-  void checkStore(QualType Dst, const Expr *Src) {
-    if (Dst->isPointerType() && !Dst->getPointeeType().isConstQualified())
-      checkConstSearch(Src);
+  static bool isPrivateRecord(const RecordDecl *RD) {
+    return llvm::any_of(RD->specific_attrs<AnnotateAttr>(),
+                        [](const AnnotateAttr *A) {
+                          return A->getAnnotation() == "safec_private";
+                        });
   }
 
 public:
   // The function body being checked, if any (null for global initializers).
   const Stmt *Body = nullptr;
+  const FunctionDecl *Fn = nullptr; // the function whose body this is
   explicit PointerKindChecker(Sema &S, const Stmt *Body = nullptr)
       : S(S), Body(Body) {}
 
@@ -964,7 +1208,65 @@ public:
         ME->getMemberDecl()->hasAttr<DependerDeclsAttr>())
       S.SafeCDiag(E->getExprLoc(), "nested-count") << ME->getMemberDecl();
   }
+  /// '{ 1, g }': an element of a braced list is copied with no read of it
+  /// as a whole in the tree (round 3: t25, t61, t63, t66, t67, t70, t127).
+  /// (The tree walk sees the list as written; the copies, as reads of whole
+  /// values, are in its semantic form.)
+  llvm::SmallPtrSet<const InitListExpr *, 8> SeenLists;
+  bool VisitInitListExpr(InitListExpr *ILE) {
+    const InitListExpr *Sem =
+        ILE->isSyntacticForm() && ILE->getSemanticForm() ? ILE->getSemanticForm() : ILE;
+    if (!SeenLists.insert(Sem).second)
+      return true;
+    checkListCopies(Sem);
+    return true;
+  }
+  /// Every element, also in the lists the compiler builds when braces are left
+  /// out or a designator has several steps (round 4: u61, u62, u78).
+  void checkListCopies(const InitListExpr *L, unsigned Depth = 0) {
+    if (!L || Depth > 16)
+      return;
+    // A '_Private' struct's fields are also set by a braced list or compound
+    // literal ('{ .run = fake }'), with no member expression (Fable review
+    // 2026-12-01, t3c). Fields the list leaves out are zeroed, as by '= {}'.
+    if (const RecordDecl *RD = L->getType()->getAsRecordDecl();
+        RD && isPrivateRecord(RD))
+      for (const FieldDecl *F : RD->fields()) {
+        const Expr *I = F->getFieldIndex() < L->getNumInits()
+                            ? L->getInit(F->getFieldIndex())
+                            : nullptr;
+        if (I && !isa<ImplicitValueInitExpr>(I)) {
+          S.SafeCDiag(I->getBeginLoc(), "private-field") << F << RD;
+          break;
+        }
+      }
+    for (const Expr *I : L->inits()) {
+      if (!I)
+        continue;
+      const Expr *E = I->IgnoreParens();
+      if (const auto *Sub = dyn_cast<InitListExpr>(E)) {
+        if (SeenLists.insert(Sub).second)
+          checkListCopies(Sub, Depth + 1);
+        continue;
+      }
+      if (const auto *U = dyn_cast<DesignatedInitUpdateExpr>(E)) {
+        if (const auto *Sub = U->getUpdater(); Sub && SeenLists.insert(Sub).second)
+          checkListCopies(Sub, Depth + 1);
+        E = U->getBase()->IgnoreParens();
+      }
+      const auto *C = dyn_cast<ImplicitCastExpr>(E);
+      if (C && C->getCastKind() == CK_LValueToRValue && safec::holdsSync(S.Context, C->getType()))
+        S.SafeCDiag(I->getExprLoc(), "sync-copy") << C->getType();
+    }
+  }
   bool VisitBinaryOperator(BinaryOperator *BO) {
+    if (BO->isAssignmentOp())
+      markWritten(BO->getLHS());
+    if (BO->getOpcode() == BO_Assign && safec::holdsSync(S.Context, BO->getLHS()->getType()))
+      S.SafeCDiag(BO->getExprLoc(), "sync-copy") << BO->getLHS()->getType();
+    else if (BO->getOpcode() == BO_Assign &&
+             safec::holdsUnchecked(S.Context, BO->getLHS()->getType()))
+      S.SafeCDiag(BO->getExprLoc(), "unchecked-copy") << BO->getLHS()->getType();
     // (Not the sums bounds safety makes of values it already has.)
     if (BO->isAdditiveOp() && BO->getType()->isAnyPointerType() &&
         !isa<OpaqueValueExpr>(BO->getLHS()->IgnoreParenCasts()) &&
@@ -994,8 +1296,6 @@ public:
         if (const auto *F = dyn_cast<FieldDecl>(ME->getMemberDecl());
             F && isTagField(F))
           S.SafeCDiag(BO->getOperatorLoc(), "tag-address") << F;
-    if (BO->getOpcode() == BO_Assign)
-      checkStore(BO->getLHS()->getType(), BO->getRHS());
     return true;
   }
 
@@ -1089,6 +1389,28 @@ public:
           return !V || !VT || V->isNegative() || V->uge(VT->getNumElements());
         }())
       S.SafeCDiag(Idx->getExprLoc(), "vector-index");
+    return true;
+  }
+  /// 'return s + i;' from a function whose result is a plain 'char *': the
+  /// result points at one char, so the caller cannot read it as a string, and
+  /// a program that does stops at run time with no compile error (usability
+  /// round 2026-11-30, the one correct program accepted and then stopped).
+  bool VisitReturnStmt(ReturnStmt *R) {
+    const Expr *RV = R->getRetValue();
+    if (!RV)
+      return true;
+    QualType T = RV->getType();
+    const Expr *In = RV->IgnoreParenImpCasts();
+    // A counted result ('__counted_by_or_null(n)') keeps the size, and so
+    // does an 'alloc_size' allocator's.
+    if (Fn && (Fn->hasAttr<AllocSizeAttr>() ||
+               Fn->getReturnType()->isBoundsAttributedType()))
+      return true;
+    if (T->isSinglePointerType() && !T->isBoundsAttributedType() &&
+        T->getPointeeType()->isAnyCharacterType() &&
+        In->getType()->isPointerTypeWithBounds())
+      S.SafeCDiag(RV->getExprLoc(), "returns-one-char")
+          << T->getPointeeType().getUnqualifiedType();
     return true;
   }
   /// The language Safe C has rules for. Anything else is an error: a kind of
@@ -1249,6 +1571,11 @@ public:
       S.SafeCDiag(P->getExprLoc(), "atomic-pointer");
   }
   bool VisitAtomicExpr(AtomicExpr *E) {
+    // atomic_init is a plain store, not an atomic one (blind attack
+    // 2026-11-29, g13); '= value' on an '_Atomic' object is atomic.
+    if (E->getOp() == AtomicExpr::AO__c11_atomic_init ||
+        E->getOp() == AtomicExpr::AO__opencl_atomic_init)
+      S.SafeCDiag(E->getExprLoc(), "atomic-init");
     checkAtomicPointer(E->getPtr());
     if (E->isCmpXChg())
       checkAtomicPointer(E->getVal1());
@@ -1260,8 +1587,9 @@ public:
   }
   bool VisitMemberExprFields(MemberExpr *E) {
     const auto *F = dyn_cast<FieldDecl>(E->getMemberDecl());
-    if (F && isLibraryHandle(S.Context.getCanonicalTagType(F->getParent())) &&
-        !S.getSourceManager().isInSystemMacro(E->getExprLoc()))
+    // (Also from a system macro: clearerr_unlocked, feof_unlocked and
+    // ferror_unlocked are '(p)->_flags' with no lock: round 5, v18-v35.)
+    if (F && isLibraryHandle(S.Context.getCanonicalTagType(F->getParent())))
       S.SafeCDiag(E->getExprLoc(), "library-field") << F->getParent();
     return true;
   }
@@ -1270,6 +1598,7 @@ public:
     return true;
   }
   bool VisitDeclRefExpr(DeclRefExpr *E) {
+    checkLibraryGlobal(E);
     collectVoid();
     const auto *F = dyn_cast<FunctionDecl>(E->getDecl());
     if (F && llvm::is_contained(S.safeC().UnsafeCalls, E->getExprLoc()))
@@ -1310,12 +1639,22 @@ public:
   }
   bool VisitMemberExpr(MemberExpr *E) {
     VisitMemberExprFields(E);
+    if (const auto *F = dyn_cast<FieldDecl>(E->getMemberDecl());
+        F && F->getParent()->hasAttr<CapabilityAttr>())
+      S.SafeCDiag(E->getExprLoc(), "lock-field");
+    // A '_Private' struct's fields: only inside '__unsafe' (blind attack
+    // 2026-11-29, g79-g81, g91: the spawner read and freed the running
+    // thread's data through its handle). SafeCDiag is what lets them there.
+    if (const auto *F = dyn_cast<FieldDecl>(E->getMemberDecl());
+        F && isPrivateRecord(F->getParent()))
+      S.SafeCDiag(E->getExprLoc(), "private-field") << F << F->getParent();
     if (!E->isArrow() &&
         E->getBase()->IgnoreParenImpCasts()->getType()->isAtomicType())
       S.SafeCDiag(E->getExprLoc(), "atomic-member");
     return true;
   }
   bool VisitArraySubscriptExpr(ArraySubscriptExpr *E) {
+    IndexedDecay.insert(E->getBase()->IgnoreParens());
     checkOrder(E->getBase(), E->getIdx(), E->getExprLoc());
     checkOrder(E->getIdx(), E->getBase(), E->getExprLoc());
     VisitMatrixOrVector(E->getBase(), E->getIdx());
@@ -1352,6 +1691,16 @@ public:
     CollectedVoid = true;
     struct Finder : RecursiveASTVisitor<Finder> {
       PointerKindChecker *C;
+      // A call whose arguments were rejected is kept as a recovery
+      // expression: its callee is still called by name, not taken.
+      bool VisitRecoveryExpr(RecoveryExpr *E) {
+        if (!E->subExpressions().empty())
+          if (const Expr *Callee = E->subExpressions()[0]->IgnoreParenImpCasts();
+              isa<DeclRefExpr>(Callee) &&
+              isa<FunctionDecl>(cast<DeclRefExpr>(Callee)->getDecl()))
+            C->DirectCallees.insert(Callee);
+        return true;
+      }
       bool VisitCallExpr(CallExpr *Call) {
         const FunctionDecl *F = Call->getDirectCallee();
         if (F)
@@ -1384,16 +1733,41 @@ public:
     if (UO->getOpcode() != UO_AddrOf)
       return true;
     collectVoid();
-    const Expr *E = UO->getSubExpr()->IgnoreParens();
-    const ValueDecl *D = nullptr;
-    if (const auto *DRE = dyn_cast<DeclRefExpr>(E))
-      D = DRE->getDecl();
-    else if (const auto *ME = dyn_cast<MemberExpr>(E))
-      D = ME->getMemberDecl();
-    if (D && D->hasAttr<GuardedByAttr>() && !VoidOk.contains(UO))
+    const ValueDecl *D = guardedRoot(UO->getSubExpr());
+    if (D && !VoidOk.contains(UO))
       S.SafeCDiag(UO->getOperatorLoc(), "guarded-address") << D->getName();
     return true;
   }
+  /// The guarded variable or field E is part of: 'hits', 'table[1]',
+  /// 'g.inner.v', 'table[i].v'. (Not through '->' or a pointer's '[]': that
+  /// memory is not the variable's.)
+  static const ValueDecl *guardedRoot(const Expr *E) {
+    for (;;) {
+      E = E->IgnoreParenImpCasts();
+      if (const auto *DRE = dyn_cast<DeclRefExpr>(E)) {
+        const ValueDecl *D = DRE->getDecl();
+        return D->hasAttr<GuardedByAttr>() ? D : nullptr;
+      }
+      if (const auto *ME = dyn_cast<MemberExpr>(E)) {
+        if (ME->getMemberDecl()->hasAttr<GuardedByAttr>())
+          return ME->getMemberDecl();
+        if (ME->isArrow())
+          return nullptr;
+        E = ME->getBase();
+        continue;
+      }
+      if (const auto *ASE = dyn_cast<ArraySubscriptExpr>(E)) {
+        if (!ASE->getBase()->IgnoreParenImpCasts()->getType()->isArrayType())
+          return nullptr;
+        E = ASE->getBase();
+        continue;
+      }
+      return nullptr;
+    }
+  }
+  /// Array decays that are only indexed ('table[i]'): the access itself is
+  /// what the lock analysis checks.
+  llvm::SmallPtrSet<const Expr *, 16> IndexedDecay;
   bool isLibraryHandle(QualType T) {
     const RecordDecl *RD = T->getAsRecordDecl();
     return RD && S.getSourceManager().isInSystemHeader(RD->getLocation()) &&
@@ -1403,7 +1777,58 @@ public:
   }
   // Arguments of 'free', which writes nothing.
   llvm::SmallPtrSet<const Expr *, 8> FlexMayConvert;
+  // A type written in a cast or compound literal may hold a run-time array
+  // length, which is evaluated, but neither lock checker nor the ownership
+  // checker (ClangIR does not emit it) sees inside it (blind thread round
+  // 13: 'hits++' and a thread spawn in '(char (*)[n])0').
+  bool VisitCompoundLiteralExpr(CompoundLiteralExpr *E) {
+    if (E->getTypeSourceInfo()->getType()->isVariablyModifiedType())
+      S.SafeCDiag(E->getBeginLoc(), "vla-type-name");
+    return true;
+  }
+  // offsetof with a run-time array index crashes ClangIR (round 13).
+  bool VisitOffsetOfExpr(OffsetOfExpr *E) {
+    for (unsigned I = 0, N = E->getNumExpressions(); I != N; ++I)
+      if (!E->getIndexExpr(I)->isIntegerConstantExpr(S.Context))
+        S.SafeCDiag(E->getBeginLoc(), "offsetof-index");
+    return true;
+  }
   bool VisitCastExpr(CastExpr *C) {
+    if (const auto *EC = dyn_cast<ExplicitCastExpr>(C);
+        EC && EC->getTypeAsWritten()->isVariablyModifiedType())
+      S.SafeCDiag(C->getBeginLoc(), "vla-type-name");
+    // An array field of a packed struct decays to a pointer that may not be
+    // aligned for its element (memory round 10; '&s.x' is caught where clang
+    // warns). Any packed struct or field on the way counts.
+    if (C->getCastKind() == CK_ArrayToPointerDecay)
+      if (const auto *ME =
+              dyn_cast<MemberExpr>(C->getSubExpr()->IgnoreParens())) {
+        QualType Elt = S.Context.getBaseElementType(ME->getType());
+        bool Packed = false;
+        for (const MemberExpr *M = ME; M;
+             M = dyn_cast<MemberExpr>(M->getBase()->IgnoreParenImpCasts())) {
+          const auto *FD = dyn_cast<FieldDecl>(M->getMemberDecl());
+          Packed |= FD && (FD->hasAttr<PackedAttr>() ||
+                           FD->getParent()->hasAttr<PackedAttr>() ||
+                           FD->getParent()->hasAttr<MaxFieldAlignmentAttr>());
+        }
+        if (Packed && !Elt->isIncompleteType() &&
+            !S.Context.getTypeAlignInChars(Elt).isOne())
+          S.SafeCDiag(C->getBeginLoc(), "packed-member-addr")
+              << ME->getMemberDecl()
+              << cast<FieldDecl>(ME->getMemberDecl())->getParent();
+      }
+    // malloc, calloc and realloc align only to max_align_t: a type that needs
+    // more is misaligned there (memory round 10, aligned(256)). From
+    // 'void *' only, where those results come from.
+    if (C->getType()->isPointerType() && C->getSubExpr()->getType()->isPointerType() &&
+        C->getSubExpr()->getType()->getPointeeType()->isVoidType() &&
+        !C->getType()->getPointeeType()->isIncompleteType() &&
+        !C->getType()->getPointeeType()->isFunctionType() &&
+        S.Context.getTypeAlignInChars(C->getType()->getPointeeType()) >
+            S.Context.toCharUnitsFromBits(
+                S.Context.getTargetInfo().getNewAlign()))
+      S.SafeCDiag(C->getBeginLoc(), "over-aligned") << C->getType()->getPointeeType();
     QualType FromT = C->getSubExpr()->getType(), ToT = C->getType();
     if (FromT->isPointerType() && ToT->isPointerType()) {
       const bool Same = S.Context.hasSameUnqualifiedType(
@@ -1433,12 +1858,21 @@ public:
             !FromT->getPointeeType()->castAs<FunctionType>()->getNoReturnAttr())
           S.SafeCDiag(C->getExprLoc(), "fn-promise") << "'noreturn'" << ToT;
     }
+    // memset(&g, ...) of a struct holding atomics or a lock (r33, r34, r96).
+    if (QualType From = C->getSubExpr()->getType();
+        From->isPointerType() && C->getType()->isPointerType() &&
+        safec::holdsSync(S.Context, From->getPointeeType()) &&
+        !S.Context.hasSameUnqualifiedType(From->getPointeeType(),
+                                          C->getType()->getPointeeType()) &&
+        !FreedArgs.contains(C))
+      S.SafeCDiag(C->getExprLoc(), "sync-copy") << From->getPointeeType();
     if (QualType From = C->getSubExpr()->getType();
         From->isPointerType() &&
-        From->getPointeeType()->isAtomicType() &&
+        // (An array of them too: round 4, u48-u54.)
+        S.Context.getBaseElementType(From->getPointeeType())->isAtomicType() &&
         C->getType()->isPointerType() &&
         !C->getType()->getPointeeType()->isAtomicType() &&
-        !C->getType()->isVoidPointerType())
+        (!C->getType()->isVoidPointerType() || !FreedArgs.contains(C)))
       S.SafeCDiag(C->getExprLoc(), "atomic-cast");
     // `FILE *f = malloc(...)`: nothing but the library makes a FILE.
     if (C->getType()->isPointerType() &&
@@ -1493,8 +1927,6 @@ public:
         VLA && VD->isLocalVarDecl() &&
         !S.isSafeCPlainData(S.Context, VLA->getElementType(), true))
       S.SafeCDiag(VD->getLocation(), "vla-pointers") << VLA->getElementType();
-    if (const Expr *Init = VD->getInit(); Init && !isa<InitListExpr>(Init))
-      checkStore(VD->getType(), Init);
     return true;
   }
 
@@ -1557,6 +1989,7 @@ public:
            safec::peel(P)->getType()->isValueTerminatedType();
   }
   bool VisitUnaryOperator(UnaryOperator *UO) {
+    VisitUnaryOperatorWrites(UO);
     StringRef Tag;
     if (UO->isIncrementDecrementOp() && inString(UO->getSubExpr()))
       S.SafeCDiag(UO->getOperatorLoc(), "terminator-step");
@@ -1806,6 +2239,56 @@ public:
             FA && J >= F->getNumParams() && !F->getName().contains("scanf"))
           continue;
         QualType OT = O->getType();
+        // A struct passed by value, or behind a pointer even to const, carries
+        // its pointer fields, and a writable one may point into the string
+        // (memory round 12: a '_View' beside a '_Noescape' terminated buffer).
+        {
+          QualType RT = OT->isAnyPointerType() ? OT->getPointeeType() : OT;
+          std::function<bool(const RecordDecl *, unsigned)> Writable =
+              [&](const RecordDecl *RD, unsigned Depth) {
+                if (!RD || Depth > 4 || !(RD = RD->getDefinition()) ||
+                    S.getSourceManager().isInSystemHeader(RD->getLocation()))
+                  return false; // FILE: setvbuf, the way in, is banned
+                return llvm::any_of(RD->fields(), [&](const FieldDecl *FD) {
+                  QualType FT = S.Context.getBaseElementType(FD->getType());
+                  if (FT->isAnyPointerType())
+                    return !FT->getPointeeType().isConstQualified() &&
+                           !FT->getPointeeType()->isFunctionType();
+                  return Writable(FT->getAsRecordDecl(), Depth + 1);
+                });
+              };
+          // Only a _View may hold a borrow of another buffer; any other struct
+          // reaches this one only when it is where the string came from.
+          const RecordDecl *ORD = RT->getAsRecordDecl();
+          bool View = ORD && llvm::any_of(ORD->specific_attrs<AnnotateAttr>(),
+                                          [](const AnnotateAttr *A) {
+                                            return A->getAnnotation() == "safec_view";
+                                          });
+          auto RootVar = [](const Expr *E) -> const VarDecl * {
+            for (;;) {
+              E = E->IgnoreParenImpCasts();
+              if (const auto *M = dyn_cast<MemberExpr>(E))
+                E = M->getBase();
+              else if (const auto *A = dyn_cast<ArraySubscriptExpr>(E))
+                E = A->getBase();
+              else if (const auto *U = dyn_cast<UnaryOperator>(E);
+                       U && (U->getOpcode() == UO_Deref ||
+                             U->getOpcode() == UO_AddrOf))
+                E = U->getSubExpr();
+              else if (const auto *D = dyn_cast<DeclRefExpr>(E))
+                return dyn_cast<VarDecl>(D->getDecl());
+              else
+                return nullptr;
+            }
+          };
+          const VarDecl *Root = RootVar(O),
+                        *StrRoot = RootVar(T->getPointer());
+          if (Writable(ORD, 0) &&
+              (View || (Root && Root == StrRoot))) {
+            S.SafeCDiag(O->getExprLoc(), "string-alias") << "this argument";
+            continue;
+          }
+        }
         QualType To = OT->isAnyPointerType() ? OT->getPointeeType() : QualType();
         if (F && J < F->getNumParams() && F->getParamDecl(J)->getType()->isAnyPointerType())
           To = F->getParamDecl(J)->getType()->getPointeeType();
@@ -1922,7 +2405,144 @@ public:
         return;
       }
   }
+  /// A variable the C library declares and any thread may change ('optind',
+  /// 'timezone', 'h_errno', 'signgam'): the program's globals must be
+  /// '_Thread_local', '_Atomic', guarded or 'const', and the library's are
+  /// none of these (blind attack 2026-11-29, g14, g34, g57, g74-g77). The
+  /// standard streams are set once before main.
+  /// Names written, or whose address is taken (every way to write one later):
+  /// marked by the operator, which the walk sees before the name.
+  llvm::SmallPtrSet<const Expr *, 16> WrittenRefs;
+  void markWritten(const Expr *E) {
+    for (unsigned I = 0; E && I < 16; ++I) {
+      E = E->IgnoreParenImpCasts();
+      if (isa<DeclRefExpr>(E))
+        return (void)WrittenRefs.insert(E);
+      if (const auto *ME = dyn_cast<MemberExpr>(E); ME && !ME->isArrow())
+        E = ME->getBase();
+      else if (const auto *AS = dyn_cast<ArraySubscriptExpr>(E))
+        E = AS->getBase();
+      else
+        return;
+    }
+  }
+  bool VisitUnaryOperatorWrites(UnaryOperator *UO) {
+    if (UO->getOpcode() == UO_AddrOf || UO->isIncrementDecrementOp())
+      markWritten(UO->getSubExpr());
+    return true;
+  }
+  void checkLibraryGlobal(const DeclRefExpr *E) {
+    const auto *VD = dyn_cast<VarDecl>(E->getDecl());
+    if (!VD || !VD->hasGlobalStorage() || VD->getTLSKind() || !VD->getIdentifier() ||
+        !S.getSourceManager().isInSystemHeader(VD->getLocation()) ||
+        S.getSourceManager().isInSystemHeader(E->getExprLoc()))
+      return;
+    QualType T = S.Context.getBaseElementType(VD->getType());
+    if (T.isConstQualified() || T->isAtomicType() || T->isFunctionType())
+      return;
+    // (mach_task_self() reads 'mach_task_self_', set once at startup.) Read
+    // only: written, or its address taken, it races (round 5: v78-v83).
+    if (llvm::is_contained({"stdin", "stdout", "stderr", "__stdinp", "__stdoutp",
+                            "__stderrp", "mach_task_self_"},
+                           VD->getName()) &&
+        !WrittenRefs.contains(E))
+      return;
+    S.SafeCDiag(E->getExprLoc(), "library-global") << VD;
+  }
+  /// '&hits' passed straight to a call is allowed: the lock analysis checks
+  /// the call. But a borrow the call returns comes from its first borrowed
+  /// argument, and would outlive the lock (blind attack 2026-11-29: g07 'id',
+  /// g52, g64 a field of it, g85 a '_View' made from it).
+  void checkGuardedResult(CallExpr *Call) {
+    const FunctionDecl *F = Call->getDirectCallee();
+    QualType R = Call->getType();
+    const RecordDecl *RRD = R->getAsRecordDecl();
+    bool Borrow = (R->isPointerType() && !R->isFunctionPointerType() &&
+                   safeCPointerKind(R) != "owned" && safeCPointerKind(R) != "static" &&
+                   safeCPointerKind(R) != "unchecked") ||
+                  (RRD && llvm::any_of(RRD->specific_attrs<AnnotateAttr>(),
+                                       [](const AnnotateAttr *A) {
+                                         return A->getAnnotation() == "safec_view";
+                                       }));
+    if (!Borrow)
+      return;
+    for (unsigned I = 0, N = Call->getNumArgs(); I < N; ++I) {
+      QualType PT = F && I < F->getNumParams() ? F->getParamDecl(I)->getType()
+                                               : Call->getArg(I)->getType();
+      if (!PT->isPointerType() || PT->isFunctionPointerType() ||
+          safeCPointerKind(PT) == "owned" || safeCPointerKind(PT) == "unchecked" ||
+          safeCPointerKind(PT) == "static")
+        continue;
+      // The first borrowed argument: what a returned borrow comes from, unless
+      // the library contract says the second (bsearch: round 11, r41;
+      // gmtime_r, localtime_r: round 14), the table ownership reads too.
+      if (F && F->getIdentifier() && I == 0 && Call->getNumArgs() > 1 &&
+          safec::libraryContract(F->getName()) == safec::Lib::InsideSecond)
+        continue;
+      const Expr *A = safec::peelBounds(Call->getArg(I));
+      if (const auto *UO = dyn_cast<UnaryOperator>(A); UO && UO->getOpcode() == UO_AddrOf)
+        A = safec::peelBounds(UO->getSubExpr());
+      if (const ValueDecl *D = guardedRoot(A))
+        S.SafeCDiag(Call->getArg(I)->getExprLoc(), "guarded-result") << D->getName();
+      return;
+    }
+  }
+  /// Arguments of 'free': the one place an '_Atomic' object's address may
+  /// become 'void *' (memcpy and memset would touch it without atomics:
+  /// blind attack 2026-11-29, g32, g33).
+  llvm::SmallPtrSet<const Expr *, 4> FreedArgs;
+  /// '&hits' passed to a function that gives back the lock guarding it: the
+  /// callee unlocks and keeps using the pointer (round 2: r13, r56, r86, r88).
+  void checkGuardedRelease(CallExpr *Call) {
+    const FunctionDecl *F = Call->getDirectCallee();
+    if (!F)
+      return;
+    auto LockOf = [](const Expr *E) -> const Decl * {
+      E = E->IgnoreParenImpCasts();
+      if (const auto *U = dyn_cast<UnaryOperator>(E); U && U->getOpcode() == UO_AddrOf)
+        E = U->getSubExpr()->IgnoreParenImpCasts();
+      const auto *D = dyn_cast<DeclRefExpr>(E);
+      return D ? D->getDecl()->getCanonicalDecl() : nullptr;
+    };
+    llvm::SmallPtrSet<const Decl *, 2> Released;
+    for (const FunctionDecl *D : F->redecls())
+      for (const auto *A : D->specific_attrs<ReleaseCapabilityAttr>())
+        for (const Expr *L : A->args())
+          if (const Decl *LD = LockOf(L))
+            Released.insert(LD);
+    if (Released.empty())
+      return;
+    for (const Expr *Arg : Call->arguments()) {
+      const Expr *A = safec::peelBounds(Arg);
+      if (const auto *UO = dyn_cast<UnaryOperator>(A); UO && UO->getOpcode() == UO_AddrOf)
+        A = safec::peelBounds(UO->getSubExpr());
+      const ValueDecl *G = guardedRoot(A);
+      if (!G)
+        continue;
+      for (const auto *GA : G->specific_attrs<GuardedByAttr>())
+        for (const Expr *L : GA->args())
+          if (const Decl *LD = LockOf(L); LD && Released.contains(LD)) {
+            S.SafeCDiag(Arg->getExprLoc(), "guarded-released") << G->getName() << F;
+            return;
+          }
+    }
+  }
   bool VisitCallExpr(CallExpr *Call) {
+    checkGuardedRelease(Call);
+    if (const FunctionDecl *F = Call->getDirectCallee();
+        F && F->getIdentifier() && F->getName() == "free" && Call->getNumArgs() == 1)
+      for (const Expr *E = Call->getArg(0); E;) {
+        FreedArgs.insert(E);
+        if (const auto *CE = dyn_cast<CastExpr>(E))
+          E = CE->getSubExpr();
+        else if (const auto *PE = dyn_cast<ParenExpr>(E))
+          E = PE->getSubExpr();
+        else if (const auto *OVE = dyn_cast<OpaqueValueExpr>(E))
+          E = OVE->getSourceExpr();
+        else
+          E = nullptr;
+      }
+    checkGuardedResult(Call);
     checkFgets(Call);
     if (const FunctionDecl *F = Call->getDirectCallee();
         F && F->isExternC() && F->getIdentifier() && Call->getNumArgs() > 1 &&
@@ -2002,7 +2622,21 @@ public:
   }
 
   bool VisitImplicitCastExpr(ImplicitCastExpr *ICE) {
+    if (ICE->getCastKind() == CK_LValueToRValue &&
+        safec::holdsSync(S.Context, ICE->getType()))
+      S.SafeCDiag(ICE->getExprLoc(), "sync-copy") << ICE->getType();
+    // A copy of a library struct shares the state it points to, and both
+    // copies get freed (memory round 13: z_stream, yaml_parser_t).
+    else if (ICE->getCastKind() == CK_LValueToRValue &&
+             safec::holdsUnchecked(S.Context, ICE->getType()))
+      S.SafeCDiag(ICE->getExprLoc(), "unchecked-copy") << ICE->getType();
     if (ICE->getCastKind() == CK_ArrayToPointerDecay) {
+      // 'struct node *p = table;' keeps a pointer into a guarded array, as
+      // '&table[0]' would (review 2026-11-29: '&table[1]' got past).
+      collectVoid();
+      if (const ValueDecl *D = guardedRoot(ICE->getSubExpr());
+          D && !IndexedDecay.contains(ICE) && !VoidOk.contains(ICE))
+        S.SafeCDiag(ICE->getExprLoc(), "guarded-address") << D->getName();
       StringRef Tag;
       if (const FieldDecl *M = pointerUnionMember(S.Context, ICE->getSubExpr(), Tag))
         S.SafeCDiag(ICE->getExprLoc(), "tagged-member-address")
@@ -2017,6 +2651,7 @@ public:
 void clang::checkSafeCPointerKindsIn(Sema &S, Stmt *Body) {
   if (Body) {
     PointerKindChecker C(S, Body);
+    C.Fn = S.getCurFunctionDecl();
     if (const FunctionDecl *F = S.getCurFunctionDecl())
       for (const ParmVarDecl *P : F->parameters()) {
         C.checkParam(P);
@@ -2122,6 +2757,106 @@ static llvm::cl::opt<bool> SafeCRedeclared(
     llvm::cl::init(true));
 
 static void checkDeclAllowed(Sema &S, const Decl *D) {
+  // 'alloc_size' is checked against the body it is written on; a declaration
+  // after the definition that adds or changes it would give callers bounds
+  // the body never promised (blind round 7).
+  // Nor may two declarations disagree, in either order: a caller between
+  // them takes the earlier one's bounds (blind round 8).
+  if (const auto *FD = dyn_cast<FunctionDecl>(D); FD && S.getLangOpts().SafeC)
+    if (const FunctionDecl *Prev = FD->getPreviousDecl()) {
+      const AllocSizeAttr *Own = nullptr, *Old = nullptr;
+      for (const auto *A : FD->specific_attrs<AllocSizeAttr>())
+        if (!A->isInherited())
+          Own = A;
+      for (const auto *A : Prev->specific_attrs<AllocSizeAttr>())
+        Old = A;
+      auto Same = [](ParamIdx X, ParamIdx Y) {
+        return X.isValid() == Y.isValid() &&
+               (!X.isValid() || X.getSourceIndex() == Y.getSourceIndex());
+      };
+      if (Own && Old &&
+          (!Same(Own->getElemSizeParam(), Old->getElemSizeParam()) ||
+           !Same(Own->getNumElemsParam(), Old->getNumElemsParam())))
+        S.SafeCDiag(FD->getLocation(), "alloc-size-differs") << FD;
+    }
+  // ClangIR cannot yet load or store an atomic bool (it asserts; blind
+  // thread round 12): reject the type instead of crashing on its use.
+  if (const auto *VD = dyn_cast<ValueDecl>(D);
+      VD && S.getLangOpts().SafeC &&
+      !S.getSourceManager().isInSystemHeader(VD->getLocation())) {
+    QualType T = S.Context.getBaseElementType(VD->getType());
+    if (const auto *AT = T->getAs<AtomicType>();
+        AT && AT->getValueType()->isBooleanType())
+      S.SafeCDiag(VD->getLocation(), "atomic-bool");
+  }
+  // A lock annotation must be on the first declaration: the address taken
+  // between the two keeps the earlier, unannotated type, so calls through it
+  // (or a thread started on it) run without the lock (blind thread round 12).
+  // A types file states the library's contract on purpose.
+  if (const auto *FD = dyn_cast<FunctionDecl>(D);
+      FD && S.getLangOpts().SafeC &&
+      !S.getPreprocessor().isSafeCTypesFile(FD->getLocation()) &&
+      !S.getSourceManager().isInSystemHeader(FD->getLocation()))
+    if (const FunctionDecl *Prev = FD->getPreviousDecl()) {
+      auto Locks = [](const Attr *A) {
+        return isa<RequiresCapabilityAttr, AcquireCapabilityAttr,
+                   ReleaseCapabilityAttr, TryAcquireCapabilityAttr,
+                   LocksExcludedAttr, AssertCapabilityAttr>(A);
+      };
+      // Promises codegen and the optimizer read from the latest declaration,
+      // where nothing checked them against the body or the callers before
+      // (model audit 2026-11-30: a later _Noreturn let -O2 drop a bounds
+      // check; a later nonnull dropped a null check).
+      auto Promise = [](const Attr *A) {
+        return isa<NoReturnAttr, C11NoReturnAttr, CXX11NoReturnAttr, PureAttr,
+                   ConstAttr, RestrictAttr, NonNullAttr, ReturnsNonNullAttr,
+                   AssumeAlignedAttr, AllocAlignAttr>(A);
+      };
+      for (const Attr *A : FD->attrs())
+        if ((Locks(A) || Promise(A)) && !A->isInherited() &&
+            !A->isImplicit() &&
+            llvm::none_of(Prev->attrs(), [&](const Attr *P) {
+              return P->getKind() == A->getKind();
+            })) {
+          if (Locks(A))
+            S.SafeCDiag(FD->getLocation(), "lock-annot-redecl") << FD;
+          else
+            S.SafeCDiag(A->getLocation(), "promise-redecl") << FD;
+          break;
+        }
+    }
+  if (const auto *FD = dyn_cast<FunctionDecl>(D);
+      FD && !FD->isThisDeclarationADefinition() && S.getLangOpts().SafeC)
+    if (const auto *A = FD->getAttr<AllocSizeAttr>(); A && !A->isInherited())
+      if (const FunctionDecl *Def = FD->getDefinition();
+          Def && Def != FD &&
+          S.getSourceManager().isBeforeInTranslationUnit(Def->getLocation(),
+                                                         FD->getLocation())) {
+        const auto *DA = Def->getAttr<AllocSizeAttr>();
+        auto Same = [](ParamIdx X, ParamIdx Y) {
+          return X.isValid() == Y.isValid() &&
+                 (!X.isValid() || X.getSourceIndex() == Y.getSourceIndex());
+        };
+        if (!DA || !Same(DA->getElemSizeParam(), A->getElemSizeParam()) ||
+            !Same(DA->getNumElemsParam(), A->getNumElemsParam()))
+          S.SafeCDiag(FD->getLocation(), "alloc-size-redecl") << FD;
+      }
+  // A program's declaration of a library function is believed as its
+  // contract only in a types file ('#pragma clang safe_c types'); the
+  // ownership checker reads the mark. Elsewhere an annotated one is an error
+  // and a plain one gives no contract.
+  if (const auto *FD = dyn_cast<FunctionDecl>(D);
+      FD && !FD->isThisDeclarationADefinition() && FD->getPreviousDecl() &&
+      S.getSourceManager().isInSystemHeader(FD->getPreviousDecl()->getLocation()) &&
+      !S.getSourceManager().isInSystemHeader(FD->getLocation())) {
+    if (S.getPreprocessor().isSafeCTypesFile(FD->getLocation()))
+      const_cast<FunctionDecl *>(FD)->addAttr(AnnotateAttr::CreateImplicit(
+          S.Context, "safec_types", nullptr, 0));
+    else if (SafeCRedeclared &&
+             FD->getType() != FD->getPreviousDecl()->getType())
+      S.SafeCDiag(FD->getLocation(), "types-file")
+          << ("this declaration of '" + FD->getName() + "'").str();
+  }
   if (const auto *FD = dyn_cast<FunctionDecl>(D);
       FD && SafeCRedeclared && FD->getIdentifier() && FD->isExternC() &&
       !S.getSourceManager().isInSystemHeader(FD->getLocation())) {
@@ -2157,6 +2892,24 @@ static void checkDeclAllowed(Sema &S, const Decl *D) {
   if (D->isImplicit() ||
       S.getSourceManager().isInSystemHeader(D->getLocation()))
     return;
+  // 'int *' converts to a pointer to an over-aligned 'int' alias with no cast
+  // at all, and cast-align reads the canonical type (memory round 10).
+  if (const auto *TD = dyn_cast<TypedefNameDecl>(D);
+      TD && S.getLangOpts().SafeC && TD->hasAttr<AlignedAttr>())
+    S.SafeCDiag(TD->getLocation(), "aligned-typedef");
+  // [[gnu::malloc]] on a function that returns its argument freed it twice
+  // across files (model audit 2026-11-30); alloc_size is the checked way.
+  if (const auto *FD = dyn_cast<FunctionDecl>(D); FD && S.getLangOpts().SafeC)
+    if (const auto *A = FD->getAttr<RestrictAttr>(); A && !A->isInherited() &&
+                                                     !A->isImplicit() &&
+        // An owner result: the ownership checker proves nothing else
+        // still points at it (malloc(free_fn, 1) names how it is freed).
+        safec::pointerKind(FD->getReturnType()) != "owned" &&
+        // alloc_size: the body is checked to return only fresh memory;
+        // malloc(free_fn, i): the result is an owner, checked as one.
+        !FD->hasAttr<AllocSizeAttr>() && !A->getDeallocator() &&
+        !S.getPreprocessor().isSafeCTypesFile(FD->getLocation()))
+      S.SafeCDiag(A->getLocation(), "malloc-attr");
   switch (D->getKind()) {
   case Decl::TranslationUnit:
   case Decl::Function:

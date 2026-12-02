@@ -1,0 +1,33 @@
+#include <algorithm>
+#include <cstdio>
+#include <map>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <variant>
+#include <vector>
+#ifndef __SAFE_CXX__
+#define __unsafe
+#endif
+#define L "hello world long string past sso buffer"
+#define CAT(a, b) a##b
+#define LB [[CAT(cla, ng)::lifetimebound]]
+struct [[gsl::Pointer]] W {
+  std::vector<int> &v;
+  std::span<int> sp;
+  W(std::vector<int> &a) : v(a), sp(a) {}
+  void grow() const {
+    for (int i = 0; i < 100; i++)
+      v.push_back(i);
+  }
+  int first() const { return sp[0]; }
+};
+int main() {
+  std::vector<int> vec{1};
+  W w(vec);
+  W w2 = w;
+  w2.grow();
+  std::printf("%d\n", w.first());
+}

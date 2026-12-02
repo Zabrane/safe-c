@@ -61,6 +61,7 @@
 #include "llvm/Support/Path.h"
 #include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/xxhash.h"
+#include "llvm/Transforms/Scalar/SafeCOverlapFold.h"
 #include "llvm/Transforms/Utils/SanitizerStats.h"
 
 #include <numeric>
@@ -2164,8 +2165,15 @@ static Address EmitPointerWithAlignment(const Expr *E, LValueBaseInfo *BaseInfo,
   }
 
   // Pointer arithmetic: pointer +/- index.
+  /*TO_UPSTREAM(BoundsSafety) ON*/
+  // Not for a pointer with bounds: this path computes the address only, and
+  // '(p + k)->f' then had no range check (blind round 7, Safe C 2026-11-30).
+  // The wide-pointer path below keeps the bounds.
+  const auto *ArithPT = E->getType()->getAs<PointerType>();
+  bool WideArith = ArithPT && !ArithPT->hasRawPointerLayout();
+  /*TO_UPSTREAM(BoundsSafety) OFF*/
   if (auto *BO = dyn_cast<BinaryOperator>(E)) {
-    if (BO->isAdditiveOp())
+    if (BO->isAdditiveOp() && !WideArith)
       return emitPointerArithmetic(CGF, BO, BaseInfo, TBAAInfo, IsKnownNonNull);
   }
 
@@ -5262,32 +5270,76 @@ void CodeGenFunction::EmitUnreachable(SourceLocation Loc) {
 /// catching a double free (the hole gates tell them apart this way). Emitted into
 /// each module (linkonce_odr, hidden), not taken from a header or runtime
 /// library: Safe C has neither, and a header body would be checked as Safe C.
-static llvm::Function *getSafeCPanic(CodeGenModule &CGM) {
+/// __safec_panic_at(rec): rec is { const char *where, const char *why,
+/// unsigned line, unsigned col }; with line 0, 'where' is the function's name.
+/// One per module, generated here like __safec_panic: no runtime library.
+llvm::Function *CodeGenModule::getSafeCPanicAt() {
+  CodeGenModule &CGM = *this;
   llvm::Module &M = CGM.getModule();
-  if (llvm::Function *F = M.getFunction("__safec_panic"))
+  if (llvm::Function *F = M.getFunction("__safec_panic_at"))
     return F;
   llvm::LLVMContext &Ctx = CGM.getLLVMContext();
   auto *F = llvm::Function::Create(
-      llvm::FunctionType::get(CGM.VoidTy, {CGM.Int8PtrTy, CGM.SizeTy}, false),
-      llvm::GlobalValue::LinkOnceODRLinkage, "__safec_panic", M);
+      llvm::FunctionType::get(CGM.VoidTy, {CGM.Int8PtrTy}, false),
+      llvm::GlobalValue::LinkOnceODRLinkage, "__safec_panic_at", M);
   F->setVisibility(llvm::GlobalValue::HiddenVisibility);
   F->setDoesNotReturn();
   F->setDoesNotThrow();
   F->addFnAttr(llvm::Attribute::Cold);
   F->addFnAttr(llvm::Attribute::NoInline);
+  auto *Rec = llvm::StructType::get(Ctx, {CGM.Int8PtrTy, CGM.Int8PtrTy,
+                                          CGM.Int32Ty, CGM.Int32Ty});
   llvm::IRBuilder<> B(llvm::BasicBlock::Create(Ctx, "", F));
+  llvm::Value *A = F->getArg(0);
+  auto Field = [&](unsigned I, llvm::Type *T) {
+    return B.CreateLoad(T, B.CreateStructGEP(Rec, A, I));
+  };
+  llvm::Value *Where = Field(0, CGM.Int8PtrTy), *Why = Field(1, CGM.Int8PtrTy);
+  llvm::Value *Line = Field(2, CGM.Int32Ty), *Col = Field(3, CGM.Int32Ty);
   llvm::FunctionCallee Flush = M.getOrInsertFunction(
       "fflush", llvm::FunctionType::get(CGM.IntTy, {CGM.Int8PtrTy}, false));
-  llvm::FunctionCallee Write = M.getOrInsertFunction(
-      "write", llvm::FunctionType::get(CGM.IntPtrTy,
-                                       {CGM.IntTy, CGM.Int8PtrTy, CGM.SizeTy},
-                                       false));
+  llvm::FunctionCallee Print = M.getOrInsertFunction(
+      "dprintf", llvm::FunctionType::get(CGM.IntTy, {CGM.IntTy, CGM.Int8PtrTy}, true));
   B.CreateCall(Flush, {llvm::ConstantPointerNull::get(CGM.Int8PtrTy)});
-  B.CreateCall(Write, {llvm::ConstantInt::get(CGM.IntTy, 2), F->getArg(0),
-                       F->getArg(1)});
+  auto *At = llvm::BasicBlock::Create(Ctx, "at", F);
+  auto *In = llvm::BasicBlock::Create(Ctx, "in", F);
+  auto *Stop = llvm::BasicBlock::Create(Ctx, "stop", F);
+  B.CreateCondBr(B.CreateICmpNE(Line, B.getInt32(0)), At, In);
+  llvm::Value *Two = llvm::ConstantInt::get(CGM.IntTy, 2);
+  B.SetInsertPoint(At);
+  B.CreateCall(Print, {Two, B.CreateGlobalString("panicked at %s:%u:%u:\n%s\n"),
+                       Where, Line, Col, Why});
+  B.CreateBr(Stop);
+  B.SetInsertPoint(In);
+  B.CreateCall(Print, {Two, B.CreateGlobalString(
+                                "panicked in '%s' (build with -g for the line):\n%s\n"),
+                       Where, Why});
+  B.CreateBr(Stop);
+  B.SetInsertPoint(Stop);
   B.CreateCall(CGM.getIntrinsic(llvm::Intrinsic::trap))->setDoesNotReturn();
   B.CreateUnreachable();
   return F;
+}
+
+llvm::Value *CodeGenFunction::EmitSafeCRangesApart(llvm::Value *Dest,
+                                                   llvm::Value *Src,
+                                                   llvm::Value *Size) {
+  llvm::Value *D = Builder.CreatePtrToInt(Dest, IntPtrTy);
+  llvm::Value *S = Builder.CreatePtrToInt(Src, IntPtrTy);
+  llvm::Value *N = Builder.CreateZExtOrTrunc(Size, IntPtrTy);
+  llvm::Value *Apart =
+      Builder.CreateOr(Builder.CreateICmpULE(Builder.CreateAdd(D, N), S),
+                       Builder.CreateICmpULE(Builder.CreateAdd(S, N), D));
+  // The ptrtoints keep a local in memory (SROA gives up on them), and whether
+  // the local's address escapes is known only after inlining.
+  // SafeCOverlapFoldPass finds these by the tag and drops the ones that cannot
+  // fail. The tag goes on this 'or' and not on the caller's: once inlining
+  // makes N a constant, the caller's 'N == 0' term folds and its 'or' is
+  // replaced, which would drop the tag. A check that loses it is kept.
+  if (auto *I = dyn_cast<llvm::Instruction>(Apart))
+    I->setMetadata(llvm::SafeCOverlapMDName,
+                   llvm::MDNode::get(getLLVMContext(), {}));
+  return Apart;
 }
 
 void CodeGenFunction::EmitTrapCheck(llvm::Value *Checked,
@@ -5339,10 +5391,62 @@ void CodeGenFunction::EmitTrapCheck(llvm::Value *Checked,
   }
   /* TO_UPSTREAM(BoundsSafety) OFF*/
 
+  // Safe C: every failed check of the function branches to one block that
+  // calls __safec_panic_at with its location record, picked by a phi. Each
+  // check costs a branch and a record (file and message strings shared), not
+  // a call and a whole message of its own.
+  if (SafeCPanic && !CGM.getCodeGenOpts().TrapFuncReturns &&
+      CGM.getCodeGenOpts().getBoundsSafetyTrapMode() ==
+          CodeGenOptions::BoundsSafetyTrapModeKind::Hard) {
+    std::string Why;
+    if (!TrapCategory.empty())
+      Why = (TrapCategory + (TrapMessage.empty() ? "" : ": ")).str();
+    Why += TrapMessage.empty() && TrapCategory.empty() ? "check failed"
+                                                       : TrapMessage.str();
+    llvm::Constant *Where;
+    unsigned Line = 0, Col = 0;
+    if (CheckLocation) {
+      Where = CGM.GetAddrOfConstantCString(CheckLocation->getFilename().str())
+                  .getPointer();
+      Line = CheckLocation->getLine();
+      Col = CheckLocation->getColumn();
+    } else {
+      Where = CGM.GetAddrOfConstantCString(CurFn->getName().str()).getPointer();
+    }
+    llvm::Constant *WhyC = CGM.GetAddrOfConstantCString(Why).getPointer();
+    auto *RecTy = llvm::StructType::get(getLLVMContext(),
+                                        {Int8PtrTy, Int8PtrTy, Int32Ty, Int32Ty});
+    auto *RecInit = llvm::ConstantStruct::get(
+        RecTy, {Where, WhyC, llvm::ConstantInt::get(Int32Ty, Line),
+                llvm::ConstantInt::get(Int32Ty, Col)});
+    auto *Rec = new llvm::GlobalVariable(CGM.getModule(), RecTy, /*isConstant=*/true,
+                                         llvm::GlobalValue::PrivateLinkage, RecInit,
+                                         "safec.check");
+    Rec->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+    if (!SafeCPanicBB) {
+      SafeCPanicBB = llvm::BasicBlock::Create(getLLVMContext(), "safec.panic", CurFn);
+      llvm::IRBuilder<> PB(SafeCPanicBB);
+      SafeCPanicPhi = PB.CreatePHI(Int8PtrTy, 4, "safec.check");
+      llvm::CallInst *PanicCall =
+          PB.CreateCall(CGM.getSafeCPanicAt(), {SafeCPanicPhi});
+      PanicCall->setDoesNotReturn();
+      PanicCall->setDoesNotThrow();
+      if (llvm::DISubprogram *SP = CurFn->getSubprogram())
+        PanicCall->setDebugLoc(llvm::DILocation::get(getLLVMContext(), 0, 0, SP));
+      PB.CreateUnreachable();
+    }
+    llvm::BasicBlock *From = Builder.GetInsertBlock();
+    auto *Br = Builder.CreateCondBr(Checked, Cont, SafeCPanicBB,
+                                    llvm::MDBuilder(getLLVMContext()).createLikelyBranchWeights());
+    if (!Annotation.empty())
+      Br->addAnnotationMetadata(Annotation);
+    SafeCPanicPhi->addIncoming(Rec, From);
+    EmitBlock(Cont);
+    return;
+  }
+
   NoMerge = NoMerge || !CGM.getCodeGenOpts().isOptimizedBuild() ||
             (CurCodeDecl && CurCodeDecl->hasAttr<OptimizeNoneAttr>());
-  // Each check says its own line, so none can share another's trap block.
-  NoMerge |= SafeCPanic;
 
   llvm::MDBuilder MDHelper(getLLVMContext());
 
@@ -5462,32 +5566,6 @@ void CodeGenFunction::EmitTrapCheck(llvm::Value *Checked,
         FnType, CGM.getCodeGenOpts().TrapFuncName);
       TrapCall = EmitNounwindRuntimeCall(TrapFunc, {TrapID});
       Builder.CreateBr(Cont);
-    } else if (SafeCPanic) {
-      // __safec_panic(msg, len), noreturn; msg is the whole text:
-      // "panicked at FILE:LINE:COL:\nCATEGORY: MESSAGE\n".
-      std::string Msg;
-      llvm::raw_string_ostream OS(Msg);
-      OS << "panicked ";
-      if (CheckLocation)
-        OS << "at " << CheckLocation->getFilename() << ":"
-           << CheckLocation->getLine() << ":" << CheckLocation->getColumn();
-      else
-        OS << "in '" << CurFn->getName() << "' (build with -g for the line)";
-      OS << ":\n";
-      if (!TrapCategory.empty())
-        OS << TrapCategory << (TrapMessage.empty() ? "" : ": ");
-      OS << (TrapMessage.empty() && TrapCategory.empty() ? "check failed"
-                                                         : TrapMessage)
-         << "\n";
-      TrapCall = EmitNounwindRuntimeCall(
-          getSafeCPanic(CGM),
-          {CGM.GetOrCreateGlobalStr(Msg, Builder, "safec.panic"),
-           llvm::ConstantInt::get(CGM.SizeTy, Msg.size())});
-      TrapCall->setDoesNotReturn();
-      TrapCall->addFnAttr(llvm::Attribute::NoMerge);
-      auto Unreachable = Builder.CreateUnreachable();
-      if (!Annotation.empty())
-        Unreachable->addAnnotationMetadata(Annotation);
     } else {
       if (CGM.getCodeGenOpts().SanitizeTrapLoop)
         TrapCall =
@@ -5640,6 +5718,58 @@ static const Expr *isSimpleArrayDecayOperand(const Expr *E) {
   return SubExpr;
 }
 
+// Safe C: a subscript GEP whose byte offset is a constant in [0, 2^32) gets
+// 'nuw'. It is emitted before its bounds checks, so 'inbounds' would be
+// wrong (an out-of-bounds index would make the checks compare poison), but
+// it cannot wrap: no object a Safe C pointer can point into is within 4 GiB
+// of the top of the address space (user space ends far below 2^63, and
+// integer-to-pointer casts need '__unsafe'). With 'nuw', ConstraintElimination
+// sees that o[7] passing its checks implies o[1] through o[6] pass theirs.
+static llvm::GEPNoWrapFlags safeCConstantGEPFlags(CodeGenFunction &CGF,
+                                                  llvm::Type *elemType,
+                                                  ArrayRef<llvm::Value *> indices) {
+  if (!CGF.getLangOpts().SafeC)
+    return llvm::GEPNoWrapFlags::none();
+  const llvm::DataLayout &DL = CGF.CGM.getDataLayout();
+  llvm::SmallVector<llvm::Value *, 4> Idx(indices);
+  for (llvm::Value *V : Idx) {
+    auto *C = dyn_cast<llvm::ConstantInt>(V);
+    if (!C || C->isNegative() || C->getValue().getActiveBits() > 32)
+      return llvm::GEPNoWrapFlags::none();
+  }
+  llvm::APInt Off(DL.getIndexTypeSizeInBits(CGF.Builder.getPtrTy()), 0);
+  if (!elemType->isSized())
+    return llvm::GEPNoWrapFlags::none();
+  // Sum the offset by hand: the first index scales the element type, the
+  // rest step into it (arrays and structs).
+  llvm::Type *Ty = elemType;
+  for (unsigned I = 0; I != Idx.size(); ++I) {
+    uint64_t K = cast<llvm::ConstantInt>(Idx[I])->getZExtValue();
+    if (I == 0) {
+      Off += llvm::APInt(Off.getBitWidth(), K) *
+             DL.getTypeAllocSize(Ty).getFixedValue();
+      continue;
+    }
+    if (auto *ST = dyn_cast<llvm::StructType>(Ty)) {
+      if (K >= ST->getNumElements())
+        return llvm::GEPNoWrapFlags::none();
+      Off += DL.getStructLayout(ST)->getElementOffset(K).getFixedValue();
+      Ty = ST->getElementType(K);
+    } else if (auto *AT = dyn_cast<llvm::ArrayType>(Ty)) {
+      Ty = AT->getElementType();
+      Off += llvm::APInt(Off.getBitWidth(), K) *
+             DL.getTypeAllocSize(Ty).getFixedValue();
+    } else {
+      return llvm::GEPNoWrapFlags::none();
+    }
+    if (Off.getActiveBits() > 32)
+      return llvm::GEPNoWrapFlags::none();
+  }
+  if (Off.getActiveBits() > 32)
+    return llvm::GEPNoWrapFlags::none();
+  return llvm::GEPNoWrapFlags::noUnsignedWrap();
+}
+
 static llvm::Value *emitArraySubscriptGEP(CodeGenFunction &CGF,
                                           llvm::Type *elemType,
                                           llvm::Value *ptr,
@@ -5656,7 +5786,8 @@ static llvm::Value *emitArraySubscriptGEP(CodeGenFunction &CGF,
                                       CodeGenFunction::NotSubtraction, loc,
                                       name);
   } else {
-    return CGF.Builder.CreateGEP(elemType, ptr, indices, name);
+    return CGF.Builder.CreateGEP(elemType, ptr, indices, name,
+                                 safeCConstantGEPFlags(CGF, elemType, indices));
   }
 }
 
@@ -5678,7 +5809,9 @@ static Address emitArraySubscriptGEP(CodeGenFunction &CGF, Address addr,
                                       CodeGenFunction::NotSubtraction, loc,
                                       align, name);
   } else {
-    return CGF.Builder.CreateGEP(addr, indices, elementType, align, name);
+    return CGF.Builder.CreateGEP(
+        addr, indices, elementType, align, name,
+        safeCConstantGEPFlags(CGF, addr.getElementType(), indices));
   }
 }
 

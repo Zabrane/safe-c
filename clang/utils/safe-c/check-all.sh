@@ -14,7 +14,7 @@ GATES=(
   "headers|cmp clang/lib/Headers/safec.h safe-c-std/safec.h && echo 'safec.h: both copies identical'"
   "libc|bash clang/utils/safe-c/libc/check.sh"
   "misuse|bash safe-c-std/misuse/check.sh"
-  "docs|bun clang/utils/safe-c/docs-check.ts"
+  "docs|bun clang/utils/safe-c/gen-readme.ts --check && bun clang/utils/safe-c/docs-check.ts"
   "corpus|bun clang/utils/safe-c/corpus/check.ts"
   "holes|bash clang/utils/safe-c/holes/check.sh"
   # 200 random programs on fixed seeds (fuzz.sh fails on a hole, and when nearly nothing compiles: the
@@ -22,6 +22,9 @@ GATES=(
   "fuzz|FUZZ_OUT=\$(mktemp -d) bash clang/utils/safe-c/fuzz/fuzz.sh 1000 200 gate"
   "cve|bash clang/utils/safe-c/cve/run.sh"
   "ports|bash safe-c-notes/ports/test-ports.sh"
+  "types|bash safe-c-types/check.sh"
+  "races|bash clang/utils/safe-c/races/check.sh"
+  "std|bash safe-c-std/tests/run.sh"
   "lean|bash safe-c-lean/check.sh"
 )
 

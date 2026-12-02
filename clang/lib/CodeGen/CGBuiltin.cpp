@@ -4947,6 +4947,17 @@ RValue CodeGenFunction::EmitBuiltinExpr(const GlobalDecl GD, unsigned BuiltinID,
     Value *SizeVal = EmitScalarExpr(E->getArg(2));
     EmitArgCheck(TCK_Store, Dest, E->getArg(0), 0);
     EmitArgCheck(TCK_Load, Src, E->getArg(1), 1);
+    // Safe C: overlapping ranges are undefined for memcpy (memory round 10,
+    // memcpy(b, b + 2, 8)); trap unless one ends before the other starts.
+    if (getLangOpts().SafeC) {
+      SanitizerDebugLocation SanScope(this, {SanitizerKind::SO_Builtin},
+                                      SanitizerHandler::InvalidBuiltin);
+      Value *Ok = Builder.CreateOr(
+          EmitSafeCRangesApart(Dest.emitRawPointer(*this),
+                               Src.emitRawPointer(*this), SizeVal),
+          Builder.CreateIsNull(SizeVal));
+      EmitTrapCheck(Ok, SanitizerHandler::InvalidBuiltin);
+    }
     auto *I = Builder.CreateMemCpy(Dest, Src, SizeVal, false);
     addInstToNewSourceAtom(I, nullptr);
     if (BuiltinID == Builtin::BImempcpy ||

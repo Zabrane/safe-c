@@ -11200,6 +11200,16 @@ def warn_dangling_reference_captured_by_unknown : Warning<
    "the full-expression">, InGroup<DanglingCapture>;
 
 // Diagnostics based on the Lifetime safety analysis.
+// Safe C++ (-fsafe-cxx)
+def err_safe_cxx_banned : Error<
+  "%0 is not allowed in Safe C++; %1">;
+def err_safe_cxx_use_after_move : Error<
+  "'%0' is used after it was moved from; assign it a new value first">;
+def note_safe_cxx_moved_here : Note<"moved from here">;
+def err_safe_cxx_unchecked_pointer_arg : Error<
+  "raw pointer passed to unchecked library function %0; only a string literal "
+  "or a std::string's c_str() can be passed%select{|, and not with a length}1">;
+
 def warn_lifetime_safety_use_after_scope : Warning<
    "%0 does not live long enough">,
    InGroup<LifetimeSafetyUseAfterScope>, DefaultIgnore;
@@ -13425,12 +13435,15 @@ def warn_safe_c_void_pointer_cast : Warning<
   InGroup<SafeCVoidCast>, DefaultError;
 def note_safe_c_void_pointer_cast_fix : Note<
   "keep the typed pointer instead of 'void *' (annotate the callback or API "
-  "with '__attribute__((callback(...)))'), or convert inside '__unsafe'">;
+  "with '__attribute__((callback(...)))'), or convert in a small function "
+  "marked '__unsafe'">;
 def warn_safe_c_string_retained : Warning<
   "a buffer passed as a terminated string is checked for its terminator only "
   "for the call, but %0 may keep the pointer, and a later write to the buffer "
-  "could erase the terminator; mark %0 'noescape' if the function does not "
-  "keep it, or pass a string the callee can own (strdup)">,
+  "could erase the terminator; %select{|declare '%2' as a string ('const char "
+  "*__null_terminated %2') if it only ever holds strings, }1mark %0 "
+  "'_Noescape' if the function does not keep it, or pass a string the callee "
+  "can own (strdup)">,
   InGroup<SafeCConst>, DefaultError;
 def warn_safe_c_cast_away_const : Warning<
   "casting %0 to %1 removes 'const', so memory that must not change (a const "
@@ -13455,9 +13468,11 @@ def warn_safe_c_byte_write : Warning<
   "pointer-free buffer and set the pointers from it}0">,
   InGroup<SafeCByteWrite>, DefaultError;
 def warn_safe_c_alloc_size_body : Warning<
-  "%0 is marked 'alloc_size', so callers give its result a type as fresh "
-  "memory, but this returns something else; return the result of malloc, "
-  "calloc or another 'alloc_size' function (or a local holding it), or null">,
+  "%0 is marked 'alloc_size', so callers take its result as fresh memory of "
+  "the size they passed, but this returns something else, or may be smaller; "
+  "return 'malloc(n)' of the size parameter itself ('calloc(n, m)' for two), "
+  "another 'alloc_size' function given them unchanged, or null, and never "
+  "change the size parameters">,
   InGroup<SafeCVoidCast>, DefaultError;
 def warn_safe_c_stack_escape : Warning<
   "storing the address of local %0 through a pointer or in a global lets it "
@@ -14152,6 +14167,10 @@ def err_bounds_safety_counted_by_on_incomplete_type_on_var_decl : Error<
 def note_safe_c_single_pointer : Note<
   "in Safe C an unannotated pointer points to exactly one element; if %0 "
   "points to an array, declare its length with '__counted_by(n)'">;
+def note_safe_c_terminated_subscript : Note<
+  "%0 is a string: walk it with '*p' and 'p++', or index a copy made with "
+  "'__null_terminated_to_indexable()', whose bounds end just before the "
+  "terminator">;
 def err_bounds_safety_pointer_subscript : Error<
   "array subscript on %select{single|'__terminated_by'}0 pointer %1 "
   "%select{must use a constant index of 0 to be in bounds|is not allowed}0">;
@@ -14381,7 +14400,7 @@ def warn_bounds_safety_initlist_range_partial_null : Warning<
   "%3 is initialized with a value rarely succeeds">, InGroup<BoundsSafetyInitListPartialNull>;
 
 def err_bounds_safety_dynamic_bound_init_side_effect : Error<
-  "initalizer for %select{count|size|'__counted_by' pointer|'__sized_by' pointer|'__counted_by_or_null' pointer|'__sized_by_or_null' pointer|'__ended_by' pointer|end pointer}0 with side effects is not yet supported">;
+  "initializer for %select{count|size|'__counted_by' pointer|'__sized_by' pointer|'__counted_by_or_null' pointer|'__sized_by_or_null' pointer|'__ended_by' pointer|end pointer}0 with side effects is not yet supported">;
 
 def warn_bounds_safety_struct_init_side_effect : Warning<
   "initializer %0 has a side effect; this may lead to an unexpected result "

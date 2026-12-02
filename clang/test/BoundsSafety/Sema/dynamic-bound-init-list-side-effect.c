@@ -66,23 +66,23 @@ struct CountedByDataWithOtherField {
 int g[10];
 
 void TestCountedBy(void) {
-  // expected-error@+1{{initalizer for count with side effects is not yet supported}}
+  // expected-error@+1{{initializer for count with side effects is not yet supported}}
   struct CountedByData c1 = { g, getlen() };
-  // expected-error@+2{{initalizer for '__counted_by' pointer with side effects is not yet supported}}
-  // expected-error@+1{{initalizer for count with side effects is not yet supported}}
+  // expected-error@+2{{initializer for '__counted_by' pointer with side effects is not yet supported}}
+  // expected-error@+1{{initializer for count with side effects is not yet supported}}
   struct CountedByData c2 = { getptr(), getlen() };
-  // expected-error@+1{{initalizer for '__counted_by' pointer with side effects is not yet supported}}
+  // expected-error@+1{{initializer for '__counted_by' pointer with side effects is not yet supported}}
   struct CountedByData c3 = { getptr(), 0 };
-  // expected-error@+1{{initalizer for '__counted_by' pointer with side effects is not yet supported}}
+  // expected-error@+1{{initializer for '__counted_by' pointer with side effects is not yet supported}}
   struct CountedByData c4 = { getptr() };
-  // expected-error@+1{{initalizer for '__counted_by' pointer with side effects is not yet supported}}
+  // expected-error@+1{{initializer for '__counted_by' pointer with side effects is not yet supported}}
   struct CountedByData c5 = { .ptr = getptr() };
-  // expected-error@+1{{initalizer for count with side effects is not yet supported}}
+  // expected-error@+1{{initializer for count with side effects is not yet supported}}
   struct CountedByData c6 = { .len = getlen() };
-  // expected-error@+2{{initalizer for '__counted_by' pointer with side effects is not yet supported}}
-  // expected-error@+1{{initalizer for count with side effects is not yet supported}}
+  // expected-error@+2{{initializer for '__counted_by' pointer with side effects is not yet supported}}
+  // expected-error@+1{{initializer for count with side effects is not yet supported}}
   struct CountedByData c7 = { .ptr = getptr(), .len = getlen() };
-  // expected-error@+1{{initalizer for count with side effects is not yet supported}}
+  // expected-error@+1{{initializer for count with side effects is not yet supported}}
   struct CountedBySizedByDataMix c8 = { g, g, getlen() };
 
   int* ptr;
@@ -98,82 +98,82 @@ void TestCountedBy(void) {
 }
 
 void TestSizedBy(void) {
-  // expected-error@+1{{initalizer for size with side effects is not yet supported}}
+  // expected-error@+1{{initializer for size with side effects is not yet supported}}
   struct SizedByData s1 = { g, getlen() };
-  // expected-error@+2{{initalizer for '__sized_by' pointer with side effects is not yet supported}}
-  // expected-error@+1{{initalizer for size with side effects is not yet supported}}
+  // expected-error@+2{{initializer for '__sized_by' pointer with side effects is not yet supported}}
+  // expected-error@+1{{initializer for size with side effects is not yet supported}}
   struct SizedByData s2 = { getptr(), getlen() };
-  // expected-error@+1{{initalizer for '__sized_by' pointer with side effects is not yet supported}}
+  // expected-error@+1{{initializer for '__sized_by' pointer with side effects is not yet supported}}
   struct SizedByData s3 = { getptr(), 0 };
   // expected-warning@+2{{possibly initializing 's4.ptr' of type 'void *__single __sized_by(len)' (aka 'void *__single') and implicit size value of 0 with non-null, which creates a non-dereferenceable pointer; explicitly set size value to 0 to remove this warning}}
-  // expected-error@+1{{initalizer for '__sized_by' pointer with side effects is not yet supported}}
+  // expected-error@+1{{initializer for '__sized_by' pointer with side effects is not yet supported}}
   struct SizedByData s4 = { getptr() };
   // expected-warning@+2{{possibly initializing 's5.ptr' of type 'void *__single __sized_by(len)' (aka 'void *__single') and implicit size value of 0 with non-null, which creates a non-dereferenceable pointer; explicitly set size value to 0 to remove this warning}}
-  // expected-error@+1{{initalizer for '__sized_by' pointer with side effects is not yet supported}}
+  // expected-error@+1{{initializer for '__sized_by' pointer with side effects is not yet supported}}
   struct SizedByData s5 = { .ptr = getptr() };
-  // expected-error@+1{{initalizer for size with side effects is not yet supported}}
+  // expected-error@+1{{initializer for size with side effects is not yet supported}}
   struct SizedByData s6 = { .len = getlen() };
-  // expected-error@+2{{initalizer for '__sized_by' pointer with side effects is not yet supported}}
-  // expected-error@+1{{initalizer for size with side effects is not yet supported}}
+  // expected-error@+2{{initializer for '__sized_by' pointer with side effects is not yet supported}}
+  // expected-error@+1{{initializer for size with side effects is not yet supported}}
   struct SizedByData s7 = { .ptr = getptr(), .len = getlen() };
 }
 
 void TestCountedByOrNull(void) {
-  // expected-error@+1{{initalizer for count with side effects is not yet supported}}
+  // expected-error@+1{{initializer for count with side effects is not yet supported}}
   struct CountedByOrNullData c1 = { g, getlen() };
-  // expected-error@+2{{initalizer for '__counted_by_or_null' pointer with side effects is not yet supported}}
-  // expected-error@+1{{initalizer for count with side effects is not yet supported}}
+  // expected-error@+2{{initializer for '__counted_by_or_null' pointer with side effects is not yet supported}}
+  // expected-error@+1{{initializer for count with side effects is not yet supported}}
   struct CountedByOrNullData c2 = { getptr(), getlen() };
-  // expected-error@+1{{initalizer for '__counted_by_or_null' pointer with side effects is not yet supported}}
+  // expected-error@+1{{initializer for '__counted_by_or_null' pointer with side effects is not yet supported}}
   struct CountedByOrNullData c3 = { getptr(), 0 };
-  // expected-error@+1{{initalizer for '__counted_by_or_null' pointer with side effects is not yet supported}}
+  // expected-error@+1{{initializer for '__counted_by_or_null' pointer with side effects is not yet supported}}
   struct CountedByOrNullData c4 = { getptr() };
-  // expected-error@+1{{initalizer for '__counted_by_or_null' pointer with side effects is not yet supported}}
+  // expected-error@+1{{initializer for '__counted_by_or_null' pointer with side effects is not yet supported}}
   struct CountedByOrNullData c5 = { .ptr = getptr() };
-  // expected-error@+1{{initalizer for count with side effects is not yet supported}}
+  // expected-error@+1{{initializer for count with side effects is not yet supported}}
   struct CountedByOrNullData c6 = { .len = getlen() };
-  // expected-error@+2{{initalizer for '__counted_by_or_null' pointer with side effects is not yet supported}}
-  // expected-error@+1{{initalizer for count with side effects is not yet supported}}
+  // expected-error@+2{{initializer for '__counted_by_or_null' pointer with side effects is not yet supported}}
+  // expected-error@+1{{initializer for count with side effects is not yet supported}}
   struct CountedByOrNullData c7 = { .ptr = getptr(), .len = getlen() };
 }
 
 void TestSizedByOrNull(void) {
-  // expected-error@+1{{initalizer for size with side effects is not yet supported}}
+  // expected-error@+1{{initializer for size with side effects is not yet supported}}
   struct SizedByOrNullData s1 = { g, getlen() };
-  // expected-error@+2{{initalizer for '__sized_by_or_null' pointer with side effects is not yet supported}}
-  // expected-error@+1{{initalizer for size with side effects is not yet supported}}
+  // expected-error@+2{{initializer for '__sized_by_or_null' pointer with side effects is not yet supported}}
+  // expected-error@+1{{initializer for size with side effects is not yet supported}}
   struct SizedByOrNullData s2 = { getptr(), getlen() };
-  // expected-error@+1{{initalizer for '__sized_by_or_null' pointer with side effects is not yet supported}}
+  // expected-error@+1{{initializer for '__sized_by_or_null' pointer with side effects is not yet supported}}
   struct SizedByOrNullData s3 = { getptr(), 0 };
   // expected-warning@+2{{possibly initializing 's4.ptr' of type 'void *__single __sized_by_or_null(len)' (aka 'void *__single') and implicit size value of 0 with non-null, which creates a non-dereferenceable pointer; explicitly set size value to 0 to remove this warning}}
-  // expected-error@+1{{initalizer for '__sized_by_or_null' pointer with side effects is not yet supported}}
+  // expected-error@+1{{initializer for '__sized_by_or_null' pointer with side effects is not yet supported}}
   struct SizedByOrNullData s4 = { getptr() };
   // expected-warning@+2{{possibly initializing 's5.ptr' of type 'void *__single __sized_by_or_null(len)' (aka 'void *__single') and implicit size value of 0 with non-null, which creates a non-dereferenceable pointer; explicitly set size value to 0 to remove this warning}}
-  // expected-error@+1{{initalizer for '__sized_by_or_null' pointer with side effects is not yet supported}}
+  // expected-error@+1{{initializer for '__sized_by_or_null' pointer with side effects is not yet supported}}
   struct SizedByOrNullData s5 = { .ptr = getptr() };
-  // expected-error@+1{{initalizer for size with side effects is not yet supported}}
+  // expected-error@+1{{initializer for size with side effects is not yet supported}}
   struct SizedByOrNullData s6 = { .len = getlen() };
-  // expected-error@+2{{initalizer for '__sized_by_or_null' pointer with side effects is not yet supported}}
-  // expected-error@+1{{initalizer for size with side effects is not yet supported}}
+  // expected-error@+2{{initializer for '__sized_by_or_null' pointer with side effects is not yet supported}}
+  // expected-error@+1{{initializer for size with side effects is not yet supported}}
   struct SizedByOrNullData s7 = { .ptr = getptr(), .len = getlen() };
 }
 
 
 void TestRanged(void) {
-  // expected-error@+1{{initalizer for '__ended_by' pointer with side effects is not yet supported}}
+  // expected-error@+1{{initializer for '__ended_by' pointer with side effects is not yet supported}}
   struct RangedData r1 = { getptr(), g, g };
-  // expected-error@+1{{initalizer for '__ended_by' pointer with side effects is not yet supported}}
+  // expected-error@+1{{initializer for '__ended_by' pointer with side effects is not yet supported}}
   struct RangedData r2 = { g, getptr(), g };
-  // expected-error@+1{{initalizer for end pointer with side effects is not yet supported}}
+  // expected-error@+1{{initializer for end pointer with side effects is not yet supported}}
   struct RangedData r3 = { g, g, getptr() };
-  // expected-error@+1{{initalizer for '__ended_by' pointer with side effects is not yet supported}}
+  // expected-error@+1{{initializer for '__ended_by' pointer with side effects is not yet supported}}
   struct RangedData r4 = { .start = getptr(), .iter = g, .end = g };
-  // expected-error@+1{{initalizer for '__ended_by' pointer with side effects is not yet supported}}
+  // expected-error@+1{{initializer for '__ended_by' pointer with side effects is not yet supported}}
   struct RangedData r5 = { .start = g, .iter = getptr(), .end = g };
-  // expected-error@+1{{initalizer for end pointer with side effects is not yet supported}}
+  // expected-error@+1{{initializer for end pointer with side effects is not yet supported}}
   struct RangedData r6 = { .start = g, .iter = g, .end = getptr() };
-  // expected-error@+3{{initalizer for end pointer with side effects is not yet supported}}
-  // expected-error@+2{{initalizer for '__ended_by' pointer with side effects is not yet supported}}
-  // expected-error@+1{{initalizer for '__ended_by' pointer with side effects is not yet supported}}
+  // expected-error@+3{{initializer for end pointer with side effects is not yet supported}}
+  // expected-error@+2{{initializer for '__ended_by' pointer with side effects is not yet supported}}
+  // expected-error@+1{{initializer for '__ended_by' pointer with side effects is not yet supported}}
   struct RangedData r7 = { getptr(), getptr(), getptr() };
 }

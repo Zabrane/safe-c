@@ -6,7 +6,7 @@
 #include <stdlib.h>
 
 void *_Nullable make(void);
-int g;
+_Thread_local int g;
 
 int calls(void) {
   int *_Owned _Nullable a[2] = {[0 ... 1] = malloc(4)}; // expected-error {{'[a ... b] = x' runs 'x' once and copies the result into every element, so an owner or a call there would be shared by all of them; use a constant, or set the elements in a loop}}

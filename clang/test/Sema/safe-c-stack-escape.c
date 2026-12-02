@@ -7,7 +7,7 @@
 // plain-no-diagnostics
 
 struct S { int *_Nullable p; };
-static int *_Nullable g;
+static _Thread_local int *_Nullable g;
 
 void outp(int *_Nullable *out) {
   int y = 2;

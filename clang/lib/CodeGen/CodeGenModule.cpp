@@ -1222,6 +1222,163 @@ CodeGenModule::StackProtectorAttribute(const Decl *D) const {
   return std::nullopt;
 }
 
+/// Safe C: the startup check for structs a file sees only declared. A struct
+/// node is { ptr parent, i8 labelled }, the element of a union-find spread
+/// over every image's data. A labelled node is __safec_tag.X.<hash of X's
+/// contents>: constant, weak, so every file that defines X the same way
+/// shares one, and never given a parent. __safec_struct_union(a, b, rec)
+/// merges the sets holding a and b and calls __safec_panic_at(rec) if both
+/// already hold a different label.
+///
+/// Labels are compared by address, which holds within one image. Across
+/// images (dlopen, two-level namespaces, hidden copies) the same definition
+/// can have two label nodes, and connecting them would panic for nothing;
+/// storing the contents hash in the node and comparing that instead would
+/// fix it.
+static llvm::Function *getSafeCStructUnion(CodeGenModule &CGM,
+                                           llvm::StructType *NodeTy) {
+  llvm::Module &M = CGM.getModule();
+  if (llvm::Function *F = M.getFunction("__safec_struct_union"))
+    return F;
+  llvm::LLVMContext &Ctx = CGM.getLLVMContext();
+  llvm::Type *Ptr = CGM.Int8PtrTy;
+  auto Make = [&](StringRef Name, llvm::Type *Ret,
+                  ArrayRef<llvm::Type *> Args) {
+    auto *F =
+        llvm::Function::Create(llvm::FunctionType::get(Ret, Args, false),
+                               llvm::GlobalValue::LinkOnceODRLinkage, Name, M);
+    F->setVisibility(llvm::GlobalValue::HiddenVisibility);
+    F->setDoesNotThrow();
+    // Inlined, each merge is about 25 instructions in a constructor that
+    // can make hundreds of them (one per API function a client calls).
+    F->addFnAttr(llvm::Attribute::NoInline);
+    return F;
+  };
+  // find(n), halving the path as it goes. Only an unlabelled node has a
+  // parent, so the node it writes to is never a constant one.
+  llvm::Function *Find = Make("__safec_struct_find", Ptr, {Ptr});
+  {
+    auto *Entry = llvm::BasicBlock::Create(Ctx, "", Find);
+    auto *Loop = llvm::BasicBlock::Create(Ctx, "loop", Find);
+    auto *Up = llvm::BasicBlock::Create(Ctx, "up", Find);
+    auto *Halve = llvm::BasicBlock::Create(Ctx, "halve", Find);
+    auto *Root = llvm::BasicBlock::Create(Ctx, "root", Find);
+    llvm::IRBuilder<> B(Entry);
+    B.CreateBr(Loop);
+    B.SetInsertPoint(Loop);
+    llvm::PHINode *N = B.CreatePHI(Ptr, 2);
+    N->addIncoming(Find->getArg(0), Entry);
+    llvm::Value *P = B.CreateLoad(Ptr, B.CreateStructGEP(NodeTy, N, 0));
+    B.CreateCondBr(B.CreateIsNull(P), Root, Up);
+    B.SetInsertPoint(Up);
+    llvm::Value *GP = B.CreateLoad(Ptr, B.CreateStructGEP(NodeTy, P, 0));
+    B.CreateCondBr(B.CreateIsNull(GP), Root, Halve);
+    B.SetInsertPoint(Halve);
+    B.CreateStore(GP, B.CreateStructGEP(NodeTy, N, 0));
+    N->addIncoming(GP, Halve);
+    B.CreateBr(Loop);
+    B.SetInsertPoint(Root);
+    llvm::PHINode *R = B.CreatePHI(Ptr, 2);
+    R->addIncoming(N, Loop);
+    R->addIncoming(P, Up);
+    B.CreateRet(R);
+  }
+  llvm::Function *F = Make("__safec_struct_union", CGM.VoidTy, {Ptr, Ptr, Ptr});
+  auto *Entry = llvm::BasicBlock::Create(Ctx, "", F);
+  auto *Done = llvm::BasicBlock::Create(Ctx, "done", F);
+  auto *ATest = llvm::BasicBlock::Create(Ctx, "a", F);
+  auto *AUnder = llvm::BasicBlock::Create(Ctx, "a.under", F);
+  auto *BTest = llvm::BasicBlock::Create(Ctx, "b", F);
+  auto *BUnder = llvm::BasicBlock::Create(Ctx, "b.under", F);
+  auto *Differ = llvm::BasicBlock::Create(Ctx, "differ", F);
+  llvm::IRBuilder<> B(Entry);
+  llvm::Value *A = B.CreateCall(Find, {F->getArg(0)});
+  llvm::Value *Bn = B.CreateCall(Find, {F->getArg(1)});
+  B.CreateCondBr(B.CreateICmpEQ(A, Bn), Done, ATest);
+  B.SetInsertPoint(ATest);
+  auto Labelled = [&](llvm::Value *Node) {
+    return B.CreateIsNotNull(
+        B.CreateLoad(CGM.Int8Ty, B.CreateStructGEP(NodeTy, Node, 1)));
+  };
+  B.CreateCondBr(Labelled(A), BTest, AUnder);
+  B.SetInsertPoint(AUnder);
+  B.CreateStore(Bn, B.CreateStructGEP(NodeTy, A, 0));
+  B.CreateBr(Done);
+  B.SetInsertPoint(BTest);
+  B.CreateCondBr(Labelled(Bn), Differ, BUnder);
+  B.SetInsertPoint(BUnder);
+  B.CreateStore(A, B.CreateStructGEP(NodeTy, Bn, 0));
+  B.CreateBr(Done);
+  B.SetInsertPoint(Differ);
+  B.CreateCall(CGM.getSafeCPanicAt(), {F->getArg(2)})->setDoesNotReturn();
+  B.CreateUnreachable();
+  B.SetInsertPoint(Done);
+  B.CreateRetVoid();
+  return F;
+}
+
+/// Safe C: the link-time check below compares a struct's contents only where
+/// the file sees them, so a file that sees struct X only declared could pass
+/// one definer's X to another symbol whose definer laid X out differently.
+/// No name the file can form says which definition a symbol was built with,
+/// so the check runs at startup: each definer points __safec_tagof.S.X at
+/// X's labelled node (or, seeing X only declared, at one unlabelled node of
+/// its own), and each file that sees X only declared merges the nodes of
+/// every symbol it connects that reaches X.
+///
+/// Why this is enough: a pointer to X can cross from one file to another
+/// only through a symbol whose type reaches X (a call, a return, a global, a
+/// struct field, a function pointer), so whatever file holds both ends of a
+/// path merges them, and a path from a definer of one layout to a definer of
+/// another puts both labels in one set. Merging two sets with different
+/// labels panics, whatever order the files' constructors run in. A file that
+/// sees X complete merges nothing: the link-time check already holds each
+/// symbol it uses to the contents it sees.
+using SafeCConnected =
+    llvm::MapVector<std::string, llvm::SmallVector<llvm::GlobalVariable *, 4>,
+                    std::map<std::string, unsigned>>;
+static void emitSafeCOpaqueStructCheck(CodeGenModule &CGM,
+                                       llvm::StructType *NodeTy,
+                                       const SafeCConnected &Connected) {
+  if (llvm::none_of(Connected,
+                    [](const auto &E) { return E.second.size() > 1; }))
+    return;
+  llvm::LLVMContext &Ctx = CGM.getLLVMContext();
+  auto *Ctor =
+      llvm::Function::Create(llvm::FunctionType::get(CGM.VoidTy, false),
+                             llvm::GlobalValue::InternalLinkage,
+                             "__safec_opaque_struct_check", CGM.getModule());
+  Ctor->setDoesNotThrow();
+  llvm::IRBuilder<> B(llvm::BasicBlock::Create(Ctx, "", Ctor));
+  llvm::Function *Union = getSafeCStructUnion(CGM, NodeTy);
+  auto *RecTy = llvm::StructType::get(
+      Ctx, {CGM.Int8PtrTy, CGM.Int8PtrTy, CGM.Int32Ty, CGM.Int32Ty});
+  for (const auto &[Tag, TagOfs] : Connected) {
+    if (TagOfs.size() < 2)
+      continue;
+    // __safec_panic_at's record, with line 0 so 'where' names the struct.
+    auto *Rec = new llvm::GlobalVariable(
+        CGM.getModule(), RecTy, /*isConstant=*/true,
+        llvm::GlobalValue::PrivateLinkage,
+        llvm::ConstantStruct::get(
+            RecTy,
+            {B.CreateGlobalString("struct " + Tag),
+             B.CreateGlobalString(
+                 "two files linked into this program define struct " + Tag +
+                 " differently, and " + CGM.getModule().getSourceFileName() +
+                 " passes one between them"),
+             B.getInt32(0), B.getInt32(0)}),
+        "__safec_struct_differs");
+    llvm::Value *First = B.CreateLoad(CGM.Int8PtrTy, TagOfs[0]);
+    for (llvm::GlobalVariable *T : llvm::drop_begin(TagOfs))
+      B.CreateCall(Union, {First, B.CreateLoad(CGM.Int8PtrTy, T), Rec});
+  }
+  B.CreateRetVoid();
+  // First in this file. A user's constructor could still run earlier from
+  // another file, so Sema allows 'constructor' only in '__unsafe' code.
+  CGM.AddGlobalCtor(Ctor, /*Priority=*/0);
+}
+
 /// Safe C: C links by name, so two files can declare one symbol with
 /// different types (int t[1] in one, extern int t[1000] in another) and every
 /// check in both is fooled. A file that defines an external symbol emits a
@@ -1240,6 +1397,15 @@ void CodeGenModule::emitSafeCTypeSignatures() {
         .str();
   };
   llvm::SmallVector<llvm::GlobalValue *, 8> Refs;
+  auto *NodeTy = llvm::StructType::get(getLLVMContext(), {Int8PtrTy, Int8Ty});
+  auto TagOfName = [](StringRef Name, StringRef Tag) {
+    return ("__safec_tagof." + Name + "." + Tag).str();
+  };
+  // Per struct this file sees only declared, the __safec_tagof globals of
+  // the symbols it connects: its own (one, as they share a node) and those
+  // it uses.
+  SafeCConnected Connected;
+  llvm::StringMap<llvm::GlobalVariable *> OwnNodes;
   for (const auto &[GD, Name] : MangledDeclNames) {
     const auto *VD = dyn_cast_or_null<ValueDecl>(GD.getDecl());
     if (!VD || !(isa<FunctionDecl>(VD) || isa<VarDecl>(VD)) ||
@@ -1284,6 +1450,45 @@ void CodeGenModule::emitSafeCTypeSignatures() {
           new llvm::GlobalVariable(getModule(), Int8Ty, /*isConstant=*/true,
                                    llvm::GlobalValue::WeakODRLinkage,
                                    llvm::ConstantInt::get(Int8Ty, 0), S);
+      // Every struct it reaches gets a node, since a user may see any of
+      // them only declared.
+      for (const safec::ReachedTag &R : safec::reachedTags(VD)) {
+        llvm::GlobalVariable *Node;
+        bool FirstOwn = false;
+        if (!R.Opaque) {
+          std::string Label = ("__safec_tag." + R.Name + "." +
+                               llvm::utohexstr(llvm::xxh3_64bits(R.Contents)));
+          Node = getModule().getNamedGlobal(Label);
+          if (!Node)
+            Node = new llvm::GlobalVariable(
+                getModule(), NodeTy, /*isConstant=*/true,
+                llvm::GlobalValue::WeakODRLinkage,
+                llvm::ConstantStruct::get(
+                    NodeTy, {llvm::ConstantPointerNull::get(Int8PtrTy),
+                             llvm::ConstantInt::get(Int8Ty, 1)}),
+                Label);
+        } else {
+          llvm::GlobalVariable *&Own = OwnNodes[R.Name];
+          if (!Own) {
+            Own = new llvm::GlobalVariable(
+                getModule(), NodeTy, /*isConstant=*/false,
+                llvm::GlobalValue::InternalLinkage,
+                llvm::ConstantAggregateZero::get(NodeTy),
+                "__safec_node." + R.Name);
+            FirstOwn = !R.System;
+          }
+          Node = Own;
+        }
+        std::string TagOf = TagOfName(Name, R.Name);
+        llvm::GlobalVariable *TagOfGV = getModule().getNamedGlobal(TagOf);
+        if (!TagOfGV)
+          TagOfGV = new llvm::GlobalVariable(
+              getModule(), Int8PtrTy, /*isConstant=*/true,
+              llvm::GlobalValue::WeakODRLinkage, Node, TagOf);
+        // The file's other symbols share this node, so one stands for all.
+        if (FirstOwn)
+          Connected[R.Name].push_back(TagOfGV);
+      }
       continue;
     }
     llvm::SmallVector<std::string, 2> Uses = {
@@ -1298,7 +1503,20 @@ void CodeGenModule::emitSafeCTypeSignatures() {
                                        nullptr, S);
       Refs.push_back(Ref);
     }
+    for (const safec::ReachedTag &R : safec::reachedTags(VD)) {
+      if (!R.Opaque || R.System)
+        continue;
+      std::string TagOf = TagOfName(Name, R.Name);
+      llvm::GlobalVariable *Ref = getModule().getNamedGlobal(TagOf);
+      if (!Ref)
+        Ref = new llvm::GlobalVariable(getModule(), Int8PtrTy,
+                                       /*isConstant=*/true,
+                                       llvm::GlobalValue::ExternalLinkage,
+                                       nullptr, TagOf);
+      Connected[R.Name].push_back(Ref);
+    }
   }
+  emitSafeCOpaqueStructCheck(*this, NodeTy, Connected);
   // A declaration cannot be kept alive directly; an internal pointer to it
   // can, and makes the linker resolve it.
   for (llvm::GlobalValue *R : Refs) {

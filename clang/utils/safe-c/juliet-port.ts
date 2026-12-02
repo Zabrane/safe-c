@@ -89,6 +89,28 @@ function port(text: string, file: string, caseText: string): string {
       if (!nullSources.has(fn)) return m;
       bump("sourceGuards"); return m + guard(ind, "data"); });
   }
+  // (a) When such a source mallocs the data and the caller later frees it,
+  // ownership goes in and out of the source (Rust: Option<Box<T>> by value):
+  // the parameter and the result are _Owned, and so is the caller's data. The
+  // source frees what it was handed before it overwrites it, as Rust drops
+  // the old value on assignment; Juliet hands it NULL, so this frees nothing.
+  if (!off.has("a") && !off.has("h") && guardOk && /\bfree\(data\)/.test(caseText)) {
+    const owned = new Set([...caseText.matchAll(/^[\w *]*?\b(\w*Source)\([^()]*\bdata\)\n\{\n([\s\S]*?)\n\}/gm)]
+      .filter(m => nullSources.has(m[1]) && /^\s+data = (?:\([^()]*\))?(?:malloc|calloc)\(/m.test(m[2])).map(m => m[1]));
+    if (owned.size) {
+      text = text.replace(new RegExp(`(\\w+ ${P} _Nullable) (\\w*Source)\\(((?:const )?\\w+ ${P} _Nullable) data\\)`, "g"), (m, r, fn, p) =>
+        owned.has(fn) ? `${r} _Owned ${fn}(${p} _Owned data)` : m);
+      text = text.replace(/^(\w[^\n;]*\))\n\{\n([\s\S]*?)\n\}/gm, (fn, head, body) => {
+        const src = head.match(/\b(\w*Source)\(/);
+        if (src && owned.has(src[1])) {
+          bump("ownedSources");
+          return `${head}\n{\n${body.replace(/^(\s+)(data = (?:\([^()]*\))?(?:malloc|calloc)\()/gm, "$1free(data); /* ported: NULL here */\n$1$2")}\n}`;
+        }
+        if (![...owned].some(f => body.includes(`data = ${f}(data);`))) return fn;
+        return `${head}\n{\n${body.replace(/^(\s+)((?:const )?\w+) \* data;$/m, "$1$2 *_Owned _Nullable data;")}\n}`;
+      });
+    }
+  }
   // (i) Variants 45 and 68 carry the data through a file-scope variable. Like
   // (g) it is _Thread_local. A heap buffer moved through one is _Owned, and
   // the sink that frees it takes it out. A stack buffer or interior pointer in
@@ -134,17 +156,20 @@ function port(text: string, file: string, caseText: string): string {
     return o || n ? `${fn}(${p}${n ? " _Nullable" : ""}${o ? " _Owned" : ""} data)` : m;
   });
   text = text.replace(new RegExp(`\\(\\*funcPtr\\) \\(((?:const )?\\w+ ${P})\\) = (\\w+);`, "g"), (_m, p, fn) =>
-    `(*funcPtr) (${p}${checks.has(fn) && !off.has("k") ? " _Nullable" : ""})${owns.has(fn) && !off.has("j") ? " _Takes(1)" : ""} = ${fn};`);
+    `(*funcPtr) (${p}${checks.has(fn) && !off.has("k") ? " _Nullable" : ""}${owns.has(fn) && !off.has("j") ? " _Owned" : ""}) = ${fn};`);
   // (l) Variants 08, 11 and 17 set the data under a condition no compiler can
   // see through (a call's result, a loop's first iteration). Declare it
   // initialized; bad() then overwrites it with its buggy value as before. A
   // pointer starts null and is checked after the block that sets it.
-  if (!off.has("l") && /_(08|11|17)\.c$/.test(file)) {
+  // (z) Variant 15 too: it sets the data in one case of a switch on a
+  // constant, and Safe C, like Rust, does not evaluate the constant to see
+  // that the other case never runs.
+  if ((!off.has("l") && /_(08|11|17)\.c$/.test(file)) || (!off.has("z") && /_15\.c$/.test(file))) {
     text = text.replace(/^( {4})((?:const |unsigned )?\w+) (\* ?)?data;$/gm, (m, ind, ty, ptr) => {
       if (ptr && !guardOk) return m;
       bump("initDecls"); return `${ind}${ty} ${ptr ? "* data = NULL" : "data = 0"};`; });
     if (guardOk && /\* data = NULL;/.test(text))
-      text = text.replace(/^ {4}(?:if|for) ?\([^\n]*\n {4}\{\n[\s\S]*?^ {4}\}(?:\n {4}else\n {4}\{\n[\s\S]*?^ {4}\})?/gm, m => {
+      text = text.replace(/^ {4}(?:if|for|switch) ?\([^\n]*\n {4}\{\n[\s\S]*?^ {4}\}(?:\n {4}else\n {4}\{\n[\s\S]*?^ {4}\})?/gm, m => {
         if (!/^ {8,12}data = /m.test(m)) return m;
         bump("initGuards"); return m + guard("    ", "data"); });
   }
@@ -162,6 +187,31 @@ function port(text: string, file: string, caseText: string): string {
       const pt = t[2] ? `${t[1]} *__bidi_indexable *` : `${t[1]} *`;
       text = text.replace(/\bvoid \* dataVoidPtr/g, () => { bump("typedVoid"); return pt + " dataVoidPtr"; });
       text = text.replace(/^(\s+)[\w ]+\*(?: \*)? ?dataPtr = \([^()]*\)dataVoidPtr;/gm, `$1${pt} dataPtr = dataVoidPtr;`);
+    }
+  }
+  // (y) Variant 34 writes the data into one member of a union and reads it
+  // back through the other, of the same type. Safe C tracks each member as
+  // its own variable and finds the second never set; a porter reads the
+  // member that was written, which holds the same pointer, so the sink gets
+  // exactly what it got before.
+  if (!off.has("y") && /_34\.c$/.test(file))
+    text = text.replace(/= myUnion\.unionSecond;/g, () => { bump("unionReads"); return "= myUnion.unionFirst;"; });
+  // (x) Variants 63 and 64 hand the sink a pointer to the data pointer. Safe
+  // C has no rule for a pointer to a borrowed pointer as a parameter and
+  // says to pass the struct that holds it: the caller puts data in a _View
+  // and passes its address, and the sink reads data back out of it. The sink
+  // gets the same pointer with the same bounds, so its bad copy still traps.
+  // Only where no one frees data: a _View holds borrows, not owners.
+  if (!off.has("x") && /_6[34][ab]\.c$/.test(file) && /CWE12[124-7]_/.test(file) && !/\bfree\(data\)/.test(caseText)) {
+    const t = text.match(/[(,]\s*((?:const\s+)?\w+) \*__bidi_indexable \* (?:data|dataPtr|dataVoidPtr)\s*[,)]/);
+    if (t) {
+      bump("dataRefs");
+      text = text.replace(/#include "std_testcase.h"\n/, m => `${m}struct _View dataRef { ${t[1]} *__bidi_indexable data; };\n`);
+      text = text.replace(/((?:const\s+)?\w+) \*__bidi_indexable \* (data|dataPtr|dataVoidPtr)\b/g, "struct dataRef * $2");
+      // (A _View is used by name, not through a local pointer: 64's dataPtr.)
+      text = text.replace(/^\s+struct dataRef \* dataPtr = dataVoidPtr;\n/gm, "");
+      text = text.replace(/\(?\*dataPtr\)?;/g, /_64b\.c$/.test(file) ? "dataVoidPtr->data;" : "dataPtr->data;");
+      text = text.replace(/^(\s+)(\w+Sink)\(&data\);/gm, "$1{ struct dataRef dataRef = {data}; $2(&dataRef); }");
     }
   }
   // (o) Variant 32 reaches the data through two pointers to it: the pointee
@@ -190,6 +240,82 @@ function port(text: string, file: string, caseText: string): string {
     text = text.replace(new RegExp(`(?<!const )\\b${ty} (\\*[^;)\\n]*\\bdata|\\*[^;)\\n]*(?:Data|structFirst|unionFirst|unionSecond|\\w*Source\\(|dataPtr|dataArray))`, "g"), (_m, r) => { bump("constText"); return `const ${ty} ${r}`; });
     text = text.replace(new RegExp(`(funcPtr\\) \\()(${ty} \\*)`, "g"), "$1const $2");
   }
+  // (r) atoi is undefined for a number out of range, so Safe C rejects it;
+  // strtol gives the same value for every number atoi defines.
+  if (!off.has("r")) text = text.replace(/\batoi\(([^()]*)\)/g, (_m, a) => { bump("strtol"); return `(int)strtol(${a}, NULL, 10)`; });
+  // (s) A local pointer that a function sets to what malloc, calloc or
+  // realloc returns owns that block, and Safe C wants the variable to say so
+  // (Rust: Option<Box<T>>). Per function, since another may borrow into the
+  // same name.
+  if (!off.has("s")) text = text.replace(/^(\w[^\n;]*\))\n\{\n([\s\S]*?)\n\}/gm, (fn, head, body) => {
+    const alloc = /\b(\w+) = (?:\([^()]*\))?(?:malloc|calloc|realloc)\(/g;
+    const names = new Set([...body.matchAll(alloc)].map(m => m[1]));
+    if (!names.size) return fn;
+    const b = body.replace(/^(\s+)((?:const |unsigned )?\w+) \* ?(\w+)( = [^;]*)?;$/gm, (m, ind, ty, n, init) => {
+      if (!names.has(n)) return m;
+      bump("ownedLocals"); return `${ind}${ty} *_Owned _Nullable ${n}${init ?? ""};`;
+    });
+    return `${head}\n{\n${b}\n}`;
+  });
+  // (t) Fixed versions in CWE 415/416 leave data allocated where Juliet
+  // writes "Possible memory leak here". Safe C rejects a leak, so a fixed
+  // function that never frees data frees it there. Buggy functions keep
+  // theirs, so they still double free or use after free.
+  if (!off.has("t")) text = text.replace(/^(\w[^\n;]*\b\w*(?:good|G2B|B2G)\w*\([^\n;]*\))\n\{\n([\s\S]*?)\n\}/gm, (fn, head, body) => {
+    if (/\bfree\(data\)/.test(body)) return fn;
+    const b = body.replace(/^(\s+)\/\* POTENTIAL INCIDENTAL - Possible memory leak here if data was not freed \*\//m,
+      (_m, ind) => { bump("leakFrees"); return `${ind}free(data); /* ported: Safe C rejects the leak */`; });
+    return `${head}\n{\n${b}\n}`;
+  });
+  // (u) A buffer from ALLOCA of a constant size is a local array declared at
+  // the function's top: the same stack memory for the same lifetime (alloca's
+  // lasts until the function returns, wherever it is called), but with a
+  // block Safe C knows (alloca's result has none). ALLOCA(N*sizeof(T)) holds
+  // N elements; ALLOCA(N) bytes holds the N/sizeof(T) whole elements that fit,
+  // so an access a byte count too small for allows (the CWE 131 bug) still
+  // goes past the array.
+  if (!off.has("u")) text = text.replace(/^(\w[^\n;]*\))\n\{\n([\s\S]*?)\n\}/gm, (fn, head, body) => {
+    const storage: string[] = [];
+    const b = body.replace(/^(\s+)((?:(?:unsigned )?\w+) \* )?(\w+) = \(((?:unsigned )?\w+) \*\)ALLOCA\((?:(\(?\d+(?:\+\d+)?\)?)\*sizeof\(\4\)|(\d+))\);$/gm,
+      (m, ind, decl, name, ty, n, bytes) => {
+        if (decl && decl !== `${ty} * `) return m;
+        const s = `${name}Storage${storage.length || ""}`;
+        storage.push(`    ${ty} ${s}[${n ?? (ty === "char" ? bytes : `${bytes}/sizeof(${ty})`)}];`);
+        bump("allocaArrays"); return `${ind}${decl ?? ""}${name} = ${s};`;
+      });
+    return storage.length ? `${head}\n{\n${storage.join("\n")}\n${b}\n}` : fn;
+  });
+  // (w) CWE 124/127's heap cases malloc dataBuffer in an inner block, point
+  // data into it, and leak it ("data may not point to location returned by
+  // malloc() so can't safely call free() on it"). Safe C rejects the leak, so
+  // the buffer is declared at the function's top and freed by its own name
+  // when the function ends, after every use of data. The bad read or write
+  // through data happens before that, unchanged.
+  if (!off.has("w") && /CWE12[47]_/.test(file)) text = text.replace(/^(\w[^\n;]*\))\n\{\n([\s\S]*?)\n\}/gm, (fn, head, body) => {
+    const m = body.match(/^ {8}((?:\w+) \*_Owned _Nullable) dataBuffer = /m);
+    if (!m || /\bfree\(dataBuffer\)/.test(body)) return fn;
+    bump("bufferFrees");
+    const b = body.replace(/^( {8})(?:\w+) \*_Owned _Nullable dataBuffer = /m, "$1dataBuffer = ");
+    return `${head}\n{\n    ${m[1]} dataBuffer = NULL;\n${b}\n    free(dataBuffer); /* ported: Safe C rejects the leak */\n}`;
+  });
+  // (31) Variant 31 copies the data into dataCopy and from there into a new
+  // data. When (s) made both data variables owners, the block moves through
+  // dataCopy, so it is an owner too: the same pointer, now with one owner at
+  // a time instead of two.
+  if (!off.has("31") && /_31\.c$/.test(file))
+    text = text.replace(/^(\s+)((?:const )?\w+) \* dataCopy = data;(\n\s+\2 \*_Owned _Nullable data = dataCopy;)/gm,
+      (_m, ind, ty, next) => { bump("ownedCopies"); return `${ind}${ty} *_Owned _Nullable dataCopy = data;${next}`; });
+  // (v) In the bounds CWEs, printLine(data) prints a writable buffer, not a
+  // string: Safe C rejects checking its terminator at the call, since the
+  // callee could change it after the check. Print it as a buffer
+  // (juliet_rand.h), which checks inside the call, against the same bounds.
+  // A buffer with no terminator in bounds (the over-read bugs) still traps.
+  if (!off.has("v") && /CWE12[124-7]_/.test(file))
+    text = text.replace(/\bprint(W?)Line\(((?:\((?:char|wchar_t) \*\))?([\w.>-]+))\)/g, (m, w, arg, name) => {
+      const v = name.replace(/^.*(?:\.|->)/, "");
+      if (new RegExp(`const (?:char|wchar_t) \\*[^;(]*\\b${v}\\b`).test(text) && !/charFirst/.test(v)) return m;
+      bump("bufPrints"); return `print${w}BufLine(${arg})`;
+    });
   // (b) strcpy/strcat/wcscpy/wcscat: checked copies that trap (juliet_port.h).
   // The header also holds the constant flags of (f), so every file includes it.
   if (/\b(strcpy|strcat|wcscpy|wcscat|strncat|wcsncat|strncpy|wcsncpy)\s*\(/.test(text)) stats.strfns++;

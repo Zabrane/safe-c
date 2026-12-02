@@ -93,8 +93,7 @@ typedef struct {
 /* Safe C: one per thread (cJSON_GetErrorPtr reports this thread's last error). */
 static _Thread_local error global_error = { NULL };
 
-/* _Trusted: the checker has no rule for returning an '_Unchecked' pointer. */
-_Trusted CJSON_PUBLIC(const char *_Unchecked _Nullable __unsafe_indexable) cJSON_GetErrorPtr(void)
+CJSON_PUBLIC(const char *_Unchecked _Nullable __unsafe_indexable) cJSON_GetErrorPtr(void)
 {
     return global_error.json;
 }
@@ -198,23 +197,23 @@ static void *_Owned _Nullable __sized_by_or_null(size) CJSON_CDECL internal_real
 /* The allocator hooks are plain function pointers, so Safe C cannot know that
    their result is fresh, untyped memory. hook_allocate is the one place that
    vouches for it; marked alloc_size, its result can then be given a type like
-   malloc's. _Trusted: the hook's promise; called only by the two below. */
-_Trusted __unsafe __attribute__((alloc_size(2)))
+   malloc's. __unsafe: the hook's promise; called only by the two below. */
+__unsafe __attribute__((alloc_size(2)))
 static void *_Nullable hook_allocate(const internal_hooks * const hooks, size_t size)
 {
     /* unsafe: a user-supplied hook is trusted to return fresh memory */
     return hooks->allocate(size);
 }
 
-/* _Trusted: gives the hook's untyped memory a type that holds no owners. */
-_Trusted static unsigned char *_Owned _Nullable __counted_by_or_null(size) allocate_bytes(const internal_hooks * const hooks, size_t size)
+/* __unsafe: gives the hook's untyped memory a type that holds no owners. */
+__unsafe static unsigned char *_Owned _Nullable __counted_by_or_null(size) allocate_bytes(const internal_hooks * const hooks, size_t size)
 {
     return (unsigned char *)hook_allocate(hooks, size);
 }
 
-/* Internal constructor. _Trusted: gives the hook's untyped memory the type
+/* Internal constructor. __unsafe: gives the hook's untyped memory the type
    cJSON, after zeroing it, so that its owner fields start null. */
-_Trusted static cJSON *_Owned _Nullable cJSON_New_Item(const internal_hooks * const hooks)
+__unsafe static cJSON *_Owned _Nullable cJSON_New_Item(const internal_hooks * const hooks)
 {
     cJSON *_Nullable _Owned node = (cJSON *)hook_allocate(hooks, sizeof(cJSON));
     if (node)
@@ -229,11 +228,11 @@ _Trusted static cJSON *_Owned _Nullable cJSON_New_Item(const internal_hooks * co
 #define static_strlen(string_literal) (sizeof(string_literal) - sizeof(""))
 
 /* Safe C: set by cJSON_InitHooks, which must run before any thread uses cJSON. */
-static internal_hooks global_hooks = { internal_malloc, internal_free, internal_realloc };
+__unsafe static internal_hooks global_hooks = { internal_malloc, internal_free, internal_realloc };
 
-/* Ends bytes with a terminator and makes it a string. _Trusted: an owner of
+/* Ends bytes with a terminator and makes it a string. __unsafe: an owner of
    bytes becomes an owner of characters, and gains a terminator. */
-_Trusted static char *_Owned __null_terminated end_string(unsigned char *_Owned __counted_by(length + 1) bytes, size_t length)
+__unsafe static char *_Owned __null_terminated end_string(unsigned char *_Owned __counted_by(length + 1) bytes, size_t length)
 {
     bytes[length] = '\0';
     /* unsafe: the terminator was just written */
@@ -265,8 +264,7 @@ _Trusted static char *_Owned __null_terminated end_string(unsigned char *_Owned 
 
 CJSON_PUBLIC(void) cJSON_InitHooks(cJSON_Hooks* hooks)
 {
-    /* Safe C: global_hooks is; this is the only write. */
-    __unsafe
+    /* Safe C: global_hooks is '__unsafe'; this is the only write. */
     {
         global_hooks.allocate = internal_malloc;
         global_hooks.deallocate = internal_free;
@@ -305,15 +303,14 @@ static void release(const internal_hooks * const hooks, void *_Owned _Nullable p
     hooks->deallocate(pointer);
 }
 
-/* Frees a string through the hook. _Trusted: as 'void *' it would need a scan
-   for its terminator, and a function pointer takes no 'char *' as 'void *'. */
-_Trusted static void release_string(const internal_hooks * const hooks, char *_Owned _Nullable __null_terminated string)
+/* Frees a string through the hook. */
+static void release_string(const internal_hooks * const hooks, char *_Owned _Nullable __null_terminated string)
 {
     hooks->deallocate(string);
 }
 
-/* Frees one item, not what it owns. _Trusted: an owner of owners becomes 'void *'. */
-_Trusted static void release_item(cJSON *_Owned _Nullable item)
+/* Frees one item, not what it owns. __unsafe: an owner of owners becomes 'void *'. */
+__unsafe static void release_item(cJSON *_Owned _Nullable item)
 {
     global_hooks.deallocate(item);
 }
@@ -618,8 +615,8 @@ typedef struct
 } printbuffer;
 
 /* Reallocates bytes; like reallocf, the old block is freed if that fails.
-   _Trusted: the hook keeps the old block when it fails, which no mark says. */
-_Trusted static unsigned char *_Owned _Nullable __counted_by_or_null(size) reallocate_bytes(const internal_hooks * const hooks, unsigned char *_Owned _Nullable pointer, size_t size)
+   __unsafe: the hook keeps the old block when it fails, which no mark says. */
+__unsafe static unsigned char *_Owned _Nullable __counted_by_or_null(size) reallocate_bytes(const internal_hooks * const hooks, unsigned char *_Owned _Nullable pointer, size_t size)
 {
     /* unsafe: a user-supplied hook is trusted to keep the bytes it moves */
     __unsafe
@@ -1520,14 +1517,13 @@ CJSON_PUBLIC(char *_Owned _Nullable __null_terminated) cJSON_PrintBuffered(const
     return end_string(printed, printed_length);
 }
 
-/* Prints into a buffer that is not ours. _Trusted: p.buffer, an owner, borrows
+/* Prints into a buffer that is not ours. __unsafe: p.buffer, an owner, borrows
    it for the length of this call; under noalloc ensure never frees or grows it,
    and it is taken back unfreed. */
-_Trusted static cJSON_bool print_into(const cJSON *_Nullable const item, unsigned char *__counted_by(length) buffer, const size_t length, const cJSON_bool format)
+__unsafe static cJSON_bool print_into(const cJSON *_Nullable const item, unsigned char *__counted_by(length) buffer, const size_t length, const cJSON_bool format)
 {
     printbuffer p = { 0, 0, 0, 0, true, 0, { 0, 0, 0 } };
-    /* unsafe: see above */
-    __unsafe { p.buffer = buffer; }
+    p.buffer = buffer;
     p.length = length;
     p.format = format;
     copy_hooks(&p.hooks, &global_hooks);
@@ -2177,23 +2173,23 @@ CJSON_PUBLIC(cJSON_bool) cJSON_HasObjectItem(const cJSON *object, const char *st
 /* The borrowed child of a reference item, which cJSON_Delete skips because of
    cJSON_IsReference. The const cast is cJSON's API returning non-const pointers
    into const input.
-   _Trusted, and NOT sound: nothing ends the reference when item is freed, and
+   __unsafe, and NOT sound: nothing ends the reference when item is freed, and
    both trees reach the same children. '_Unchecked' on the parameter, and on the
    public functions that get here, is what tells callers the checker does not
    follow it; the C API has no signature that would. */
 /* unsafe: see above */
-_Trusted __unsafe static cJSON *_Owned adopt_item(const cJSON *_Unchecked item)
+__unsafe static cJSON *_Owned adopt_item(const cJSON *_Unchecked item)
 {
     return (cJSON*)item;
 }
 
 /* A string the item does not own: a constant key (cJSON_StringIsConst) or a
    string reference's valuestring (cJSON_IsReference), never freed by cJSON_Delete.
-   _Trusted, and NOT sound, as adopt_item: the text has to outlive every item
+   __unsafe, and NOT sound, as adopt_item: the text has to outlive every item
    it is given to ('_Static' would say so, but the checker does not
    look at it on a parameter). */
 /* unsafe: see above */
-_Trusted __unsafe static char *_Owned __null_terminated adopt_string(const char *_Unchecked __null_terminated string)
+__unsafe static char *_Owned __null_terminated adopt_string(const char *_Unchecked __null_terminated string)
 {
     return (char*)string;
 }
@@ -2202,8 +2198,8 @@ _Trusted __unsafe static char *_Owned __null_terminated adopt_string(const char 
 #endif
 
 /* A copy of item without its key and siblings; child and valuestring are borrowed.
-   _Trusted, and NOT sound, as adopt_item: the copy points into item's tree. */
-_Trusted static cJSON *_Owned _Nullable create_reference(const cJSON *_Unchecked _Nullable item, const internal_hooks * const hooks)
+   __unsafe, and NOT sound, as adopt_item: the copy points into item's tree. */
+__unsafe static cJSON *_Owned _Nullable create_reference(const cJSON *_Unchecked _Nullable item, const internal_hooks * const hooks)
 {
     cJSON *_Nullable _Owned reference = (item != NULL) ? cJSON_New_Item(hooks) : NULL;
     if ((item == NULL) || (reference == NULL)) { return NULL; }
@@ -3031,11 +3027,11 @@ CJSON_PUBLIC(cJSON *_Owned _Nullable) cJSON_CreateDoubleArray(const double *_Nul
     return a;
 }
 
-/* _Trusted: the caller's array of strings has no mark that says they are all
-   alive for the call, so its elements are '_Unchecked'; this follows one. */
-_Trusted static cJSON *_Owned _Nullable create_listed_string(const char *_Unchecked _Nullable string)
+/* The caller's array of strings has no mark that says they are all alive for
+   the call, so its elements are '_Unchecked'; this follows one. */
+static cJSON *_Owned _Nullable create_listed_string(const char *_Unchecked _Nullable string)
 {
-    return cJSON_CreateString(string);
+    __unsafe { return cJSON_CreateString(string); }
 }
 
 CJSON_PUBLIC(cJSON *_Owned _Nullable) cJSON_CreateStringArray(const char *_Unchecked _Nullable const *_Nullable __counted_by_or_null(count) strings, int count)

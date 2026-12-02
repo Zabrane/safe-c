@@ -10,7 +10,7 @@ typedef __SIZE_TYPE__ size_t;
 void *_Nullable malloc(size_t);
 void *memset(void *, int, size_t);
 
-static int counter;
+static _Thread_local int counter;
 struct node { int v; struct node *_Nullable next; };
 
 __attribute__((alloc_size(1))) void *_Nullable my_alloc(size_t n) {
@@ -25,10 +25,10 @@ __attribute__((alloc_size(1))) void *_Nullable wraps(size_t n) {
   return my_alloc(n);
 }
 
-static long pool[64];
+static _Thread_local long pool[64];
 __attribute__((alloc_size(1))) void *_Nullable lies(size_t n) {
   (void)n;
-  return pool; // expected-error {{'lies' is marked 'alloc_size', so callers give its result a type as fresh memory, but this returns something else}}
+  return pool; // expected-error {{'lies' is marked 'alloc_size', so callers take its result as fresh memory of the size they passed, but this returns something else}}
 }
 
  struct node *_Nullable make(void) {

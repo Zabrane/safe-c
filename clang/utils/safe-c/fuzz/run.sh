@@ -4,7 +4,7 @@ export ASAN_OPTIONS=symbolize=0:detect_leaks=0
 root=$(cd "$(dirname "$0")/../../../.." && pwd)
 f=$1; b=${f%.c}; case $b in /*) ;; *) b=./$b;; esac
 . "$root/clang/utils/safe-c/trapped.sh"
-SC=${SC:-$root/build.noindex/bin/clang}
+SC=${SC:-${SAFEC:-$root/build.noindex/bin/clang}}
 SDK=$(xcrun --show-sdk-path 2>/dev/null)
 read -ra REF <<< "$(grep -v "^#" "$root/clang/utils/safe-c/ref-flags")"
 /usr/bin/clang "${REF[@]}" -include $root/clang/lib/Headers/safec.h -O1 "$f" -o $b.asan 2>$b.asanerr || { echo "ORACLEBUILDFAIL $f: $(head -2 $b.asanerr)"; exit 0; }

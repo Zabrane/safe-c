@@ -1,0 +1,24 @@
+#include <stdlib.h>
+#include <stdio.h>
+struct S { int a; int b; }; _Thread_local struct S ts;
+struct job { int *_Static _Nullable p; };
+#define THREAD_NAME workers
+#define THREAD_JOB struct job
+#include "thread.h"
+static int work(struct job *_Owned j) {
+  int *_Nullable p = j->p;
+  for (int i = 0; p && i < 100000; i++) *p += 1;
+  free(j);
+  return 0;
+}
+int main(void) {
+  struct workers w[2];
+  for (int k = 0; k < 2; k++) {
+    struct job *_Owned _Nullable j = calloc(1, sizeof *j);
+    if (!j) return 1;
+    j->p = &ts.b;
+    workers_spawn(&w[k], work, j);
+  }
+  workers_join(&w[0]); workers_join(&w[1]);
+  return 0;
+}

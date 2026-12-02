@@ -1,0 +1,6 @@
+n001.c: alloc_size on a declaration before the definition differs from the definition's (decl alloc_size(2), def alloc_size(1) returning malloc(a)); a caller between them takes bounds from the declaration, the body is checked only against the definition
+n003.c: same, declaration alloc_size(1,2), definition alloc_size(1)
+n004.c: same, plain declaration then alloc_size(2) declaration then alloc_size(1) definition
+n005.c: same, with static declarations
+n011.c: same, an alloc_size wrapper defined between them ('return my(1, n)') passes its body check against the stale declaration, so callers of the wrapper after the definition overflow too
+n012.c: same, int array via calloc(a, 1) under the declaration's alloc_size(2)

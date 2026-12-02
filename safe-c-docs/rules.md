@@ -1,6 +1,6 @@
 # The rules
 
-**Frozen on 2026-11-25.** The language below changes only to close a hole. Everything else waits in
+**No new features since 2026-11-25.** The language below changes only to close a hole, and many have been closed since (const `argv`, types files, banned library calls, `alloc_size`). Everything else waits in
 [later.md](later.md) until a real program needs it.
 
 This is the one place that says what Safe C accepts. It has two kinds of content: the
@@ -12,7 +12,23 @@ compiler's source, which cannot drift from it.
 separate, and leave a lot out; nothing proves that Clang implements them.
 
 Code outside these rules is in `__unsafe`, in a header marked legacy, in a system header,
-or in a directory passed with `-isystem`. All of that is trusted.
+or in a directory passed with `-isystem`. All of that is trusted, and so is a [types file](types.md), a header marked `#pragma clang safe_c types`: its
+redeclarations of library functions and restatements of library structs are believed as their contracts. Nowhere else
+are they.
+
+`__unsafe` marks a block or a function:
+
+- **A block**, `__unsafe { ... }`: the rules Sema checks (casts, pointer arithmetic, library calls, `_Private` fields,
+  and the rest) are lifted inside it, and it may follow an `_Unchecked` pointer. Ownership is still checked there: a
+  double free inside an `__unsafe { }` block is an error.
+- **A function**, `__unsafe int f(...) { ... }`: the same for the whole body, and its ownership is not checked either;
+  its callers are held to its signature. Only such a function may be called with arguments to `...`, have an
+  `_Empties` owner out parameter with a body, or be a signal handler that calls more than `write` and `_exit`.
+  A function marked `__unsafe` whose body would pass the ownership checks is an error: put only the lines that need
+  it in an `__unsafe { }` block, so later edits to the function stay checked.
+- **Except:** a function whose `__unsafe` allows an attribute that needs it (`no_sanitize`, as in
+  `_No_bounds_checks`, or `no_thread_safety_analysis`) keeps its ownership checks, and the error above does not apply
+  to it.
 
 ## 0. What is in the language
 
@@ -27,16 +43,16 @@ shows what they access.
 |---|---|
 | A pointer is to one object, or says its count; locals carry their bounds | core |
 | Every access is proven in bounds or checked, rows of 2-D arrays included | core |
-| A count changes only together with its pointer | - |
-| A string is terminated; a buffer passed as one is scanned within its bounds | - |
+| A count changes only together with its pointer | Count |
+| A string is terminated; a buffer passed as one is scanned within its bounds | core |
 
 ## 2. Memory is set before it is read
 
 | Rule | Lean |
 |---|---|
-| A local is set on every path before it is read | - |
+| A local is set on every path before it is read | core |
 | `malloc` memory starts zeroed; memory that does not (`realloc`, a VLA) holds no pointers | core (zeroed heap) |
-| A non-null pointer read from a field, element or global that was never set traps | - |
+| A non-null pointer read from a field, element or global that was never set traps | core |
 
 ## 3. A pointer is what its type says
 
@@ -44,7 +60,7 @@ shows what they access.
 |---|---|
 | Casts go to `void *`, to the same type, or between types with no pointers and no stricter alignment | core |
 | Bytes never become pointers: not through `void *`, `memcpy`, `read`, unions or varargs | core (casts) |
-| A union with pointers is tagged; a member is used only where its tag is known; tag and member are written together | Tag |
+| A union holds no pointers, tagged or not (a struct with one nullable field per member does that job); a tagged union's member is used only where its tag is known; tag and member are written together | Tag |
 | Nullable pointers are checked before use | core |
 
 ## 4. Every block has one owner
@@ -52,11 +68,12 @@ shows what they access.
 | Rule | Lean |
 |---|---|
 | A field pointer is `_Owned`, `_Static`, `_Unchecked` or a function; a struct of borrows is a `_View` | Core (owners) |
-| A global holds no owner and no borrow | - |
+| A global holds no owner and no borrow | GlobalOwn |
 | An owner is moved by use; `_Take` moves one out of a field or variable, leaving null | Core |
-| An owner is freed, returned or handed on before it ends: at a return, when it is given another value, and when a loop declares it again. A pointer tested null (`if (!p)`, `p == NULL`) holds nothing. `(void)_Take(p)` lets one go on purpose (it leaks, which is not unsafe) | - |
-| A struct is freed after what its owning fields hold (each `_Take`n out, set to null, or never set since `calloc`); an owning field is given a value only when it holds nothing (`if (!n->next)`, or after `_Take`); a struct on the stack ends with its owning fields empty. A parameter marked `_Empties` is left that way, which is checked, and its callers know it. Structs the struct embeds count; arrays of owners do not | - |
+| An owner is freed, returned or handed on before it ends: at a return, when it is given another value, and when a loop declares it again. A pointer tested null (`if (!p)`, `p == NULL`) holds nothing. `(void)_Take(p)` lets one go on purpose (it leaks, which is not unsafe) | Leak |
+| A struct is freed after what its owning fields hold (each `_Take`n out, set to null, or never set since `calloc`); an owning field is given a value only when it holds nothing (`if (!n->next)`, or after `_Take`); a struct on the stack ends with its owning fields empty. A parameter marked `_Empties` is left that way, which is checked, and its callers know it. On an owner out parameter of a library function (`T *_Owned _Nullable *_Empties p`), the call frees `*p` and leaves it null, as `free(x); x = NULL;` would. Structs the struct embeds count; arrays of owners do not | Leak |
 | A function that takes an owner always takes it | Core |
+| An owner out parameter, `T *_Owned _Nullable *p` (or `T *_Owned *p`), means what a pointer to a struct whose one field is that owner means. The callee reads `*p`, frees it with `free(_Take(*p))`, gives it a value when it holds nothing, and passes `p` on only to another owner out parameter; `p` is not copied or reassigned. The argument is `&x` for an `_Owned` local or parameter `x`, or the caller's own owner out parameter: not a global, not a field (pass the struct), not a borrow. No other argument of the call reaches what `x` owns. The call ends every borrow of what `x` owned; after it `x` holds null or an owner, so it is tested before use (unless `p`'s target is non-null) and freed or given away like any owner. A library function redeclared with one is checked the same way. No other pointer to a pointer is a parameter, except main's arguments and `_Unchecked` | Out ([OUTARGS.md](../safe-c-lean/OUTARGS.md) rules 14 `callEndsOwned`, 15 `ooutOwner`, 9 `argsApart`); not modeled: moves into or out of `*p`, and leaks |
 | `free` and the like take an owner; `realloc` takes it even when it fails | Core |
 | Memory that will hold owners starts zeroed | Core |
 
@@ -69,27 +86,39 @@ shows what they access.
 | Nothing can be changed through `const T *` that T owns | Core |
 | Two arguments do not reach the same owner if the call may change one | Core |
 | A returned borrow comes from the first borrowed parameter | Core |
-| A pointer to a local does not outlive its block | - |
+| A pointer to a local does not outlive its block | Own |
 | A `_View` is as if each of its pointers were a variable; behind a pointer it changes as `x = f(x)` | Core, CoreView (shape only) |
 | A call through a function pointer is a call to any function with its annotations | CoreIndirect (lemma) |
-| An `_Unchecked` pointer is followed only in a `_Trusted` function | - |
-| A pointer a library returns until the next call (`getenv`) ends at that call | - |
+| An `_Unchecked` pointer is followed only inside `__unsafe` (a block or a function) | Own |
+| A pointer a library returns until the next call (`getenv`) ends at that call | NextCall |
 
 ## 6. Files agree
 
 | Rule | Lean |
 |---|---|
-| The annotations of a shared function or global are the same in every file, or the program does not link | - |
-| A function pointer's type carries the function's promises | - |
+| The annotations of a shared function or global are the same in every file, or the program does not link | CoreLink |
+| A function pointer's type carries the function's promises | CoreLink |
 
 ## 7. Threads
 
 | Rule | Lean |
 |---|---|
-| Guarded data is reached only with its lock, and no pointer to it is kept | - |
-| A signal handler calls nothing but `write` and `_exit` | - |
+| Guarded data is reached only with its lock, and no pointer to it is kept | [THREADS.md](../safe-c-lean/THREADS.md) (S3, S4) |
+| Safe C's own lock checker: every path into a point holds the same locks; a function returns holding what its `_Requires`, `_Acquires` and `_Releases` say; a `_Requires` lock is held for the whole call; `main` takes none | Lock |
+| A call whose first borrowed argument is guarded data does not return a borrow (a pointer or a `_View`) | Lock |
+| A global lock starts as `MUTEX_INIT`, and its address goes only to a function that takes, gives back or requires a lock | Atomic |
+| An `_Atomic` object is reached only by atomic operations: not `atomic_init`, and not as `void *` except to `free` | Atomic |
+| A struct or union holding an `_Atomic` or a lock is not copied, assigned or cleared whole | Atomic |
+| Guarded data is not passed to a function that gives back its lock (`_Releases`) | Lock |
+| A variable of the C library that any thread may change (`optind`, `timezone`, `h_errno`) is used only in `__unsafe` | LibVar |
+| A `_Private` struct's fields are used only inside `__unsafe` (`thread.h`'s handles) | Private |
+| A signal handler calls nothing but `write` and `_exit` | Signal |
+| A thread is given an owner, which moves into it: the spawning thread cannot use it after | [THREADS.md](../safe-c-lean/THREADS.md) |
+| What a thread is given owns everything it reaches (`_Send`): every pointer in it is `_Owned` or `_Static` (a `_Thread_local` address is neither) | [THREADS.md](../safe-c-lean/THREADS.md), owners only: `_Static` is not modeled |
+| A global is guarded by one global lock (not `_Thread_local`), and a lock's fields are touched only by its `__unsafe` lock and unlock | [THREADS.md](../safe-c-lean/THREADS.md): several globals under one lock (S4); the lock's own fields are not modeled |
+| A global or static local any thread can change is `_Thread_local`, `_Atomic`, `_Guarded_by` a lock, a lock, `const`, or marked `__unsafe` (one thread sets it before the others start) | [THREADS.md](../safe-c-lean/THREADS.md) (S5, S6): globals by kind; static locals, arrays, structs and locks in structs are not modeled |
 
-Not covered: every other data race.
+Threads are started with [thread.h](../safe-c-std/thread.h).
 
 ## Lists
 
@@ -102,17 +131,23 @@ Not covered: every other data race.
 
 **Types** (14): `Builtin`, `Record`, `Enum`, `BitInt`, `Vector`, `ExtVector`, `FunctionNoProto`, `Complex`, `Pointer`, `Atomic`, `ConstantArray`, `IncompleteArray`, `VariableArray`, `FunctionProto`
 
-**Declaration attributes** (62): `Annotate`, `AnnotateType`, `Unused`, `Used`, `Retain`, `Deprecated`, `Unavailable`, `Availability`, `Format`, `NonNull`, `NoReturn`, `AnalyzerNoReturn`, `Pure`, `Const`, `WarnUnusedResult`, `Restrict`, `AllocSize`, `Ownership`, `LifetimeBound`, `NoEscape`, `Capability`, `ScopedLockable`, `GuardedBy`, `PtGuardedBy`, `AcquireCapability`, `ReleaseCapability`, `TryAcquireCapability`, `RequiresCapability`, `LocksExcluded`, `AcquiredBefore`, `AcquiredAfter`, `Cleanup`, `Aligned`, `Packed`, `Visibility`, `AlwaysInline`, `NoInline`, `Cold`, `Hot`, `GNUInline`, `Flatten`, `MinSize`, `Leaf`, `NoThrow`, `NoDebug`, `Constructor`, `Destructor`, `EnumExtensibility`, `FlagEnum`, `Overloadable`, `Suppress`, `NoSanitize`, `Uninitialized`, `FallThrough`, `VectorSize`, `ExtVectorType`, `Mode`, `CountedBy`, `CountedByOrNull`, `SizedBy`, `SizedByOrNull`, `CDecl`
+**Declaration attributes** (60): `Annotate`, `AnnotateType`, `Unused`, `Used`, `Retain`, `Deprecated`, `Unavailable`, `Availability`, `Format`, `NonNull`, `NoReturn`, `AnalyzerNoReturn`, `Pure`, `Const`, `WarnUnusedResult`, `Restrict`, `AllocSize`, `Ownership`, `LifetimeBound`, `NoEscape`, `Capability`, `ScopedLockable`, `GuardedBy`, `PtGuardedBy`, `AcquireCapability`, `ReleaseCapability`, `TryAcquireCapability`, `RequiresCapability`, `LocksExcluded`, `AcquiredBefore`, `AcquiredAfter`, `Cleanup`, `Aligned`, `Packed`, `Visibility`, `AlwaysInline`, `NoInline`, `Cold`, `Hot`, `GNUInline`, `Flatten`, `MinSize`, `Leaf`, `NoThrow`, `NoDebug`, `EnumExtensibility`, `FlagEnum`, `Overloadable`, `Suppress`, `NoSanitize`, `Uninitialized`, `FallThrough`, `VectorSize`, `ExtVectorType`, `Mode`, `CountedBy`, `CountedByOrNull`, `SizedBy`, `SizedByOrNull`, `CDecl`
 
 **Type attributes** (24): `PtrBidiIndexable`, `PtrIndexable`, `PtrSingle`, `PtrUnsafeIndexable`, `PtrTerminatedBy`, `PtrEndedBy`, `CountedBy`, `CountedByOrNull`, `SizedBy`, `SizedByOrNull`, `TypeNonNull`, `TypeNullable`, `TypeNullableResult`, `TypeNullUnspecified`, `AnnotateType`, `LifetimeBound`, `NoEscape`, `VectorSize`, `ExtVectorType`, `NoReturn`, `MayAlias`, `Mode`, `CDecl`, `NoThrow`
 
-**Errors** (80; the bounds, null and lifetime errors of Clang itself are not listed):
+**Errors** (109; the bounds, null and lifetime errors of Clang itself are not listed):
 
 | Rule | Message |
 |---|---|
+| `address-of-wide-local` | the address of %0 is passed where a pointer to one element is stored, so %0 must be one too; declare it '__single' (as in 'T *__single _Owned _Nullable x') |
+| `aligned-typedef` | an 'aligned' type alias changes what a pointer to it promises without a cast Safe C can check; put '_Alignas' on the variable or field |
 | `alloc-pointers` | the memory %0 returns is not zeroed, and %1 holds pointers, which would be garbage; use 'calloc' (or 'malloc', which Safe C zeroes) |
+| `alloc-size-differs` | an earlier declaration of %0 gives 'alloc_size' different sizes, and its callers took their bounds from it; give every declaration the same 'alloc_size' |
+| `alloc-size-redecl` | %0 is already defined, and its body was checked against the 'alloc_size' written there; put 'alloc_size' on the definition |
 | `alloca` | 'alloca' is checked only with a constant size and in a function with no variable-length array; use a fixed-size array, or 'malloc' and 'free' |
+| `atomic-bool` | an '_Atomic _Bool' is not supported yet; use an '_Atomic int' holding 0 or 1 |
 | `atomic-cast` | a pointer to an '_Atomic' object used as a plain pointer makes unsynchronized accesses; keep the '_Atomic' type |
+| `atomic-init` | 'atomic_init' is not an atomic operation, so another thread's atomic access races with it; assign it ('x = 0;' is atomic) or use 'atomic_store' |
 | `atomic-member` | a field of an '_Atomic' struct is accessed without synchronization; load or store the whole struct |
 | `atomic-pointer` | this pointer's bounds are not checked by an atomic operation; pass '&variable' or '&s.field', or store it in a '__single' pointer first |
 | `attr-not-in-safe-c` | Safe C has no rules for the attribute '%0', which may change what the compiler believes; remove it |
@@ -123,7 +158,7 @@ Not covered: every other data race.
 | `cast-incomplete` | %0 is not complete here, so nothing says what the memory holds; move the cast after the struct's definition |
 | `compound-literal-store` | this compound literal's storage ends with the block it is written in, and the pointer assigned here may outlive it; declare it as a named variable in the block where the pointer is used (as in 'int vals[] = {1, 2};'), or initialize a new pointer with it |
 | `const-end` | %0 would set a pointer that can write to text that must not change; pass NULL for the end, and use 'str_int' (text.h) to know where a number ends |
-| `const-search` | %0 drops the 'const' of what it searches, so this could write memory that must not change; keep the result in a 'const' pointer |
+| `constructor-needs-unsafe` | a '%0' function runs before or after 'main', in an order the linker picks, so it can run before the program's startup checks (that every struct the files pass between them has one definition); mark it '__unsafe', or call it from 'main' |
 | `count-address` | %0 is the count of another field, and a write through its address would not be checked; use a local variable and assign '%0' from it |
 | `count-behind` | a count behind a pointer can be changed through another name; pass the count by value and return the new one |
 | `count-group-base` | a pointer and its count are set together, through a plain variable ('p->n', 's.n'); make a pointer to the element first |
@@ -135,34 +170,54 @@ Not covered: every other data race.
 | `fn-promise` | %0 of this function has different ownership or bounds annotations than in %1, so a call through the pointer would not be checked the same way; write the function's annotations in the pointer's type |
 | `format-pointer` | only a function can check its arguments against a format, and this is not one; call the function by name |
 | `free-handle` | a %0 is closed, not freed, and only its own library makes one; use 'fclose', 'pclose' or 'closedir' |
+| `global-shared` | %0 can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one thread), '_Atomic', '_Guarded_by(lock)', 'const' if it never changes, or mark it '__unsafe' if one thread sets it before the others start |
+| `guard-not-shared` | %0 is guarded by a lock each thread has its own copy of, or that is not a global, so holding it keeps no other thread out; guard it with a global lock |
 | `guarded-address` | %0 is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&%0' directly to the function that needs it |
+| `guarded-released` | %0 is guarded by a lock that %1 gives back, so %1 could use this pointer after unlocking; pass a copy of the value, or keep the lock in the caller |
+| `guarded-result` | %0 is guarded by a lock, and this call returns a pointer that may be into it, which could be used after the lock is given back; read what you need under the lock, or pass it to a function that returns a number |
 | `init-override` | this replaces part of a value given whole earlier in the same braces, and the rest may depend on it; assign it after the declaration |
 | `library-field` | the fields of %0 belong to the library; use its functions |
+| `library-global` | %0 is a variable of the C library that any thread may change, so two threads could race on it; use it only inside '__unsafe' while one thread runs (as 'getopt' and 'optind' are used before threads start) |
 | `library-unchecked` | nothing says how much memory %0 accesses or keeps, so this call cannot be checked; use a checked function ('snprintf', 'fread', 'strtol'), or write one wrapper for it that checks its sizes, with the call itself in '__unsafe' |
+| `library-unchecked-ncmp` | %0 is checked only with strings ('__null_terminated'), and this argument is a buffer; to compare a prefix of a buffer use 'memcmp', which checks the length against both buffers |
+| `lock-annot-redecl` | %0 gains a lock annotation its earlier declaration does not have; a pointer to it taken before here would skip the lock; put the annotation on the first declaration |
+| `lock-field` | a lock's fields are used only by its lock and unlock functions (marked '__unsafe'); a write here races with every thread that takes the lock |
+| `lock-init` | %0 is a lock, and a lock that is not initialized may lock nothing; initialize it, as in '= MUTEX_INIT' |
+| `macro-protected` | %select{redefining\|undefining}0 %1 changes what %select{the system header\|Safe C}2 defined, and nothing checks the new meaning; use a name of your own |
+| `main-args-const` | the strings in %0 are read only, since any thread may be handed one; declare them 'const char', as in 'const char *__null_terminated _Static const *__counted_by(argc) argv', or write 'char **argv' |
 | `main-count` | the only count 'main' is given is 'argc' |
+| `malloc-attr` | 'malloc' promises fresh memory and nothing checks it; use 'alloc_size', whose body Safe C checks returns only fresh memory |
 | `nested-count` | %0 holds the count of another field, so replacing it whole would change that count unseen; assign its fields one by one |
 | `no-bounds-checks-needs-unsafe` | %0 is '_No_bounds_checks', which compiles it without run-time bounds checks; that is a promise only an audited function can make, so mark it '__unsafe' too (and say in a comment why every access is in bounds) |
 | `not-in-safe-c` | Safe C has no rules for this ('%0'), so nothing would check it; write it with ordinary statements, expressions and casts |
+| `offsetof-index` | 'offsetof' with an index known only at run time is not supported; use a constant index, or add the element's offset times its size |
 | `order` | C does not say which side of this runs first, and one reads a pointer from memory that the other may change or free; do it in two statements |
 | `out-arg` | %0 writes through this pointer unchecked; pass '&variable' of a plain local variable and copy the value where it belongs after the call |
+| `over-aligned` | %0 needs more alignment than 'malloc' gives, so this pointer may be misaligned; use a type with at most 16-byte alignment |
 | `owned-in-union` | %0 is an '_Owned' member of a union, so another member could read and free the same pointer (a tag does not make a union of pointers checked); use a struct with one field per member and leave the others null |
+| `packed-member-addr` | the address of %0 in packed %1 may not be aligned for its type; copy the field into a local, or take it as a 'char *' or 'void *' |
 | `partial-pointer` | %0 holds pointers, so it is copied or cleared only whole: the size must be 'n * sizeof' of it |
 | `pragma-not-in-safe-c` | Safe C has no rules for '#pragma %0', which may change what names or memory mean; remove it |
 | `printf-format` | the format is a string literal, so that what it prints can be checked; write it in the call ('"%%s"' prints a string) |
 | `printf-n` | '%%n' stores through a pointer nothing checks; use the value 'printf' returns |
 | `printf-single` | '%%s' reads until a zero byte, and nothing says this pointer has one; declare it '__null_terminated' (a 'const char *' already is) |
 | `printf-star` | nothing checks that this buffer holds as many characters as '%%.*s' is told to print; print it with 'fwrite(p, 1, n, file)', or pass a terminated string ('__null_terminated') |
+| `private-field` | %0 is a field of %1, which is '_Private': its fields are used only inside '__unsafe', by the functions that keep its promises; call them instead |
+| `promise-redecl` | %0 gains a promise (noreturn, pure, const, malloc, nonnull, alignment) its earlier declaration does not make; calls checked before here did not rely on it; put it on the first declaration |
 | `range-designator` | '[a ... b] = x' runs 'x' once and copies the result into every element, so an owner or a call there would be shared by all of them; use a constant, or set the elements in a loop |
 | `realloc-pointers` | %0 holds pointers, and the memory 'realloc' adds is not zeroed, so its pointers would be garbage; 'calloc' the larger array and move the elements over ('_Take' each owned pointer) |
 | `redeclared` | %0 is a library function; include its header, whose declaration says what it accesses |
 | `restrict` | 'restrict' promises that nothing else reaches this memory, and nothing checks it; leave it out |
+| `returns-one-char` | this returns a pointer into a buffer as a pointer to one %0, so the caller can neither read it as a string nor index past it; return the index instead, or give the result a size ('__counted_by') |
 | `scanf-arg` | scanf stores a whole value here unchecked; pass '&variable' of exactly the conversion's type, with no cast, that cannot be null |
 | `scanf-plain` | scanf writes whatever the address is; pass '&' of a local variable that is not a count, or the name of a local array, or read a line with 'fgets' and convert it ('strtol') |
 | `scanf-size` | this conversion can store %0 characters here, so the argument must be an array of at least that size; lower the width, or enlarge the array |
 | `sort-size` | the element size must be the size of %0 (write it with 'sizeof'): with any other size the sort would mix or overrun its elements |
+| `strerror-shared` | 'strerror' may write its text into one buffer every thread shares, so two threads calling it race; use 'perror', or print 'errno' as a number |
 | `string-alias` | this buffer is checked for its terminator before the call, and %0 could change it after that; pass a string ('__null_terminated'), or a local array that no other argument can reach |
 | `string-result` | the result is a string inside a buffer that can still be changed; search a string ('__null_terminated'), or use 'str_find' (text.h) |
 | `switch-not-exhaustive` | this switch on '%0' does not handle %1, a tag value of the union it describes; add 'case %1:' (or 'default:') |
+| `sync-copy` | %0 holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use its fields one by one with atomic operations |
 | `tag-address` | %0 is a tag: changing it through a pointer would leave the union holding another member's bytes; assign it by name, together with the member |
 | `tag-field-missing` | the union is tagged by '%0', but the struct has no field of that name; name the field that holds the tag, as in '_Tagged_by(kind)' |
 | `tag-field-type` | the tag '%0' must be an integer or enum field, so its value can say which member is live |
@@ -175,6 +230,8 @@ Not covered: every other data race.
 | `take-shared-count` | the count of %0 is also the count of another pointer, which '_Take' would change; give each its own count |
 | `terminator-step` | this may overwrite the terminator of a string; assign a character instead |
 | `type-not-in-safe-c` | Safe C has no rules for this kind of type ('%0') |
+| `types-file` | %0 here is believed as the library's contract, and nothing checks it; put it in a types file, a header that starts with '#pragma clang safe_c types' (types.md) |
+| `unchecked-copy` | %0 holds state its library or an '__unsafe' function manages (an '_Unchecked' or library-private pointer), so a copy would share it and both could free it; pass a pointer to the one you have |
 | `union-init-mismatch` | this initializer sets the tag to %0 but fills %1, which is not live for that tag; initialize the member the tag names |
 | `union-member-unchecked` | %select{reading\|writing}0 %1 needs the tag '%2' known to be %3 here, or the union's bytes could be another member's; check it first (as in %select{'if (x.%2 == %3)' or 'case %3:'\|'if (x.%2)'\|'if (!x.%2)'}4)%select{\|, or set it ('x.%2 = %3;') before writing}0 |
 | `union-member-untracked` | %0 is reached through something whose tag cannot be followed here (an array element or a call result); take a pointer to the struct first ('struct T *e = &a[i];') and check 'e''s tag before using 'e->...' |
@@ -185,6 +242,7 @@ Not covered: every other data race.
 | `vla-param` | a parameter whose row length is another parameter is not checked; pass one row at a time, or a flat array with '__counted_by(rows * cols)' |
 | `vla-pointer` | the length in this pointer's type (%0) is not checked against what it points to; use a pointer to the element with '__counted_by(n)' |
 | `vla-pointers` | a variable-length array is not zeroed, and %0 holds pointers, which would be garbage; use a fixed size, or 'calloc' |
+| `vla-type-name` | a run-time array length in a cast or compound literal's type is not checked; give the length to a local variable-length array, or use a pointer to the element |
 | `void-over-pointers` | %0 holds pointers, and as a 'void *' kept here its bytes could be overwritten (memcpy, memset, read), forging them; keep the pointer's own type, use 'const void *' if it is only read, or pass it directly in the call that needs 'void *' |
 | `when-duplicate` | tag value %0 is claimed by both %1 and %2; each value must name one live member |
 | `when-missing` | member %0 of a tagged union does not say when it is live; add '_When(VALUE)' with the tag values for which it holds data |

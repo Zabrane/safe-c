@@ -1,7 +1,8 @@
 # Results
 
-> Measured before the ownership checker was replaced (2026-11-25) and not rerun. For the ports as they are now, with ownership on in
-> four of five, see each port's PORT.md in [safe-c-notes/ports](../safe-c-notes/ports).
+> Juliet was rerun on 2026-12-01 on the current compiler, with the porter updated for its newer rules. The table of ported libraries below was measured before the ownership
+> checker was replaced (2026-11-25); for the ports as they are now, see each port's PORT.md in
+> [safe-c-notes/ports](../safe-c-notes/ports).
 
 [Back to the README](../README.md)
 
@@ -18,30 +19,31 @@ count as caught: only a compiler error or a compiler-inserted trap does. Harness
 <!-- generated:juliet -->
 | CWE | Rust catches it at | Cases | Safe C at compile time | Safe C at run time (trap) | Missed, fixed input | Missed, needs other input |
 |---|---|---|---|---|---|---|
-| 476 NULL dereference | compile time | 80 | 80 (100.0%) | 0 (0.0%) | 0 | 0 |
-| 690 unchecked return value | compile time | 342 | 342 (100.0%) | 0 (0.0%) | 0 | 0 |
-| 415 double free | compile time | 114 | 114 (100.0%) | 0 (0.0%) | 0 | 0 |
-| 416 use after free | compile time | 72 | 72 (100.0%) | 0 (0.0%) | 0 | 0 |
-| 121 stack buffer overflow | run time | 2616 | 0 (0.0%) | 2541 (97.1%) | 0 | 75 |
-| 122 heap buffer overflow | run time | 1149 | 0 (0.0%) | 1007 (87.6%) | 93* | 49 |
-| 124 buffer underwrite | run time | 728 | 0 (0.0%) | 695 (95.4%) | 0 | 33 |
-| 126 buffer over-read | run time | 560 | 0 (0.0%) | 420 (75.0%) | 102* | 38 |
-| 127 buffer under-read | run time | 728 | 0 (0.0%) | 693 (95.1%) | 0 | 35 |
-| 369 divide by zero | run time | 384 | 0 (0.0%) | 189 (49.2%) | 31* | 164 |
+| 476 NULL dereference | compile time | 180 | 180 (100.0%) | 0 (0.0%) | 0 | 0 |
+| 690 unchecked return value | compile time | 330 | 330 (100.0%) | 0 (0.0%) | 0 | 0 |
+| 415 double free | compile time | 70 | 70 (100.0%) | 0 (0.0%) | 0 | 0 |
+| 416 use after free | compile time | 65 | 65 (100.0%) | 0 (0.0%) | 0 | 0 |
+| 121 stack buffer overflow | run time | 3037 | 62 (2.0%) | 2975 (97.9%) | 0 | 0 |
+| 122 heap buffer overflow | run time | 1618 | 0 (0.0%) | 1560 (96.4%) | 56* | 2 |
+| 124 buffer underwrite | run time | 898 | 0 (0.0%) | 898 (100.0%) | 0 | 0 |
+| 126 buffer over-read | run time | 790 | 12 (1.5%) | 670 (84.8%) | 102* | 6 |
+| 127 buffer under-read | run time | 898 | 0 (0.0%) | 898 (100.0%) | 0 | 0 |
+| 369 divide by zero | run time | 444 | 0 (0.0%) | 296 (66.6%) | 36* | 112 |
 
-\* CWE 122: the 93 fixed-input misses are overflow only on 32-bit targets.
+\* CWE 122: the 56 fixed-input misses are overflow only on 32-bit targets.
 \* CWE 126: the 102 fixed-input misses are missing-terminator cases (CWE 170) that cannot over-read under Safe C: local arrays are zero-filled, so the copy stays terminated inside the buffer (Rust requires the same initialization).
-\* CWE 369: the 31 fixed-input misses are floating-point division, which is defined (infinity) in C and Rust.
+\* CWE 369: the 36 fixed-input misses are floating-point division, which is defined (infinity) in C and Rust.
 
-**Bugs Rust rejects at compile time** (null, unchecked returns, double free, use after free): Safe C rejects 100.0% of them at compile time (608 of 608).
+**Bugs Rust rejects at compile time** (null, unchecked returns, double free, use after free): Safe C rejects 100.0% of them at compile time (645 of 645).
 
-**Bugs Rust catches at run time** (bounds, division by zero, where Rust panics): of the 5545 whose bug happens with the harness's input, Safe C traps on 5545 (100.0%); the other 0 get past it. 394 more need an input the harness does not give (a random value, a socket, a file), so a Rust program would not panic on them in this run either, and 226 are not bugs on this target (marked *).
+**Bugs Rust catches at run time** (bounds, division by zero, where Rust panics): of the 7371 whose bug happens with the harness's input, Safe C traps on 7371 (100.0%); the other 0 get past it. 120 more need an input the harness does not give (a random value, a socket, a file), so a Rust program would not panic on them in this run either, and 194 are not bugs on this target (marked *).
 
-Cases are `strict`: only those whose fixed `good()` version compiles and runs under Safe C after porting (below), 6773 of 11522. Of the rest, 1804 use a variable that is set only under a condition known at run time (on the other path it is uninitialized or still null), which Rust rejects too; the others still need porting work. Generated from `safe-c-notes/juliet-port6-2026-11-24.json` by `clang/utils/safe-c/gen-readme.ts`.
+Cases are `strict`: only those whose fixed `good()` version compiles and runs under Safe C after porting (below), 8330 of 11522. Of the rest, 49 use a variable that is set only under a condition known at run time (on the other path it is uninitialized or still null), which Rust rejects too; the others still need porting work. Generated from `safe-c-notes/juliet-port9-2026-12-01.json` by `clang/utils/safe-c/gen-readme.ts`.
 <!-- end generated:juliet -->
 
-**How the suite was ported.** Juliet is written for plain C, so most fixed `good()`
-versions are rejected as written. [`juliet-port.ts`](../clang/utils/safe-c/juliet-port.ts)
+**How the suite was ported.** Juliet is written for plain C, so its fixed `good()`
+versions are rejected as written: in a sample of 90 cases (2026-11-22), not one compiled
+unchanged. That is the cost of adopting Safe C, measured. [`juliet-port.ts`](../clang/utils/safe-c/juliet-port.ts)
 writes a ported copy (the original stays untouched), making the changes a person
 porting the code would make. None removes a bug, and each was checked on cases where
 the fixed version must run clean and the buggy one must still be caught:
@@ -55,6 +57,35 @@ the fixed version must run clean and the buggy one must still be caught:
 - The unions and structs Juliet uses only to carry data between functions are `_View`.
 - `charVoid`'s fields, which hold a string literal, are typed as static text instead of
   `void *`.
+- A local pointer that is given what `malloc`, `calloc` or `realloc` returns is `_Owned
+  _Nullable` (11,904 of them).
+- A buffer from `ALLOCA` of a constant size is a local array declared at the function's
+  top (9,967): the same stack memory for the same lifetime, with a block Safe C knows.
+  `ALLOCA(N)` bytes holds the whole elements that fit, so the CWE 131 bug (bytes where
+  elements were meant) still overflows it.
+- A writable buffer is printed through a helper that checks for its terminator inside the
+  call, against the buffer's bounds: Safe C rejects the check at the call, since the
+  callee could change the buffer after it. A buffer with no terminator still traps.
+- Variants 63 and 64 pass the data pointer's address; Safe C has no rule for a pointer to
+  a borrowed pointer, so it travels in a one-field `_View` struct, as the error asks.
+  Variant 34 reads back the union member it wrote (both have the same type and value).
+- Where a source function mallocs the data and the caller frees it, the source takes and
+  returns an `_Owned` pointer, and variant 31's copy owns the block it passes on.
+- The heap cases of 124 and 127 leak their buffer on purpose; it is freed by its own name
+  when the function ends, after every use. Variant 15 (a switch on a constant) starts the
+  data set, as 08, 11 and 17 do.
+- Variant 45 carries data in a global between functions. In the buffer classes (121, 122, 124, 126,
+  127, 369) that global is `_Thread_local` and `_Unchecked`, and it is read into a local inside
+  `__unsafe` (720 files). The `__unsafe` lifts only the rule on globals that hold pointers; the
+  pointer keeps its bounds, so the overflow is still checked where it happens. This is the one
+  escape hatch in case code.
+- `atoi` becomes `strtol` (1,932 calls): `atoi` is undefined for a number out of range, so
+  Safe C rejects it.
+- In the fixed versions of 415 and 416, the data Juliet leaves allocated ("Possible memory
+  leak here") is freed there (210 places): Safe C rejects a leak. The buggy versions keep theirs.
+- The harness ([`juliet_rand.h`](../clang/utils/safe-c/juliet_rand.h)) calls `rand` and
+  `srand` by other names (it supplies them; Safe C rejects the C library's, one hidden state
+  for every thread) and states the contracts of Juliet's print helpers, as a types file does.
 
 **How Rust would compare** (by reasoning, not measured; we know of no Juliet run in safe
 Rust): null, use after free, uninitialized reads and data races are compile errors in
@@ -98,10 +129,8 @@ them for the doubly linked list's back pointer, which safe Rust expresses with `
 Safe C has no shared-owner type yet), and
 found a soundness hole and a crash in the compiler, both fixed.
 
-**Status.** Early. Ownership is on by default; data races are partly checked. A fuzzing
-pass (random programs compiled under Safe C and, unchecked, under AddressSanitizer) found
-18 ways to get a memory error past the rules; those 18 are fixed, each with a test, and
-many more were found since, 32 of them open. It does
-not generate everything: on 2026-11-24 a Lean model of out arguments led to 53 accepted
-programs with real use-after-free bugs (13 causes), which are open. Open items, and everything found and fixed so far, are tracked in
-[safe-c-notes/review-2026-11-23.md](../safe-c-notes/review-2026-11-23.md).
+**Status.** Early. Every hole found so far is closed and kept as a gate program
+(`clang/utils/safe-c/holes`, `races`), and new rounds still find new ones: see the Limits
+table in the [overview](overview.md). The fuzzer and the Lean models each found holes too
+(18 from the first fuzzing pass; 53 programs from the out-argument model on 2026-11-24),
+all closed.

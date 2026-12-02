@@ -150,10 +150,10 @@ int* __counted_by(2) test_cb(int* __counted_by(3) p) {
   consume_cb(++p); // expected-error{{pointer arithmetic on '__counted_by' attributed pointer with constant count of 3 always traps}}
   struct cb S = {
     .count = 2,
-    // legacy-error@+1{{initalizer for '__counted_by' pointer with side effects is not yet supported}}
+    // legacy-error@+1{{initializer for '__counted_by' pointer with side effects is not yet supported}}
     .buf = ++p // expected-error{{pointer arithmetic on '__counted_by' attributed pointer with constant count of 3 always traps}}
   };
-  // cli-error@+1{{initalizer for '__counted_by' pointer with side effects is not yet supported}}
+  // cli-error@+1{{initializer for '__counted_by' pointer with side effects is not yet supported}}
   S = (struct cb){.buf = p++}; // expected-error{{pointer arithmetic on '__counted_by' attributed pointer with constant count of 3 always traps}}
 
   side_effect();
@@ -268,10 +268,10 @@ int* __counted_by(2) test_cb_constant_fold_count(int* __counted_by(2+1) p) {
   consume_cb(++p); // expected-error{{pointer arithmetic on '__counted_by' attributed pointer with constant count of 3 always traps}}
   struct cb S = {
     .count = 2,
-    // legacy-error@+1{{initalizer for '__counted_by' pointer with side effects is not yet supported}}
+    // legacy-error@+1{{initializer for '__counted_by' pointer with side effects is not yet supported}}
     .buf = ++p // expected-error{{pointer arithmetic on '__counted_by' attributed pointer with constant count of 3 always traps}}
   };
-  // cli-error@+1{{initalizer for '__counted_by' pointer with side effects is not yet supported}}
+  // cli-error@+1{{initializer for '__counted_by' pointer with side effects is not yet supported}}
   S = (struct cb){.buf = p++}; // expected-error{{pointer arithmetic on '__counted_by' attributed pointer with constant count of 3 always traps}}
 
   side_effect();
@@ -386,10 +386,10 @@ int* __counted_by(size) test_cb_const_qualified_size(const int size, int* __coun
   consume_cb(++p); // expected-error{{pointer arithmetic on '__counted_by' attributed pointer with constant count 'size' always traps}}
   struct cb S = {
     .count = 2,
-    // legacy-error@+1{{initalizer for '__counted_by' pointer with side effects is not yet supported}}
+    // legacy-error@+1{{initializer for '__counted_by' pointer with side effects is not yet supported}}
     .buf = ++p // expected-error{{pointer arithmetic on '__counted_by' attributed pointer with constant count 'size' always traps}}
   };
-  // cli-error@+1{{initalizer for '__counted_by' pointer with side effects is not yet supported}}
+  // cli-error@+1{{initializer for '__counted_by' pointer with side effects is not yet supported}}
   S = (struct cb){.buf = p++}; // expected-error{{pointer arithmetic on '__counted_by' attributed pointer with constant count 'size' always traps}}
 
   side_effect();
@@ -504,10 +504,10 @@ int* __counted_by_or_null(2) test_cbon(int* __counted_by_or_null(3) p) {
   consume_cbon(++p); // expected-error{{pointer arithmetic on '__counted_by_or_null' attributed pointer with constant count of 3 always traps}}
   struct cbon S = {
     .count = 2,
-    // legacy-error@+1{{initalizer for '__counted_by_or_null' pointer with side effects is not yet supported}}
+    // legacy-error@+1{{initializer for '__counted_by_or_null' pointer with side effects is not yet supported}}
     .buf = ++p // expected-error{{pointer arithmetic on '__counted_by_or_null' attributed pointer with constant count of 3 always traps}}
   };
-  // cli-error@+1{{initalizer for '__counted_by_or_null' pointer with side effects is not yet supported}}
+  // cli-error@+1{{initializer for '__counted_by_or_null' pointer with side effects is not yet supported}}
   S = (struct cbon){.buf = p++}; // expected-error{{pointer arithmetic on '__counted_by_or_null' attributed pointer with constant count of 3 always traps}}
 
   side_effect();
@@ -622,10 +622,10 @@ int* __counted_by_or_null(2) test_cbon_constant_fold_count(int* __counted_by_or_
   consume_cbon(++p); // expected-error{{pointer arithmetic on '__counted_by_or_null' attributed pointer with constant count of 3 always traps}}
   struct cbon S = {
     .count = 2,
-    // legacy-error@+1{{initalizer for '__counted_by_or_null' pointer with side effects is not yet supported}}
+    // legacy-error@+1{{initializer for '__counted_by_or_null' pointer with side effects is not yet supported}}
     .buf = ++p // expected-error{{pointer arithmetic on '__counted_by_or_null' attributed pointer with constant count of 3 always traps}}
   };
-  // cli-error@+1{{initalizer for '__counted_by_or_null' pointer with side effects is not yet supported}}
+  // cli-error@+1{{initializer for '__counted_by_or_null' pointer with side effects is not yet supported}}
   S = (struct cbon){.buf = p++}; // expected-error{{pointer arithmetic on '__counted_by_or_null' attributed pointer with constant count of 3 always traps}}
 
   side_effect();
@@ -740,10 +740,10 @@ int* __counted_by_or_null(size) test_cbon_const_qualified_size(const int size, i
   consume_cbon(++p); // expected-error{{pointer arithmetic on '__counted_by_or_null' attributed pointer with constant count 'size' always traps}}
   struct cbon S = {
     .count = 2,
-    // legacy-error@+1{{initalizer for '__counted_by_or_null' pointer with side effects is not yet supported}}
+    // legacy-error@+1{{initializer for '__counted_by_or_null' pointer with side effects is not yet supported}}
     .buf = ++p // expected-error{{pointer arithmetic on '__counted_by_or_null' attributed pointer with constant count 'size' always traps}}
   };
-  // cli-error@+1{{initalizer for '__counted_by_or_null' pointer with side effects is not yet supported}}
+  // cli-error@+1{{initializer for '__counted_by_or_null' pointer with side effects is not yet supported}}
   S = (struct cbon){.buf = p++}; // expected-error{{pointer arithmetic on '__counted_by_or_null' attributed pointer with constant count 'size' always traps}}
 
   side_effect();

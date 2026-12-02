@@ -13,6 +13,7 @@
 
 #include "SafeCState.h"
 #include "SemaAPINotesInternal.h"
+#include "SemaSafeCXX.h"
 #include "UsedDeclVisitor.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/ASTDiagnostic.h"
@@ -233,6 +234,52 @@ public:
   /*TO_UPSTREAM(BoundsSafety) OFF*/
 
   void set(Sema &S) { this->S = &S; }
+
+  /// Safe C: a program may not change a macro a system header defined
+  /// (PTHREAD_MUTEX_INITIALIZER), nor one with a reserved name defined in
+  /// another file (safec.h's _Releases): the checker believes what they
+  /// expand to (blind thread round 12). Its own macros it may change.
+  void checkProtectedMacro(const Token &Tok, const MacroInfo *Prev,
+                           SourceLocation Loc, bool Undef) {
+    if (!S || !Prev || !S->getLangOpts().SafeC || S->getLangOpts().CPlusPlus)
+      return;
+    SourceManager &SM = S->getSourceManager();
+    if (Loc.isInvalid() || SM.isInSystemHeader(Loc) ||
+        SM.isWrittenInBuiltinFile(Loc) || SM.isWrittenInCommandLineFile(Loc))
+      return;
+    // safec.h itself restores its own meaning over a command-line -D (the
+    // hole judges pass old mark names that way). The driver includes it by
+    // full path, so it is not a system header.
+    llvm::SmallString<128> H(S->getPreprocessor()
+                                 .getHeaderSearchInfo()
+                                 .getHeaderSearchOpts()
+                                 .ResourceDir);
+    llvm::sys::path::append(H, "include", "safec.h");
+    if (SM.getFilename(SM.getExpansionLoc(Loc)) == H.str())
+      return;
+    SourceLocation PrevLoc = Prev->getDefinitionLoc();
+    StringRef Name = Tok.getIdentifierInfo()->getName();
+    bool Reserved = Name.starts_with("__") ||
+                    (Name.size() > 1 && Name[0] == '_' && isUppercase(Name[1]));
+    bool System = PrevLoc.isValid() && SM.isInSystemHeader(PrevLoc);
+    bool Other = PrevLoc.isInvalid() || SM.getFileID(SM.getExpansionLoc(
+                                            PrevLoc)) != SM.getFileID(Loc);
+    if (System || (Reserved && Other))
+      S->SafeCDiag(Loc, "macro-protected") << Undef << Tok.getIdentifierInfo()
+                                           << !System;
+  }
+
+  void MacroDefined(const Token &Tok, const MacroDirective *MD) override {
+    if (const MacroDirective *P = MD->getPrevious())
+      if (const auto *D = dyn_cast<DefMacroDirective>(P))
+        checkProtectedMacro(Tok, D->getInfo(), MD->getLocation(), false);
+  }
+
+  void MacroUndefined(const Token &Tok, const MacroDefinition &MD,
+                      const MacroDirective *Undef) override {
+    if (Undef)
+      checkProtectedMacro(Tok, MD.getMacroInfo(), Undef->getLocation(), true);
+  }
 
   /// Safe C: only pragmas it knows. Others can rename symbols, move data
   /// or change what types mean.
@@ -539,6 +586,8 @@ void Sema::addImplicitTypedef(StringRef Name, QualType T) {
 }
 
 void Sema::Initialize() {
+  if (getLangOpts().SafeCXX)
+    SafeCXXInitialize(*this);
   // Create BuiltinVaListDecl *before* ExternalSemaSource::InitializeSema(this)
   // because during initialization ASTReader can emit globals that require
   // name mangling. And the name mangling uses BuiltinVaListDecl.
@@ -2053,7 +2102,8 @@ void Sema::ActOnEndOfTranslationUnit() {
   if (!PP.isIncrementalProcessingEnabled())
     TUScope = nullptr;
 
-  emitSafeCUnusedUnsafeWarnings();
+  if (!SafeCOwnershipReportsUnusedUnsafe)
+    emitSafeCUnusedUnsafeWarnings();
 
   checkExposure(Context.getTranslationUnitDecl());
 }
@@ -2215,7 +2265,7 @@ bool Sema::hasUncompilableErrorOccurred() const {
   // AST valid. When they are the only errors, analyses keep running, so the
   // first Safe C error does not hide the rest.
   if (getDiagnostics().hasUncompilableErrorOccurred() &&
-      !(getLangOpts().SafeC &&
+      !((getLangOpts().SafeC || getLangOpts().SafeCXX) &&
         getDiagnostics().getNumErrors() == NumSafeCSafetyErrors))
     return true;
   auto *FD = dyn_cast<FunctionDecl>(CurContext);

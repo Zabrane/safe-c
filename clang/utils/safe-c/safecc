@@ -22,4 +22,11 @@ root=$(cd "$(dirname "$self")/.." && pwd)
 if [ "$(uname)" = Darwin ] && [ -z "$SDKROOT" ]; then
   SDKROOT=$(xcrun --show-sdk-path 2>/dev/null) && export SDKROOT
 fi
-exec "$root/bin/clang" -fsafe-c -iquote "$root/share/safe-c-std" "$@"
+# Library types (safe-c-types): a header there named like a library's includes
+# the library's own with #include_next and redeclares its functions with the
+# annotations they lack. -I, not -isystem: those redeclarations are the
+# program's, so they are checked and used as the contract. The user's own
+# directory comes first, so it can add or replace one.
+types=
+[ -d "$HOME/.safe-c/types" ] && types="-I $HOME/.safe-c/types"
+exec "$root/bin/clang" -fsafe-c -iquote "$root/share/safe-c-std" $types -I "$root/share/safe-c-types" "$@"

@@ -148,7 +148,7 @@ static int sort(struct graph *g) {
   return loop;
 }
 
-int main(int argc, char *__null_terminated *__counted_by(argc) argv) {
+int main(int argc, const char *__null_terminated *__counted_by(argc) argv) {
   struct graph g = {0};
   struct vertex head = {0, 0, 0, 0, 0, BLACK};
   struct edge none = {0, 0};

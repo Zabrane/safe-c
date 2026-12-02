@@ -179,21 +179,21 @@ struct cbon_with_other_data global_cbon_with_other_data_side_effect_init =
 struct cbon_with_other_data side_effects_in_ptr(struct cbon_with_other_data* s) {
   *s = (struct cbon_with_other_data){
     0,
-    // expected-error@+1{{initalizer for '__counted_by_or_null' pointer with side effects is not yet supported}}
+    // expected-error@+1{{initializer for '__counted_by_or_null' pointer with side effects is not yet supported}}
     get_single_ptr(),
     0x0
   };
 
   consume_cbon_with_other_data((struct cbon_with_other_data){
     0,
-    // expected-error@+1{{initalizer for '__counted_by_or_null' pointer with side effects is not yet supported}}
+    // expected-error@+1{{initializer for '__counted_by_or_null' pointer with side effects is not yet supported}}
     get_single_ptr(),
     0x0}
   );
 
   (void) (struct cbon_with_other_data){
     0,
-    // expected-error@+1{{initalizer for '__counted_by_or_null' pointer with side effects is not yet supported}}
+    // expected-error@+1{{initializer for '__counted_by_or_null' pointer with side effects is not yet supported}}
     get_single_ptr(),
     0x0
   };
@@ -201,19 +201,19 @@ struct cbon_with_other_data side_effects_in_ptr(struct cbon_with_other_data* s) 
   (void)(struct NestedCBON) {
     .inner = (struct cbon_with_other_data) {
       .count = 0,
-      // expected-error@+1{{initalizer for '__counted_by_or_null' pointer with side effects is not yet supported}}
+      // expected-error@+1{{initializer for '__counted_by_or_null' pointer with side effects is not yet supported}}
       .buf = get_single_ptr(),
       .other = 0
     },
     .count = 0,
-    // expected-error@+1{{initalizer for '__counted_by_or_null' pointer with side effects is not yet supported}}
+    // expected-error@+1{{initializer for '__counted_by_or_null' pointer with side effects is not yet supported}}
     .buf = get_single_ptr(),
     .other = 0
   };
 
   return (struct cbon_with_other_data ){
     0,
-    // expected-error@+1{{initalizer for '__counted_by_or_null' pointer with side effects is not yet supported}}
+    // expected-error@+1{{initializer for '__counted_by_or_null' pointer with side effects is not yet supported}}
     get_single_ptr(),
     0x0
   };
@@ -221,21 +221,21 @@ struct cbon_with_other_data side_effects_in_ptr(struct cbon_with_other_data* s) 
 
 struct cbon_with_other_data side_effects_in_count(struct cbon_with_other_data* s) {
   *s = (struct cbon_with_other_data){
-    // expected-error@+1{{initalizer for count with side effects is not yet supported}}
+    // expected-error@+1{{initializer for count with side effects is not yet supported}}
     get_count(),
     0x0,
     0x0
   };
 
   consume_cbon_with_other_data((struct cbon_with_other_data){
-    // expected-error@+1{{initalizer for count with side effects is not yet supported}}
+    // expected-error@+1{{initializer for count with side effects is not yet supported}}
     get_count(),
     0x0,
     0x0}
   );
 
   (void) (struct cbon_with_other_data){
-    // expected-error@+1{{initalizer for count with side effects is not yet supported}}
+    // expected-error@+1{{initializer for count with side effects is not yet supported}}
     get_count(),
     0x0,
     0x0
@@ -243,19 +243,19 @@ struct cbon_with_other_data side_effects_in_count(struct cbon_with_other_data* s
 
   (void)(struct NestedCBON) {
     .inner = (struct cbon_with_other_data) {
-      // expected-error@+1{{initalizer for count with side effects is not yet supported}}
+      // expected-error@+1{{initializer for count with side effects is not yet supported}}
       .count = get_count(),
       .buf = 0x0,
       .other = 0
     },
-    // expected-error@+1{{initalizer for count with side effects is not yet supported}}
+    // expected-error@+1{{initializer for count with side effects is not yet supported}}
     .count = get_count(),
     .buf = 0x0,
     .other = 0
   };
 
   return (struct cbon_with_other_data ){
-    // expected-error@+1{{initalizer for count with side effects is not yet supported}}
+    // expected-error@+1{{initializer for count with side effects is not yet supported}}
     get_count(),
     0x0,
     0x0

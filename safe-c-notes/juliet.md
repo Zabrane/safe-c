@@ -201,3 +201,18 @@ crashes, no fixed version trapping, timing out or failing to link. The run limit
 program is 20 s (5 s timed out two cases under load in an earlier run). Regenerate the
 tree with `bun clang/utils/safe-c/juliet-port.ts ~/git/ref/juliet <out>` and point
 `JULIET_ROOT` at it.
+
+## Ported run 9 (2026-12-01)
+
+`juliet-port9-2026-12-01.json`: same CLI as port8 (`--flags "-fsafe-c"`, the 10 CWEs, `--run`),
+compiler frozen at `~/git/llvm-safe-c/build.snap`. 8,330 of 11,522 cases strict (port8: 6,045;
+port6: 6,773). No good() that built in port8 fails now. Every miss is in an excused class
+(32-bit-only `sizeof` overflows, CWE 170 buffers that stay terminated, float division).
+New porter rules, each gated on and off (`JULIET_PORT_OFF`) on the cases whose text it changes:
+u (any constant ALLOCA, hoisted), v (buffers printed via `printBufLine`, juliet_rand.h),
+w (124/127 heap buffer freed at function end), j fix (`_Owned` replaces the removed `_Takes`),
+x (63/64 via a `_View`), y (34 reads the member it wrote), z (15 like 08/11/17),
+a (owned sources), 31 (owned dataCopy). Left: 66 (a `_View` cannot hold an array of
+pointers), 32 (pointer to a borrowed local), heap 63/64 (the sink frees through the pointer:
+needs `_Empties`, unchecked in a body), `twoIntsStruct` memcpy/free (library record),
+`swprintf` (wide formats unchecked), conditional frees in variants 05-17 (415).

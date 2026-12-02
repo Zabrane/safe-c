@@ -25,6 +25,7 @@
 #include "clang/Frontend/FrontendAction.h"
 #include "clang/Frontend/MultiplexConsumer.h"
 #include "clang/Sema/Sema.h"
+#include "clang/Sema/SemaConsumer.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSwitch.h"
@@ -40,13 +41,6 @@ namespace {
 // Library contracts (the Lib kinds are in SafeCOwnershipRules.h)
 //===----------------------------------------------------------------------===//
 
-StringRef libName(StringRef N) {
-  if (N.consume_front("__builtin_"))
-    N.consume_front("___");
-  N.consume_back("_chk");
-  return N;
-}
-
 // The function that frees what a library function in the table returns, for
 // libraries whose headers do not say (Apple's do not).
 StringRef tableCloser(StringRef N) {
@@ -58,52 +52,6 @@ StringRef tableCloser(StringRef N) {
       .Default("");
 }
 
-Lib libraryContract(StringRef N) {
-  N = libName(N);
-  return llvm::StringSwitch<Lib>(N)
-      .Cases({"free", "fclose", "pclose", "closedir"}, Lib::Frees)
-      .Case("realloc", Lib::Reallocs)
-      .Cases({"qsort", "signal", "atexit"}, Lib::Callback)
-      .Cases({"bsearch", "localtime_r", "gmtime_r"}, Lib::InsideSecond)
-      .Cases({"strtol", "strtoul", "strtoll", "strtoull", "strtod", "strtof",
-              "strtold"},
-             Lib::EndOut)
-      .Case("asprintf", Lib::OwnerOut)
-      .Cases({"malloc", "strdup", "strndup", "fopen", "fdopen", "popen", "opendir", "tmpfile",
-              "realpath"},
-             Lib::Owner)
-      .Case("calloc", Lib::ZeroedOwner)
-      .Cases({"memset", "memcpy", "memmove", "memchr", "strchr", "strrchr",
-              "strstr", "strpbrk", "strncpy", "strcpy", "strcat", "strncat",
-              "fgets", "getcwd", "wmemcpy", "wmemmove", "wmemset"},
-             Lib::InsideFirst)
-      .Cases({"abort", "exit", "_exit", "__assert_rtn", "__assert_fail"}, Lib::Stops)
-      .Cases({"__error", "__errno_location"}, Lib::Static)
-      .Cases({"strerror", "getenv", "localtime", "gmtime", "ctime", "asctime",
-              "readdir", "setlocale"},
-             Lib::UntilNextCall)
-      .Cases({"printf", "fprintf", "dprintf", "snprintf", "sprintf", "puts",
-              "fputs", "fputc", "putc", "perror", "fread", "fwrite", "fflush",
-              "fseek", "ftell", "rewind", "feof", "ferror", "clearerr", "fileno",
-              "fgetc", "getc", "ungetc", "sscanf", "scanf", "fscanf"},
-             Lib::Reads)
-      .Cases({"read", "write", "pread", "pwrite", "open", "close", "unlink",
-              "remove", "rename", "mkdir", "rmdir", "access", "stat", "fstat",
-              "lstat", "bind", "connect", "accept", "listen", "setsockopt",
-              "getsockopt", "send", "recv", "sendto", "recvfrom", "select",
-              "poll", "pipe", "waitpid", "system", "strcoll", "mkstemp",
-              "getlogin_r", "ttyname_r", "ptsname_r", "mblen", "mbtowc", "wctomb",
-              "mbstowcs", "wcstombs", "fgetpos", "fsetpos", "frexp", "wmemcmp"},
-             Lib::Reads)
-      .Cases({"strlen", "strnlen", "strcmp", "strncmp", "strcasecmp",
-              "strncasecmp", "memcmp", "strcspn", "strspn", "strlcpy", "strlcat",
-              "bzero", "atoi", "atol", "atof", "time", "clock_gettime",
-              "setenv", "unsetenv", "gettimeofday", "mktime", "timegm", "strftime", "pthread_mutex_lock",
-              "pthread_mutex_unlock", "pthread_mutex_trylock", "sigemptyset",
-              "sigfillset", "sigaddset"},
-             Lib::Reads)
-      .Default(Lib::None);
-}
 
 /// The name written in C: macOS renames some symbols ("\01_open$NOCANCEL").
 StringRef cName(StringRef N) {
@@ -139,6 +87,12 @@ struct Node {
   // Own: known to be null on this path, so it holds nothing. Dead: on another
   // path it was not freed, which a return reports.
   bool Null = false, Leaky = false;
+  // Own: an owner variable x after 'f(&x)'; Borrow: an owner out parameter p
+  // after 'f(p)'. What x (or '*p') holds may be null, and the program has not
+  // tested it since: the nullability analysis keeps what it knew before the
+  // call (calls do not end its narrowing), so this is what stops '*x'.
+  bool Untested = false;
+  std::string UntestedBy; // the call, for the error only
   // For the notes on a "used after" error only. Not part of sameAs: they must
   // never change the fixpoint or a verdict. Like Why, they follow whichever
   // path's story a join kept.
@@ -204,6 +158,10 @@ struct State {
   // Absent: the variable is not declared on this path. Fields() with nothing
   // empty: nothing known.
   llvm::DenseMap<Value, Fields> F;
+  // The global locks held on this path (canonical declarations, in source
+  // order so that equal sets compare equal). Every path into a block must
+  // hold the same ones: the lock set is not joined, a difference is an error.
+  SmallVector<const VarDecl *, 2> Held;
 };
 
 /// What an SSA value is, the same on every path.
@@ -215,6 +173,10 @@ struct Val {
   Value Of; // Pointer, Address: the node; Local, OwnerOf: the variable
   bool Zeroed = false, Typed = false; // Owner
   bool Table = false; // Static: inside a constant table of static pointers
+  // Static: a '_Thread_local' variable's address. Valid in this thread, but
+  // gone when it ends, so it is not '_Static' (found by review 2026-11-29: a
+  // thread kept '&tls' of a thread that had ended).
+  bool ThreadLocal = false;
   bool Took = false;  // Owner: moved out by '_Take'; dropped unused, it is let go
 };
 
@@ -226,6 +188,8 @@ struct Rejected {
   SmallVector<std::pair<mlir::LocationAttr, std::string>, 3> Notes = {};
 };
 
+SourceLocation sourceOf(ASTContext &Ctx, mlir::Location L,
+                        const FunctionDecl *In);
 
 //===----------------------------------------------------------------------===//
 // One function
@@ -238,6 +202,9 @@ class FunctionCheck {
   const FunctionDecl *FD;
   llvm::StringMap<SmallVector<FileRules::Local, 1>> Locals;
   llvm::StringMap<const RecordDecl *> &Records;
+  // The '__unsafe { }' statements of the body, where an '_Unchecked' pointer
+  // may be followed (ownership is still checked there).
+  SmallVector<SourceRange, 2> UnsafeBlocks;
 
   llvm::DenseMap<Value, Val> Vals;
   struct Var {
@@ -259,6 +226,15 @@ class FunctionCheck {
   int FirstBorrow = -1;
   // The variable each pointer of a view is, named by the first access to it.
   std::map<std::pair<void *, const FieldDecl *>, Value> ViewFields;
+
+  // Locks. Off in a function marked 'no_thread_safety_analysis' (only the
+  // '__unsafe' lock and unlock of thread.h may be): its body is what
+  // acquiring and releasing mean. ExitHeld: the locks held at every return.
+  bool LocksOff = false;
+  SmallVector<const VarDecl *, 2> ExitHeld;
+  // '_Requires' locks the function does not give back: held for the whole
+  // call, since its caller may have passed it pointers to their data.
+  SmallVector<const VarDecl *, 2> KeptHeld;
 
   // The block being run.
   State *S = nullptr;
@@ -309,6 +285,20 @@ private:
     }
     return false;
   }
+  /// A library struct a types file restated with its fields annotated
+  /// (mergeSafeCTypesRecord).
+  bool typesRecord(mlir::Type T) const {
+    auto RT = mlir::dyn_cast<cir::RecordType>(T);
+    if (!RT || !RT.getName())
+      return false;
+    auto It = Records.find(RT.getName().getValue());
+    if (It == Records.end())
+      return false;
+    for (const auto *A : It->second->specific_attrs<AnnotateAttr>())
+      if (A->getAnnotation() == "safec_types")
+        return true;
+    return false;
+  }
   bool libraryRecord(mlir::Type T) const {
     auto RT = mlir::dyn_cast<cir::RecordType>(T);
     if (!RT || !RT.getName())
@@ -329,6 +319,16 @@ private:
     return Out;
   }
   std::string here() const { return lineOf(Cur); }
+  /// Sema made this local an owner from its initializer (SemaDecl.cpp,
+  /// isSafeCFreshOwner): say so, since the reader never wrote '_Owned'.
+  std::string inferredOwner(Value V) const {
+    auto It = Vars.find(V);
+    const VarDecl *VD = It == Vars.end() ? nullptr : It->second.VD;
+    if (!VD || !VD->getTypeSourceInfo() || !isOwned(VD->getType()) ||
+        isOwned(VD->getTypeSourceInfo()->getType()))
+      return "";
+    return " (" + nameOf(V) + " is an owner because its initializer returns one)";
+  }
   std::string nameOf(Value V) const {
     auto It = Vars.find(V);
     return It == Vars.end() || It->second.Name.empty() ? std::string("this pointer")
@@ -552,6 +552,8 @@ private:
       Out = Out.substr(1, Out.size() - 2);
     auto VIt = Vars.find(Root);
     bool Ptr = VIt != Vars.end() && VIt->second.Pointer;
+    if (P.empty() && Ptr) // '*p' of an owner out parameter
+      return "'*" + Out + "'";
     const RecordDecl *RD = nullptr;
     if (VIt != Vars.end() && VIt->second.VD) {
       QualType T = VIt->second.VD->getType();
@@ -657,7 +659,7 @@ private:
       return false;
     fail(nameOf(A) + (N->K == Node::Dead ? " may still own memory (it is not freed on every path) "
                                           : " still owns memory ") +
-         When + "; free it first, or give it away");
+         When + "; free it first, or give it away" + inferredOwner(A));
     return true;
   }
   /// The owners a return would lose: variables, and results never kept.
@@ -881,7 +883,9 @@ private:
     case Val::Local:
       return X->Of;
     case Val::Raw:
-      fail("an '_Unchecked' pointer is followed only inside a '_Trusted' function");
+      if (inUnsafe())
+        return Value();
+      fail("an '_Unchecked' pointer is followed only inside '__unsafe'");
       return std::nullopt;
     case Val::View:
     case Val::ViewAt:
@@ -923,9 +927,15 @@ private:
         moveOwner(Of, Why);
       return;
     }
+    // 'a ? a : b' joins two owners as borrows of them (usability round 2).
+    if (Joined.contains(V))
+      return fail(Why + ": an owner picked with '?:' is borrowed, not moved; "
+                        "pick it in an 'if' and an 'else'");
     fail(Why + ": this is a borrow, not an owner; move a field out with "
                "'_Take(...)', or pass on an '_Owned' variable");
   }
+  /// Values that join an owner variable's value from two paths ('?:').
+  llvm::DenseSet<Value> Joined;
 
   /// A signal arrives in the middle of anything, 'malloc' included.
   void signalHandler(Value V) {
@@ -937,8 +947,6 @@ private:
     const FunctionDecl *Def = F ? F->getDefinition() : nullptr;
     if (!Def)
       return fail("a signal handler is named, and defined in this file");
-    if (R.trusted(Def))
-      return;
     struct Calls : RecursiveASTVisitor<Calls> {
       const CallExpr *Bad = nullptr;
       bool VisitCallExpr(CallExpr *C) {
@@ -950,7 +958,10 @@ private:
       }
     } W;
     W.TraverseStmt(Def->getBody());
-    if (W.Bad)
+    // An '__unsafe' handler is believed; its '__unsafe' was needed for this.
+    if (W.Bad && R.trusted(Def))
+      R.ReliesOnUnsafe.insert(Def);
+    else if (W.Bad)
       fail("a signal may arrive in the middle of 'malloc' or 'printf', so a handler "
            "calls nothing but 'write' and '_exit'; set a 'volatile sig_atomic_t' and "
            "act on it later");
@@ -991,12 +1002,52 @@ private:
   }
   bool isStatic(Value V) {
     Val *X = val(V);
-    if (!X)
+    if (!X || threadLocalValue(V))
       return false;
-    if (X->K == Val::Null || X->K == Val::Static)
+    if (X->K == Val::Null || (X->K == Val::Static && !X->ThreadLocal))
       return true;
     const Node *N = X->K == Val::Pointer ? node(X->Of) : nullptr;
     return N && N->K == Node::Static;
+  }
+  /// What an address is a part of: the operation that made it, under casts,
+  /// field and element addresses (an alloca, a global, a call, ...).
+  static Value addrRoot(Value V) {
+    for (unsigned I = 0; V && I < 16; ++I) {
+      mlir::Operation *D = V.getDefiningOp();
+      if (!D)
+        return V;
+      if (auto C = mlir::dyn_cast<cir::CastOp>(D))
+        V = C.getSrc();
+      else if (auto M = mlir::dyn_cast<cir::GetMemberOp>(D))
+        V = M.getAddr();
+      else if (D->getName().getStringRef() == "cir.ptr_stride" ||
+               D->getName().getStringRef() == "cir.get_element")
+        V = D->getOperand(0);
+      else
+        return V;
+    }
+    return V;
+  }
+  /// D is a global, or a field or element of one, written by its name; or
+  /// errno ('(*__error())'), which is each thread's own.
+  static bool namedGlobal(Value D) {
+    mlir::Operation *Op = addrRoot(D).getDefiningOp();
+    if (Op && mlir::isa<cir::GetGlobalOp>(Op))
+      return true;
+    auto C = mlir::dyn_cast_or_null<cir::CallOp>(Op);
+    return C && C.getCallee() && errnoFunction(cName(*C.getCallee()));
+  }
+  /// V is (a part of) a '_Thread_local' variable, or a value carrying the
+  /// mark (errno's address).
+  bool threadLocalValue(Value V) {
+    if (Val *X = val(V); X && X->ThreadLocal)
+      return true;
+    Value R = addrRoot(V);
+    if (Val *X = val(R); X && X->ThreadLocal)
+      return true;
+    auto G = R.getDefiningOp<cir::GetGlobalOp>();
+    const VarDecl *VD = G ? globalDecl(G) : nullptr;
+    return VD && VD->getTLSKind();
   }
   /// The type of the function pointer in a variable or a field.
   const FunctionProtoType *protoAt(Value Addr) const {
@@ -1041,6 +1092,37 @@ private:
     const FieldDecl *F = fieldOf(Addr);
     return F && pointerKind(F->getType()) == "unchecked";
   }
+  /// The op being run is in an '__unsafe' region: the function is '__unsafe'
+  /// or the op lies in one of its '__unsafe { }' statements. CIR keeps no link
+  /// back to the AST, so this goes by the op's source location. A block found
+  /// here is needed, which Sema could not see.
+  bool inUnsafe() {
+    if (FileRules::unsafeFunction(FD))
+      return true;
+    if (!Cur || UnsafeBlocks.empty())
+      return false;
+    // A member access is where its field is declared: look around it, as
+    // fail() does.
+    SourceLocation L = sourceOf(R.Ctx, Cur->getLoc(), FD);
+    for (Value V : Cur->getResults())
+      for (mlir::Operation *U : V.getUsers())
+        if (L.isInvalid())
+          L = sourceOf(R.Ctx, U->getLoc(), FD);
+    for (Value V : Cur->getOperands())
+      if (mlir::Operation *D = V.getDefiningOp(); D && L.isInvalid())
+        L = sourceOf(R.Ctx, D->getLoc(), FD);
+    if (L.isInvalid())
+      return false;
+    SourceManager &SM = R.Ctx.getSourceManager();
+    L = SM.getExpansionLoc(L);
+    bool In = llvm::any_of(UnsafeBlocks, [&](SourceRange B) {
+      return SM.isPointWithin(L, SM.getExpansionLoc(B.getBegin()),
+                              SM.getExpansionLoc(B.getEnd()));
+    });
+    if (In)
+      R.S.noteSafeCUnsafeRegionUsed(L);
+    return In;
+  }
   /// Any pointer may become '_Unchecked' but an owner, which would be lost.
   void toUnchecked(Value V) {
     Val *X = val(V);
@@ -1056,6 +1138,100 @@ private:
   }
   bool ours(const FunctionDecl *F) const {
     return F && R.mine(F) && !F->getBuiltinID();
+  }
+  /// The variable of an owner out parameter 'p' (FileRules::ownerOut).
+  bool ownerOutVar(Value A) const {
+    auto It = Vars.find(A);
+    const auto *P = It == Vars.end() ? nullptr : dyn_cast_or_null<ParmVarDecl>(It->second.VD);
+    return P && FileRules::ownerOut(P->getType());
+  }
+  /// V is the value of an owner out parameter: 'p', not '*p'. '*p' is then an
+  /// owner place, as 'h->v' is for a pointer to a struct.
+  bool ownerOutValue(Value V) const {
+    auto L = V.getDefiningOp<cir::LoadOp>();
+    return L && ownerOutVar(L.getAddr());
+  }
+  /// A pointer that may be null and is not tested is only tested, compared or
+  /// freed.
+  static bool untestedUseOk(Value V, unsigned Depth = 0) {
+    for (mlir::Operation *U : V.getUsers()) {
+      if (auto C = mlir::dyn_cast<cir::CastOp>(U)) {
+        if (C.getKind() == cir::CastKind::ptr_to_bool)
+          continue;
+        if (C.getKind() == cir::CastKind::bitcast && Depth < 8 &&
+            untestedUseOk(C.getResult(), Depth + 1))
+          continue;
+        return false;
+      }
+      if (mlir::isa<cir::CmpOp>(U))
+        continue;
+      if (auto Call = mlir::dyn_cast<cir::CallOp>(U);
+          Call && !Call.isIndirect() && cName(*Call.getCallee()) == "free")
+        continue;
+      return false;
+    }
+    return true;
+  }
+  /// What Slot holds (x, or '*p' for an owner out parameter p) is read into
+  /// Res; after an owner out call it may be null until tested.
+  void untested(Value Slot, Value Res, StringRef What) {
+    const Node *N = node(Slot);
+    if (N && N->Untested && !untestedUseOk(Res))
+      fail(What + " may be null after the call to " + N->UntestedBy +
+           ", which may free it; test it ('if (" + What.drop_front().drop_back().str() +
+           ")') before using it");
+  }
+  /// The argument for owner out parameter I of a call to Name: '&x' for an
+  /// '_Owned' variable x, or the caller's own owner out parameter passed on
+  /// (OUTARGS.md rule 15, and the conditions it builds into the syntax).
+  static bool mayBeNull(QualType T) {
+    // (Safe C's pointers are non-null unless marked.)
+    auto K = T->getNullability();
+    return K && *K != NullabilityKind::NonNull;
+  }
+  void ownerOutArgument(Value A, QualType PT, StringRef Name) {
+    Val *V = val(A);
+    if (V && V->K == Val::Local) {
+      const Var &X = Vars.lookup(V->Of);
+      if (!X.Pointer || !X.VD)
+        return fail("an owner out argument of '" + Name + "' is '&x' for an '_Owned' "
+                    "pointer variable x");
+      // A callee that takes a non-null owner reads it.
+      if (const Node *N = node(V->Of);
+          X.Owned && N && N->Untested && !mayBeNull(PT->getPointeeType()))
+        return fail(nameOf(V->Of) + " may be null after the call to " + N->UntestedBy +
+                    ", and '" + Name + "' takes a non-null owner; test it ('if (" +
+                    X.Name + ")') first");
+      if (X.Owned)
+        return;
+      return fail(nameOf(V->Of) + " is a borrow, so '" + Name + "' could free what it "
+                  "points to through its owner out parameter; pass the address of the "
+                  "'_Owned' variable that owns it");
+    }
+    if (ownerOutValue(A)) {
+      const Var &P = Vars.lookup(A.getDefiningOp<cir::LoadOp>().getAddr());
+      bool Mine = mayBeNull(P.VD->getType()->getPointeeType()),
+           Theirs = mayBeNull(PT->getPointeeType());
+      if (!Mine && Theirs)
+        return fail("'" + P.Name + "' leaves its caller a non-null owner, and '" + Name +
+                    "' may leave null in it; pass it only to an owner out parameter "
+                    "without '_Nullable'");
+      // (The nullability analysis does not check what 'p' points to here.)
+      if (Mine && !Theirs)
+        return fail("'*" + P.Name + "' may be null, and '" + Name + "' takes a non-null "
+                    "owner; pass it only to an owner out parameter that is '_Nullable' "
+                    "too");
+      return;
+    }
+    if (A.getDefiningOp<cir::GetMemberOp>())
+      return fail("the address of a field is passed as an owner out argument of '" +
+                  Name + "', which has no rule; pass the struct that holds it");
+    if (V && V->K == Val::Static)
+      return fail("the address of a global is passed as an owner out argument of '" +
+                  Name + "'; keep the owner in a local variable, or in a struct that "
+                  "main owns");
+    fail("an owner out argument of '" + Name + "' is '&x' for an '_Owned' variable x, "
+         "or an owner out parameter passed on; write it that way");
   }
   /// Is V a function that promises exactly what Formal does? A library's
   /// prototype promises nothing, so its functions are not passed.
@@ -1202,6 +1378,272 @@ private:
     }
   }
 
+  //===--------------------------------------------------------------------===//
+  // Locks (rules.md section 7; safe-c-lean/SafeC/Thread.lean, 'held' and
+  // 'globOk'): guarded data is touched only with its lock held. This does not
+  // rely on Clang's thread-safety analysis, which is not designed to be sound.
+  //===--------------------------------------------------------------------===//
+
+  /// A call to a function written without a prototype ('void f() { }', C17)
+  /// casts its address to '(...)' and then to the call's type. That is no
+  /// conversion when the function's own definition has exactly the call's
+  /// type; any other arity or argument type still fails.
+  cir::FuncOp noProtoFunction(Value Src, mlir::Type To) const {
+    while (auto C = Src.getDefiningOp<cir::CastOp>()) {
+      if (C.getKind() != cir::CastKind::bitcast)
+        return {};
+      Src = C.getSrc();
+    }
+    auto G = Src.getDefiningOp<cir::GetGlobalOp>();
+    if (!G)
+      return {};
+    auto F = mlir::SymbolTable::lookupNearestSymbolFrom<cir::FuncOp>(
+        G, G.getNameAttr());
+    if (!F || !F.getNoProto() || F.isDeclaration())
+      return {};
+    auto T = mlir::dyn_cast<cir::FuncType>(pointee(To));
+    if (T && (T == F.getFunctionType() || (T.isVarArg() && T.getNumInputs() == 0)))
+      return F;
+    return {};
+  }
+  /// The variable a 'cir.get_global' names: a file-scope one, or a static
+  /// local ('function.variable').
+  const VarDecl *globalDecl(cir::GetGlobalOp G) const {
+    const auto *D = dyn_cast_or_null<VarDecl>(Gen.getDeclForMangledName(G.getName()));
+    if (!D)
+      for (auto &KV : Locals)
+        if (KV.second.size() == 1 && KV.second.front().VD->isStaticLocal() &&
+            G.getName() == (cir::FuncOp(Fn).getSymName() + "." + KV.first()).str())
+          D = KV.second.front().VD;
+    return D;
+  }
+  static bool isLockType(QualType T) {
+    const RecordDecl *RD = T->getAsRecordDecl();
+    return RD && RD->hasAttr<CapabilityAttr>();
+  }
+  /// Operand I of Op is a lock parameter of the function it calls: one a
+  /// lock attribute ('_Acquires(l)', '_Releases(l)', '_Requires(l)') names.
+  bool lockArgument(mlir::Operation *Op, unsigned I) const {
+    auto C = mlir::dyn_cast<cir::CallOp>(Op);
+    if (!C || !C.getCallee())
+      return false;
+    const auto *F = dyn_cast_or_null<FunctionDecl>(Gen.getDeclForMangledName(*C.getCallee()));
+    if (!F)
+      return false;
+    auto Names = [&](const Expr *E) {
+      E = E->IgnoreParenImpCasts();
+      if (const auto *U = dyn_cast<UnaryOperator>(E); U && U->getOpcode() == UO_AddrOf)
+        E = U->getSubExpr()->IgnoreParenImpCasts();
+      if (const auto *U = dyn_cast<UnaryOperator>(E); U && U->getOpcode() == UO_Deref)
+        E = U->getSubExpr()->IgnoreParenImpCasts();
+      const auto *DRE = dyn_cast<DeclRefExpr>(E);
+      const auto *P = DRE ? dyn_cast<ParmVarDecl>(DRE->getDecl()) : nullptr;
+      return P && P->getFunctionScopeIndex() == I;
+    };
+    for (const FunctionDecl *D : F->redecls()) {
+      for (const auto *A : D->specific_attrs<AcquireCapabilityAttr>())
+        if (llvm::any_of(A->args(), Names))
+          return true;
+      for (const auto *A : D->specific_attrs<ReleaseCapabilityAttr>())
+        if (llvm::any_of(A->args(), Names))
+          return true;
+      for (const auto *A : D->specific_attrs<RequiresCapabilityAttr>())
+        if (llvm::any_of(A->args(), Names))
+          return true;
+    }
+    return false;
+  }
+  static bool isLockVar(const VarDecl *V) {
+    return V && V->hasGlobalStorage() && !V->getTLSKind();
+  }
+  /// The global lock an attribute's argument names ('lock' or '&lock').
+  static const VarDecl *namedLock(const Expr *E) {
+    E = E->IgnoreParenImpCasts();
+    if (const auto *U = dyn_cast<UnaryOperator>(E); U && U->getOpcode() == UO_AddrOf)
+      E = U->getSubExpr()->IgnoreParenImpCasts();
+    const auto *DRE = dyn_cast<DeclRefExpr>(E);
+    const auto *V = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+    return isLockVar(V) && !isa<ParmVarDecl>(V) ? V->getCanonicalDecl() : nullptr;
+  }
+  static const ParmVarDecl *namedParam(const Expr *E) {
+    const auto *DRE = dyn_cast<DeclRefExpr>(E->IgnoreParenImpCasts());
+    return DRE ? dyn_cast<ParmVarDecl>(DRE->getDecl()) : nullptr;
+  }
+  /// The global lock a call is passed: '&lock' and nothing else, so that the
+  /// lock a call takes is known here.
+  const VarDecl *lockArg(Value A) const {
+    auto G = A.getDefiningOp<cir::GetGlobalOp>();
+    const VarDecl *V = G ? globalDecl(G) : nullptr;
+    return isLockVar(V) ? V->getCanonicalDecl() : nullptr;
+  }
+  static bool before(const VarDecl *A, const VarDecl *B) {
+    return A->getLocation().getRawEncoding() < B->getLocation().getRawEncoding() ||
+           (A->getLocation() == B->getLocation() && A < B);
+  }
+  static bool isHeld(ArrayRef<const VarDecl *> H, const VarDecl *L) {
+    return llvm::is_contained(H, L);
+  }
+  static void addLock(SmallVectorImpl<const VarDecl *> &H, const VarDecl *L) {
+    if (!isHeld(H, L))
+      H.insert(llvm::lower_bound(H, L, before), L);
+  }
+  static std::string lockName(const VarDecl *L) {
+    return "'" + L->getNameAsString() + "'";
+  }
+  /// A lock one set holds and the other does not.
+  static const VarDecl *differ(ArrayRef<const VarDecl *> A, ArrayRef<const VarDecl *> B) {
+    for (const VarDecl *L : A)
+      if (!isHeld(B, L))
+        return L;
+    for (const VarDecl *L : B)
+      if (!isHeld(A, L))
+        return L;
+    return nullptr;
+  }
+  static constexpr const char *LockOnlyGlobal =
+      "a lock is taken or given back only as '&lock' of a global lock";
+
+  /// D is read, written or has its address taken here.
+  void guardedUse(const NamedDecl *D) {
+    if (LocksOff)
+      return;
+    for (const Decl *R : D->redecls()) {
+      if (R->hasAttr<PtGuardedByAttr>())
+        return fail("'" + D->getNameAsString() + "' is '_Pt_guarded_by', which has no "
+                    "rule yet; keep the data in a global marked '_Guarded_by'");
+      for (const auto *G : R->specific_attrs<GuardedByAttr>())
+      for (const Expr *GA : G->args()) {
+        const VarDecl *L = namedLock(GA);
+        if (!L)
+          return fail("'" + D->getNameAsString() + "' is guarded by something that is "
+                      "not a global lock, which has no rule yet; guard it with a "
+                      "global lock");
+        if (!isHeld(S->Held, L))
+          return fail("'" + D->getNameAsString() + "' is guarded by " + lockName(L) +
+                      ", which is not held here; call 'mutex_lock(&" +
+                      L->getNameAsString() + ")' first");
+      }
+    }
+  }
+  /// A member access of a field that may be guarded. By name: CIR's member
+  /// index is not the field's when bit-fields share storage, and then the
+  /// storage's name is no field's, so such a struct with a guarded field fails.
+  void guardedMember(cir::GetMemberOp M) {
+    const RecordDecl *RD = recordOf(pointee(M.getAddr().getType()));
+    if (!RD || LocksOff)
+      return;
+    for (const FieldDecl *F : RD->fields())
+      if (!M.getName().empty() && F->getName() == M.getName())
+        return guardedUse(F);
+    for (const FieldDecl *F : RD->fields())
+      if (F->hasAttr<GuardedByAttr>() || F->hasAttr<PtGuardedByAttr>())
+        return fail("'" + F->getNameAsString() + "' is guarded by a lock, and this "
+                    "part of its struct has no rule yet; make it a field of its own "
+                    "that is not a bit-field");
+  }
+
+  /// The lock attributes of a function, as the global locks a call to it (or
+  /// its own body, with Args empty) names. Fails if one cannot be known.
+  struct LockAttrs {
+    SmallVector<const VarDecl *, 2> Requires, Acquires, Releases;
+  };
+  std::optional<LockAttrs> lockAttrs(const FunctionDecl *F, const Twine &Name,
+                                     std::optional<mlir::OperandRange> Args) {
+    LockAttrs Out;
+    auto Fail = [&](const Twine &M) {
+      fail(M);
+      return std::nullopt;
+    };
+    // A parameter is the lock its call passes; in the function's own body it
+    // is unknown, so nothing it guards can be reached (guards are globals).
+    auto Resolve = [&](const Expr *E, SmallVectorImpl<const VarDecl *> &To,
+                       bool OwnRequires) -> bool {
+      if (const VarDecl *G = namedLock(E)) {
+        addLock(To, G);
+        return true;
+      }
+      if (const ParmVarDecl *P = namedParam(E)) {
+        if (!Args) {
+          if (OwnRequires)
+            return true;
+          fail(LockOnlyGlobal);
+          return false;
+        }
+        unsigned I = P->getFunctionScopeIndex();
+        if (const VarDecl *G = I < Args->size() ? lockArg((*Args)[I]) : nullptr) {
+          addLock(To, G);
+          return true;
+        }
+      }
+      fail(LockOnlyGlobal);
+      return false;
+    };
+    for (const FunctionDecl *D : F->redecls()) {
+      if (D->hasAttr<TryAcquireCapabilityAttr>())
+        return Fail("'" + Name + "' may or may not take a lock, which has no rule yet; "
+                    "take it with a function that always does");
+      for (const auto *A : D->specific_attrs<RequiresCapabilityAttr>()) {
+        if (A->isShared())
+          return Fail("'" + Name + "' needs a lock held shared, which has no rule yet");
+        for (const Expr *E : A->args())
+          if (!Resolve(E, Out.Requires, true))
+            return std::nullopt;
+      }
+      for (const auto *A : D->specific_attrs<AcquireCapabilityAttr>()) {
+        if (A->isShared() || !A->args_size())
+          return Fail("'" + Name + "' takes a lock in a way that has no rule yet; "
+                      "say which global lock it takes, as in '_Acquires(&lock)'");
+        for (const Expr *E : A->args())
+          if (!Resolve(E, Out.Acquires, false))
+            return std::nullopt;
+      }
+      for (const auto *A : D->specific_attrs<ReleaseCapabilityAttr>()) {
+        if (A->isShared() || !A->args_size())
+          return Fail("'" + Name + "' gives back a lock in a way that has no rule yet; "
+                      "say which global lock it gives back, as in '_Releases(&lock)'");
+        for (const Expr *E : A->args())
+          if (!Resolve(E, Out.Releases, false))
+            return std::nullopt;
+      }
+    }
+    return Out;
+  }
+  /// A call: the locks it needs are held, and it takes and gives back the
+  /// ones it says.
+  void lockCall(const FunctionDecl *Callee, StringRef Name, mlir::OperandRange Args) {
+    if (LocksOff)
+      return;
+    std::optional<LockAttrs> A = lockAttrs(Callee, Name, Args);
+    if (!A)
+      return;
+    for (const VarDecl *L : A->Requires)
+      if (!isHeld(S->Held, L))
+        return fail("'" + Name + "' is called only with " + lockName(L) +
+                    " held, and it is not held here; call 'mutex_lock(&" +
+                    L->getNameAsString() + ")' first");
+    for (const VarDecl *L : A->Releases) {
+      if (!isHeld(S->Held, L))
+        return fail("'" + Name + "' gives back " + lockName(L) +
+                    ", which is not held here");
+      // (blind attack 2026-11-29, g03: unlock, write through '&hits' the
+      // caller passed, lock again.)
+      if (isHeld(KeptHeld, L))
+        return fail("'" + FD->getNameAsString() + "' requires " + lockName(L) +
+                    ", so it keeps it for the whole call: its caller may have passed "
+                    "it pointers to what the lock guards; give it back only in a "
+                    "function marked '_Releases'");
+      llvm::erase(S->Held, L);
+    }
+    for (const VarDecl *L : A->Acquires) {
+      if (isHeld(S->Held, L))
+        return fail(lockName(L) + " is already held here, so taking it again would "
+                    "wait forever; give it back first");
+      addLock(S->Held, L);
+    }
+  }
+
+  bool syncType(mlir::Type T) const;
+  bool intoLocal(Value V) const;
   void operation(mlir::Operation *Op);
   void call(cir::CallOp Op);
   void ret(cir::ReturnOp Op);
@@ -1234,6 +1676,7 @@ void FunctionCheck::flow(mlir::Block *To, mlir::ValueRange Args, State O) {
     case Val::OwnerOf:
       NN = borrow(V, true);
       From = node(O, V);
+      Joined.insert(Arg);
       break;
     case Val::Pointer:
     case Val::Address:
@@ -1243,6 +1686,9 @@ void FunctionCheck::flow(mlir::Block *To, mlir::ValueRange Args, State O) {
       break;
     case Val::Null:
     case Val::Static:
+      if (X->ThreadLocal)
+        return fail("the address of a '_Thread_local' variable is not kept: it ends with its thread, "
+                  "and a pointer kept elsewhere could outlive it; use the variable by name");
       NN = plain(Node::Static);
       break;
     case Val::Owner:
@@ -1287,6 +1733,12 @@ void FunctionCheck::flow(mlir::Block *To, mlir::ValueRange Args, State O) {
     return;
   }
   State &Old = It->second;
+  // Not joined: after the join a lock would be both held and not. (The block
+  // keeps the first path's locks, and the last pass over the blocks meets this
+  // path again and reports it.)
+  if (const VarDecl *L = differ(Old.Held, O.Held))
+    return fail(lockName(L) + " is held on some paths into here and not on others; "
+                "lock and unlock it on every path");
   const State Was = Old;
   bool Changed = false;
   for (auto &KV : Was.N) {
@@ -1344,8 +1796,12 @@ void FunctionCheck::flow(mlir::Block *To, mlir::ValueRange Args, State O) {
     } else {
       J.Why = "it was moved on one path";
     }
+    if (J.K != Node::Dead && (X.Untested || Y->Untested)) {
+      J.Untested = true;
+      J.UntestedBy = X.Untested ? X.UntestedBy : Y->UntestedBy;
+    }
     Node &Cur = Old.N[K];
-    if (!J.sameAs(Cur) || J.Capable != Cur.Capable) {
+    if (!J.sameAs(Cur) || J.Capable != Cur.Capable || J.Untested != Cur.Untested) {
       Cur = J;
       Changed = true;
     }
@@ -1563,7 +2019,7 @@ void FunctionCheck::cast(cir::CastOp Op) {
     return fail("this pointer conversion has no ownership rule");
   if (From != To && (mlir::isa<cir::FuncType>(pointee(From)) ||
                      mlir::isa<cir::FuncType>(pointee(To))) &&
-      !(val(Src) && val(Src)->K == Val::Null))
+      !(val(Src) && val(Src)->K == Val::Null) && !noProtoFunction(Src, To))
     return fail("a function pointer conversion has no ownership rule");
   Val *P = val(Src);
   if (!P)
@@ -1628,9 +2084,21 @@ void FunctionCheck::cast(cir::CastOp Op) {
       return N == "free" || (N == "realloc" && !ownersIn(F));
     });
   };
-  if (ToVoid && OnlyFreed() && libraryRecord(F))
-    return fail("the library made this and only its own function closes it, as "
-                "'fclose' does");
+  if (ToVoid && OnlyFreed() && libraryRecord(F)) {
+    const Node *N = node(Src);
+    if (Val *X = val(Src); (!N || !N->Made) && X && X->Of)
+      N = node(X->Of);
+    if (N && N->K == Node::Own && N->Made)
+      return fail("this was made by '" + N->Made->Name + "', so '" +
+                  N->Made->Closers[0] + "' must free it, not 'free'");
+    // Read as an instruction to call fclose until 2026-11-30 (FFmpeg demo).
+    std::string What = "this";
+    if (auto RT = mlir::dyn_cast<cir::RecordType>(F); RT && RT.getName())
+      What = "this '" + RT.getName().getValue().str() + "'";
+    return fail("the library made " + What + ", so only the library's own "
+                "function frees it, not 'free' (as a FILE is closed by "
+                "'fclose')");
+  }
   if (ToVoid && OnlyFreed()) {
     if (V.K == Val::Owner)
       return Rename(mk(Val::Owner));
@@ -1662,7 +2130,7 @@ void FunctionCheck::cast(cir::CastOp Op) {
     Vals[Res] = V;
     return;
   }
-  // Nothing turns a 'void *' back into a struct but a '_Trusted' function.
+  // Nothing turns a 'void *' back into a struct but an '__unsafe' function.
   bool Bytes = !mlir::isa<cir::RecordType>(F) || (ToVoid && !libraryRecord(F));
   if (!ownersIn(F) && !ownersIn(T) && Bytes && !mlir::isa<cir::RecordType>(T) &&
       V.K != Val::Owner) {
@@ -1680,7 +2148,7 @@ void FunctionCheck::cast(cir::CastOp Op) {
     return;
   }
   fail("a pointer conversion between different types has no ownership rule; "
-       "convert it in a small function marked '_Trusted'");
+       "convert it in a small function marked '__unsafe'");
 }
 
 void FunctionCheck::load(cir::LoadOp Op) {
@@ -1719,6 +2187,11 @@ void FunctionCheck::load(cir::LoadOp Op) {
       Vals[Res] = mk(Val::Pointer, Res);
       return;
     }
+    if (X.Owned) {
+      untested(A, Res, nameOf(A));
+      if (Failed())
+        return;
+    }
     // '_Take(p)' of an owner variable: the value moves out, and p is null.
     if (X.Owned && N->K == Node::Own) {
       bool Take = false;
@@ -1734,6 +2207,9 @@ void FunctionCheck::load(cir::LoadOp Op) {
       if (Take) {
         bool Null = N->Null;
         const Maker *Made = N->Made;
+        // (Null now, which the nullability analysis may not know: see store.)
+        bool Untested = N->Untested;
+        std::string UntestedBy = N->UntestedBy;
         killDescendants(A, "'_Take'" + here());
         reparent(Res);
         S->N[Res] = plain(Node::Own);
@@ -1741,6 +2217,8 @@ void FunctionCheck::load(cir::LoadOp Op) {
         S->N[Res].Made = Made;
         S->N[A] = plain(Node::Own);
         S->N[A].Null = true;
+        S->N[A].Untested = Untested;
+        S->N[A].UntestedBy = UntestedBy;
         Val V = mk(Val::Owner);
         V.Typed = true;
         V.Took = true;
@@ -1796,8 +2274,16 @@ void FunctionCheck::load(cir::LoadOp Op) {
     return fail("a pointer loaded from static data has no rule");
   }
   if (auto M = Addr.getDefiningOp<cir::GetMemberOp>())
-    if (libraryRecord(pointee(M.getAddr().getType())))
-      return fail("a pointer in a library's struct has no rule");
+    if (libraryRecord(pointee(M.getAddr().getType())) &&
+        !typesRecord(pointee(M.getAddr().getType())))
+      return fail("a pointer in a library's struct has no rule; a types file can "
+                  "describe its fields (safe-c-docs/types.md)");
+  if (ownerOutValue(Addr)) {
+    Value P = Addr.getDefiningOp<cir::LoadOp>().getAddr();
+    untested(P, Res, "'*" + Vars.lookup(P).Name + "'");
+    if (Failed())
+      return;
+  }
   // Read, then null stored to the same place: a move out of it ('_Take').
   bool Take = false;
   for (mlir::Operation *Q = Op->getNextNode(); Q; Q = Q->getNextNode()) {
@@ -1876,6 +2362,11 @@ void FunctionCheck::store(cir::StoreOp Op) {
   Val *DV = val(D);
   if (!DV)
     return fail("a store to a value with no ownership rule");
+  if (ownerOutValue(V)) {
+    std::string P = Vars.lookup(V.getDefiningOp<cir::LoadOp>().getAddr()).Name;
+    return fail("'" + P + "' is an owner out parameter, which is not copied; use '*" +
+                P + "', or pass '" + P + "' on to another owner out parameter");
+  }
   if (DV->K == Val::Local) {
     Value A = DV->Of;
     Var X = Vars[A];
@@ -1923,6 +2414,9 @@ void FunctionCheck::store(cir::StoreOp Op) {
       }
       return;
     }
+    if (ownerOutVar(A))
+      return fail(nameOf(A) + " is an owner out parameter, which keeps the address it "
+                  "was given; assign to '*" + X.Name + "' instead");
     if (X.VD && X.VD->getType()->isFunctionPointerType()) {
       if (!val(V) || val(V)->K != Val::Null)
         functionArgument(V, FileRules::pointedProto(X.VD->getType()));
@@ -1956,11 +2450,20 @@ void FunctionCheck::store(cir::StoreOp Op) {
       if (Failed())
         return;
       killDescendants(A, "its owner was given another value" + here());
+      // Null now ('_Take(x)' stores it), which the nullability analysis may
+      // not know: still untested.
+      bool Untested = Null && node(A) && node(A)->Untested;
+      std::string UntestedBy = Untested ? node(A)->UntestedBy : "";
       S->N[A] = plain(Node::Own);
       S->N[A].Null = Null;
       S->N[A].Made = Made;
+      S->N[A].Untested = Untested;
+      S->N[A].UntestedBy = UntestedBy;
       return;
     }
+    if (SV.K == Val::Static && SV.ThreadLocal)
+      return fail("the address of a '_Thread_local' variable is not kept: it ends with its thread, "
+                  "and a pointer kept elsewhere could outlive it; use the variable by name");
     if (SV.K == Val::Null || SV.K == Val::Static) {
       reparent(A);
       S->N[A] = plain(Node::Static);
@@ -1968,8 +2471,19 @@ void FunctionCheck::store(cir::StoreOp Op) {
     }
     if (SV.K == Val::Function)
       return fail("a function pointer has no ownership rule");
-    if (SV.K == Val::Owner)
+    if (SV.K == Val::Owner) {
+      // Written '_Owned' but read as a plain pointer: a string result kept
+      // in a variable that does not say it holds one (usability round 2:
+      // 'char *_Owned _Nullable copy = strdup(s)').
+      if (X.VD && (isOwned(X.VD->getType()) ||
+                   (X.VD->getTypeSourceInfo() &&
+                    isOwned(X.VD->getTypeSourceInfo()->getType()))))
+        return fail(nameOf(A) + " is '_Owned', but as a local 'char *' it is "
+                    "a buffer with bounds, and the value is converted on the way "
+                    "in, which loses the owner; for a string (strdup, asprintf) "
+                    "declare it 'char *_Owned _Nullable __null_terminated'");
       return fail("the result is an owner; keep it in an '_Owned' variable");
+    }
     std::optional<Value> B = base(V, "copy");
     if (!B)
       return;
@@ -1983,8 +2497,15 @@ void FunctionCheck::store(cir::StoreOp Op) {
     return assignBorrow(A, P, Cap);
   }
   if (!isPtr(T)) {
-    if (!base(D, "write"))
+    std::optional<Value> B = base(D, "write");
+    if (!B)
       return;
+    // Static data reached through a pointer is read only: main's argv and
+    // envp strings, which any thread may be handed (round 8: y88-y92). A
+    // global is written by its name, where its own rules apply.
+    if (isStaticBase(B) && !namedGlobal(D))
+      return fail("this writes static data through a pointer, which any thread "
+                  "may hold; write the global by its name, or copy it first");
     if (ownersIn(T))
       return fail("this copies a struct that owns memory; move its fields one by "
                   "one");
@@ -1995,11 +2516,13 @@ void FunctionCheck::store(cir::StoreOp Op) {
       return;
     if (!holdsFunction(T))
       return toUnchecked(V);
+    // Null is any function pointer's ('z_stream s = {0};' clears zalloc).
+    if (val(V) && val(V)->K == Val::Null)
+      return;
     const FunctionProtoType *Formal = protoAt(D);
     if (!Formal)
       return fail("a function pointer is stored where its type is not known");
-    if (!val(V) || val(V)->K != Val::Null)
-      functionArgument(V, Formal);
+    functionArgument(V, Formal);
     return;
   }
   if (inStaticField(D)) {
@@ -2028,7 +2551,8 @@ void FunctionCheck::store(cir::StoreOp Op) {
   // An owning field that may hold something is not given another value.
   if (auto Pl = place(D)) {
     auto FIt = S->F.find(Pl->first);
-    if (fieldOf(D) && pointerKind(fieldOf(D)->getType()) == "owned" &&
+    if (((fieldOf(D) && pointerKind(fieldOf(D)->getType()) == "owned") ||
+         (ownerOutValue(D) && Pl->second.empty())) &&
         (FIt == S->F.end() || !FIt->second.empty(Pl->second)))
       return fail(pathName(Pl->first, Pl->second) +
                   " may still own memory when it is given another value; free it "
@@ -2038,6 +2562,9 @@ void FunctionCheck::store(cir::StoreOp Op) {
   takeOwner(V, "stored");
   if (Failed())
     return;
+  if (ownerOutValue(D))
+    if (Node *N = node(D.getDefiningOp<cir::LoadOp>().getAddr()))
+      N->Untested = false;
   std::optional<Value> B = base(D, "write");
   if (!B)
     return;
@@ -2048,10 +2575,34 @@ void FunctionCheck::store(cir::StoreOp Op) {
 
 void FunctionCheck::call(cir::CallOp Op) {
   Value Res = Op->getNumResults() ? Op->getResult(0) : Value();
+  // A library function that only reads its arguments ('pure' or 'const', or
+  // a string builtin such as strcmp) cannot reuse getenv's buffer, so a
+  // pointer into it lives on (usability round 2026-11-30: 'v && (strcmp(v,
+  // "1") == 0 || strcmp(v, "true") == 0)' was rejected).
+  const bool ReadsOnly = [&] {
+    if (Op.isIndirect() || !Op.getCallee())
+      return false;
+    const auto *FD =
+        dyn_cast_or_null<FunctionDecl>(Gen.getDeclForMangledName(*Op.getCallee()));
+    if (!FD || R.mine(FD))
+      return false;
+    if (FD->hasAttr<PureAttr>() || FD->hasAttr<ConstAttr>())
+      return true;
+    switch (FD->getBuiltinID()) {
+    case Builtin::BIstrlen: case Builtin::BIstrcmp:
+    case Builtin::BIstrncmp: case Builtin::BImemcmp: case Builtin::BIstrchr:
+    case Builtin::BIstrrchr: case Builtin::BIstrstr: case Builtin::BImemchr:
+    case Builtin::BIstrspn: case Builtin::BIstrcspn: case Builtin::BIstrpbrk:
+      return true;
+    default:
+      return false;
+    }
+  }();
   SmallVector<Value, 4> Expiring;
-  for (Value T : Temporaries)
-    if (T != Res && node(T))
-      Expiring.push_back(T);
+  if (!ReadsOnly)
+    for (Value T : Temporaries)
+      if (T != Res && node(T))
+        Expiring.push_back(T);
   for (Value T : Expiring) {
     bool Here = llvm::any_of(Op.getArgOperands(), [&](Value A) {
       Val *V = val(A);
@@ -2067,25 +2618,57 @@ void FunctionCheck::call(cir::CallOp Op) {
   // function passed as that parameter has the same one.
   const FunctionProtoType *Through = nullptr;
   std::string PointerName;
-  if (Op.isIndirect()) {
+  // A function without a prototype is called through a cast of its address:
+  // that is a call by name.
+  StringRef NoProto;
+  if (Op.isIndirect())
+    if (cir::FuncOp F = noProtoFunction(Op.getIndirectCall(),
+                                        Op.getIndirectCall().getType()))
+      NoProto = F.getSymName();
+  if (Op.isIndirect() && NoProto.empty()) {
     Through = calledThrough(Op.getIndirectCall());
     if (!Through || !R.marks(Through))
       return fail("a call through a function pointer has no ownership rule unless the "
                   "pointer is a variable or a field; call the function by name");
     PointerName = "the function pointer";
   }
-  StringRef Sym = Through ? StringRef() : *Op.getCallee();
+  StringRef Sym = Through ? StringRef() : !NoProto.empty() ? NoProto : *Op.getCallee();
   StringRef Name = Through ? StringRef(PointerName) : cName(Sym);
   const auto *Callee =
       Through ? nullptr
               : dyn_cast_or_null<FunctionDecl>(Gen.getDeclForMangledName(Sym));
-  const bool Ours = Through || ours(Callee);
+  // The program's redeclaration that gives a library function its contract
+  // is the one the call is checked against.
+  bool Contracted = false; // a types file's declaration, believed
+  if (Callee)
+    for (const FunctionDecl *D : Callee->redecls())
+      if (const FunctionDecl *Prev = D->getPreviousDecl(); Prev && R.addsContract(D, Prev)) {
+        Callee = D;
+        Contracted = true;
+        break;
+      }
+  if (Callee) {
+    lockCall(Callee, Name, Op.getArgOperands());
+    if (Failed())
+      return;
+  }
+  // A builtin (wcslen) given a contract by a types file is read the same way.
+  // '_Until_next_call' is read as the C library's getenv is, wherever it is.
+  const bool Ours =
+      (Through || ours(Callee) || Contracted) && !FileRules::untilNextCall(Callee);
   Lib K0 = Ours ? Lib::None : libraryContract(Name);
   unsigned FreeArg = 0;
   std::string FreeFamily = libName(Name).str();
   SmallVector<std::string, 2> Closers;
   if (!Ours && Callee && K0 == Lib::None)
     K0 = R.attrContract(Callee, FreeArg, Closers, FreeFamily);
+  // The program's own declaration may name the free function too
+  // ('malloc(av_frame_free, 1)' in a types file).
+  if (Ours && Callee) {
+    unsigned Unused = 0;
+    std::string UnusedFamily;
+    R.attrContract(Callee, Unused, Closers, UnusedFamily);
+  }
   if (Closers.empty() && !tableCloser(Name).empty())
     Closers.push_back(tableCloser(Name).str());
   const int OutArg = K0 == Lib::EndOut ? 1 : K0 == Lib::OwnerOut ? 0 : -1;
@@ -2149,6 +2732,18 @@ void FunctionCheck::call(cir::CallOp Op) {
       return fail("this argument has no ownership rule");
     if (int(I) == OutArg && (V->K == Val::Local || V->K == Val::Null))
       continue;
+    if (Ours && I < NumParams() && FileRules::ownerOut(ParamType(I))) {
+      ownerOutArgument(A, ParamType(I), Name);
+      if (Failed())
+        return;
+      continue;
+    }
+    // 'p' is never copied: a copy would change '*p' unseen.
+    if (ownerOutValue(A)) {
+      std::string P = Vars.lookup(A.getDefiningOp<cir::LoadOp>().getAddr()).Name;
+      return fail("'" + P + "' is an owner out parameter, which is passed on only as "
+                  "another owner out parameter; pass '*" + P + "' to lend what it holds");
+    }
     if (Ours && I < NumParams() && pointerKind(ParamType(I)) == "static") {
       if (!isStatic(A))
         return fail("this parameter is '_Static': a literal or the address of a "
@@ -2217,11 +2812,16 @@ void FunctionCheck::call(cir::CallOp Op) {
         llvm::none_of(Args, [](Value A) { return isPtr(A.getType()); }))
       K = Lib::Reads;
     if (K == Lib::None)
-      return fail("'" + Name + "' has no ownership contract; call it from a small "
-                               "function marked '_Trusted' whose parameters say "
-                               "what it frees");
+      return fail("'" + Name +
+                  "' has no ownership contract; call it from a small "
+                  "function marked '__unsafe' whose parameters say "
+                  "what it frees");
     if (K == Lib::Static) {
       Vals[Res] = mk(Val::Static);
+      // errno is each thread's own: its address is not '_Static' (round 11:
+      // r19, 'j->ip = &errno').
+      if (errnoFunction(libName(Name)))
+        Vals[Res].ThreadLocal = true;
       return;
     }
     if (K == Lib::Frees) {
@@ -2290,7 +2890,9 @@ void FunctionCheck::call(cir::CallOp Op) {
     }
     switch (K) {
     case Lib::Owner:
-      return NewOwner(false, Name != "malloc");
+      // Code generation calls calloc for malloc under Safe C (CGExpr.cpp), so
+      // its memory starts null like calloc's.
+      return NewOwner(Name == "malloc", Name != "malloc");
     case Lib::ZeroedOwner:
       return NewOwner(true, false);
     case Lib::UntilNextCall:
@@ -2336,10 +2938,17 @@ void FunctionCheck::call(cir::CallOp Op) {
     }
     case Lib::InsideFirst:
     case Lib::InsideSecond: {
-      std::optional<Value> B =
-          base(Args[K == Lib::InsideSecond ? 1 : 0], "passed");
+      Value In = Args[K == Lib::InsideSecond ? 1 : 0];
+      std::optional<Value> B = base(In, "passed");
       if (!B || !Res)
         return;
+      // A search inside a thread's own storage is that thread's, never
+      // '_Static' (round 11: memchr and bsearch over a '_Thread_local').
+      if (!*B && threadLocalValue(In)) {
+        setNode(Res, borrow(Value(), false));
+        Vals[Res] = mk(Val::Pointer, Res);
+        return;
+      }
       if (!*B) {
         Vals[Res] = mk(Val::Static);
         return;
@@ -2356,11 +2965,12 @@ void FunctionCheck::call(cir::CallOp Op) {
       return;
     }
   }
-  // '...' is read by a '_Trusted' body, which frees and keeps none of it.
+  // '...' is read by an '__unsafe' function's body, which frees and keeps none
+  // of it.
   for (unsigned I = NumParams(); I < Args.size(); ++I) {
     if (Through || !R.trusted(Callee))
       return fail("a function with '...' has no ownership rule unless it is "
-                  "'_Trusted'");
+                  "'__unsafe'");
     Value A = Args[I];
     if (!isPtr(A.getType())) {
       if (ownersIn(A.getType()))
@@ -2376,6 +2986,7 @@ void FunctionCheck::call(cir::CallOp Op) {
     Value Base;
     bool Changes;
     unsigned Index;
+    bool OwnerOut = false;
   };
   SmallVector<Use, 4> Uses;
   SmallVector<Value, 2> Changed;
@@ -2436,14 +3047,20 @@ void FunctionCheck::call(cir::CallOp Op) {
         return fail("static data is passed to '" + Name + "', which may change it");
       continue;
     }
-    Uses.push_back({*B, !Const && Owners, I});
+    Uses.push_back({*B, !Const && Owners, I, FileRules::ownerOut(PT)});
   }
   for (const Use &U : Uses)
     for (const Use &W : Uses)
       if (&U != &W && U.Changes && rootOf(*S, U.Base) == rootOf(*S, W.Base) &&
-          !disjoint(U.Base, W.Base))
+          !disjoint(U.Base, W.Base)) {
+        // (OUTARGS.md rule 9 for owner out arguments.)
+        if (U.OwnerOut || W.OwnerOut)
+          return fail("'" + Name + "' may free or replace what its owner out argument "
+                      "owns, so no other argument of the call may reach it; pass the "
+                      "other argument after the call");
         return fail("two arguments of '" + Name + "' reach the same owner and it "
                     "may change one; make that parameter 'const', or pass a copy");
+      }
   // A result that is a borrow comes from the first borrowed parameter.
   int First = -1;
   for (unsigned I = 0; I < NumParams() && First < 0; ++I) {
@@ -2478,6 +3095,41 @@ void FunctionCheck::call(cir::CallOp Op) {
       if (Failed())
         return;
     }
+  // After the call 'x' of 'f(&x)' holds null or an owner, which one the
+  // caller does not know (what it borrowed ended in mutate above: rule 14).
+  // An '_Empties' owner out parameter ('void av_frame_free(AVFrame *_Owned
+  // _Nullable *_Empties f)') frees what x holds and leaves null: to the caller
+  // it is 'free(x); x = NULL;'.
+  for (const Use &U : Uses) {
+    if (!U.OwnerOut)
+      continue;
+    bool MayBeNull = mayBeNull(ParamType(U.Index)->getPointeeType());
+    bool Empties = pointerKind(ParamType(U.Index)) == "empties";
+    Value Slot = U.Base;
+    if (ownerOutValue(Args[U.Index]))
+      Slot = Args[U.Index].getDefiningOp<cir::LoadOp>().getAddr();
+    Node *N = node(Slot);
+    if (!N)
+      continue;
+    if (N->K == Node::Own && Empties) {
+      if (N->Made && !N->Null && !llvm::is_contained(N->Made->Closers, Name))
+        return fail("this was made by '" + N->Made->Name + "', so '" +
+                    N->Made->Closers[0] + "' must free it, not '" + Name + "'");
+      N->Null = true;
+      N->Made = nullptr;
+      N->Untested = true;
+      N->UntestedBy = "'" + Name.str() + "'" + here();
+      continue;
+    }
+    if (N->K == Node::Own) {
+      N->Null = false;
+      N->Made = nullptr;
+    }
+    if (MayBeNull) {
+      N->Untested = true;
+      N->UntestedBy = "'" + Name.str() + "'" + here();
+    }
+  }
   // 'x = f(x)': what borrowed from x itself now hangs off x's parent.
   for (Value K : Changed) {
     if (!live(K, "changed by '" + Name + "'"))
@@ -2511,7 +3163,13 @@ void FunctionCheck::call(cir::CallOp Op) {
       return fail("'" + Name + "' returns a borrow of nothing; if the caller frees "
                                "the result, mark it '_Owned'; if it is a literal or a "
                   "global, '_Static'");
-    setNode(Res, plain(Node::Static));
+    // A borrow of a thread's own storage is that thread's, not the
+    // program's: a borrow of nothing this function can free, never static,
+    // however it is then read (round 7: 'j->p = id(&tl[0])'; round 8, y20:
+    // the same through a returned '_View').
+    bool TL = First >= 0 && unsigned(First) < Args.size() &&
+              threadLocalValue(Args[First]);
+    setNode(Res, TL ? borrow(Value(), false) : plain(Node::Static));
     Vals[Res] = mk(ResView ? Val::View : Val::Pointer, Res);
     return;
   }
@@ -2522,6 +3180,16 @@ void FunctionCheck::call(cir::CallOp Op) {
 }
 
 void FunctionCheck::ret(cir::ReturnOp Op) {
+  if (!LocksOff)
+    if (const VarDecl *L = differ(S->Held, ExitHeld)) {
+      std::string F = "'" + FD->getNameAsString() + "'";
+      if (isHeld(S->Held, L))
+        return fail(lockName(L) + " is still held when " + F + " returns; call "
+                    "'mutex_unlock(&" + L->getNameAsString() + ")' first on every "
+                    "path, or mark " + F + " '_Acquires(&" + L->getNameAsString() + ")'");
+      return fail(lockName(L) + " is not held when " + F + " returns, and " + F +
+                  " says it is ('_Acquires' or '_Requires' without '_Releases')");
+    }
   Value V = Op->getNumOperands() ? Op->getOperand(0) : Value();
   for (const ParmVarDecl *P : FD->parameters()) {
     if (!R.changesView(P->getType()))
@@ -2604,7 +3272,74 @@ void FunctionCheck::ret(cir::ReturnOp Op) {
   leaks();
 }
 
+/// The struct type behind T (through arrays) holds an '_Atomic' or a lock.
+bool FunctionCheck::syncType(mlir::Type T) const {
+  while (auto AT = mlir::dyn_cast<cir::ArrayType>(T))
+    T = AT.getElementType();
+  auto RT = mlir::dyn_cast<cir::RecordType>(T);
+  if (!RT || !RT.getName())
+    return false;
+  auto It = Records.find(RT.getName().getValue());
+  return It != Records.end() &&
+         safec::holdsSync(R.Ctx, R.Ctx.getCanonicalTagType(It->second));
+}
+/// V points into a variable of this function (not shared with any thread):
+/// the address of a local, a field or element of one, or a cast of those.
+bool FunctionCheck::intoLocal(Value V) const {
+  return addrRoot(V).getDefiningOp<cir::AllocaOp>() != nullptr;
+}
+
 void FunctionCheck::operation(mlir::Operation *Op) {
+  // A struct holding an '_Atomic' or a lock is not copied, assigned or
+  // cleared whole outside this function's own variables, however the source
+  // spells it (the blind attack's rounds found one syntactic form after
+  // another; this is where they all become a load, a store, a copy or a
+  // call). Sema says it earlier for the forms it sees.
+  {
+    auto Bad = [&](Value P) {
+      if (!isPtr(P.getType()) || intoLocal(P))
+        return false;
+      Value Q = P;
+      for (unsigned I = 0; I < 8; ++I)
+        if (auto C = Q.getDefiningOp<cir::CastOp>())
+          Q = C.getSrc();
+      return syncType(pointee(Q.getType())) || syncType(pointee(P.getType()));
+    };
+    StringRef ON = Op->getName().getStringRef();
+    bool Whole = false;
+    if (auto L = mlir::dyn_cast<cir::LoadOp>(Op))
+      Whole = syncType(L.getType()) && Bad(L.getAddr());
+    else if (auto St = mlir::dyn_cast<cir::StoreOp>(Op))
+      Whole = syncType(St.getValue().getType()) && Bad(St.getAddr());
+    else if (ON == "cir.copy" || ON.starts_with("cir.libc.mem"))
+      Whole = llvm::any_of(Op->getOperands(), Bad);
+    else if (auto C = mlir::dyn_cast<cir::CallOp>(Op); C && C.getCallee()) {
+      const auto *F = dyn_cast_or_null<FunctionDecl>(Gen.getDeclForMangledName(*C.getCallee()));
+      if (F && !ours(F) && cName(*C.getCallee()) != "free")
+        Whole = llvm::any_of(C.getArgOperands(), Bad);
+    }
+    if (Whole)
+      return fail("this copies, assigns or clears whole a struct that holds an "
+                  "'_Atomic' or a lock, which touches them without the atomic "
+                  "operations or the lock; use its fields one by one");
+  }
+  // A guarded static local is used where its address is used.
+  for (auto [I, O] : llvm::enumerate(Op->getOperands()))
+    if (auto G = O.getDefiningOp<cir::GetGlobalOp>()) {
+      const VarDecl *D = globalDecl(G);
+      if (D && D->isStaticLocal()) {
+        guardedUse(D);
+        if (Failed())
+          return;
+      }
+      // A lock's address goes only to the lock parameter of a lock function:
+      // 'memset(&lock, ...)' or 'lock = fresh' would change it while another
+      // thread holds it (blind attack 2026-11-29, g51, g87).
+      if (!LocksOff && D && isLockType(D->getType()) && !lockArgument(Op, I))
+        return fail(lockName(D) + " is a lock: its address goes only to a function "
+                    "that takes or gives back a lock ('mutex_lock(&" +
+                    D->getNameAsString() + ")')");
+    }
   if (auto A = mlir::dyn_cast<cir::AllocaOp>(Op))
     return alloca_(A);
   if (auto C = mlir::dyn_cast<cir::CastOp>(Op))
@@ -2620,6 +3355,13 @@ void FunctionCheck::operation(mlir::Operation *Op) {
   if (auto C = mlir::dyn_cast<cir::ConstantOp>(Op)) {
     Value Res = C.getResult();
     if (isPtr(Res.getType())) {
+      // A 'const' global's value folded to the address of a global or a
+      // string literal: static storage (usability round 2: 'static const
+      // char *const text = "one";' could not be used).
+      if (mlir::isa<cir::GlobalViewAttr>(C.getValue())) {
+        Vals[Res] = mk(Val::Static);
+        return;
+      }
       if (!C.isNullPtr())
         return fail("a constant pointer has no ownership rule");
       Vals[Res] = mk(Val::Null);
@@ -2641,18 +3383,26 @@ void FunctionCheck::operation(mlir::Operation *Op) {
       return;
     }
     Vals[Res] = mk(Val::Static);
-    const auto *D = dyn_cast_or_null<VarDecl>(Gen.getDeclForMangledName(G.getName()));
-    if (!D)
-      for (auto &KV : Locals) // a static local is 'function.variable'
-        if (KV.second.size() == 1 && KV.second.front().VD->isStaticLocal() &&
-            G.getName() == (Fn.getSymName() + "." + KV.first()).str())
-          D = KV.second.front().VD;
+    const VarDecl *D = globalDecl(G);
+    // Every use of a guarded global starts here, whatever then loads, stores
+    // or passes its address. (A static local's address is taken once where it
+    // is declared, before any lock: its uses are checked in operation().)
+    if (D && !D->isStaticLocal())
+      guardedUse(D);
+    if (Failed())
+      return;
     Vals[Res].Table = D && R.mine(D) && R.isTable(D->getType());
+    Vals[Res].ThreadLocal = D && D->getTLSKind();
     if (D && !Vals[Res].Table && !R.isShareable(D->getType()) && R.mine(D) && ownersIn(pointee(Res.getType())))
       fail("this global holds pointers");
     return;
   }
   if (mlir::isa<cir::GetMemberOp, cir::PtrStrideOp, cir::GetElementOp>(Op)) {
+    if (auto M = mlir::dyn_cast<cir::GetMemberOp>(Op)) {
+      guardedMember(M);
+      if (Failed())
+        return;
+    }
     Value Src = Op->getOperand(0), Res = Op->getResult(0);
     Val *V = val(Src);
     if (!V)
@@ -2742,6 +3492,16 @@ void FunctionCheck::operation(mlir::Operation *Op) {
       if (!T)
         return flow(To, Ops, *S);
       State E = *S;
+      // Tested: either way the analysis now knows, so the flag can go.
+      {
+        // ('if (p)' tests p, not '*p'.)
+        Value Of = Vars.count(T->first) ? (ownerOutVar(T->first) ? Value() : T->first)
+                   : ownerOutValue(T->first)
+                       ? T->first.getDefiningOp<cir::LoadOp>().getAddr()
+                       : Value();
+        if (auto It = Of ? E.N.find(Of) : E.N.end(); It != E.N.end())
+          It->second.Untested = false;
+      }
       if (Taken == T->second) {
         if (Vars.count(T->first)) {
           if (auto It = E.N.find(T->first); It != E.N.end() && It->second.K == Node::Own)
@@ -2875,6 +3635,32 @@ void FunctionCheck::operation(mlir::Operation *Op) {
   }
   if (N == "var_annotation" || N.starts_with("lifetime.start"))
     return;
+  // atomic_fetch_add(&n, 1), atomic_exchange, compare-exchange, test-and-set:
+  // a read and a write of a number through a pointer that must be live, as
+  // '*p += 1' is. (An atomic pointer value would copy or replace a pointer
+  // unseen, so it has no rule.)
+  if (N == "atomic.fetch" || N == "atomic.xchg" || N == "atomic.cmpxchg" ||
+      N == "atomic.test_and_set" || N == "atomic.clear") {
+    for (mlir::Value O : Op->getOperands().drop_front())
+      if (isPtr(O.getType()))
+        return fail("an atomic pointer has no ownership rule; keep an index, or an "
+                    "'_Atomic' number");
+    for (mlir::Type T : Op->getResultTypes())
+      if (isPtr(T))
+        return fail("an atomic pointer has no ownership rule; keep an index, or an "
+                    "'_Atomic' number");
+    base(Op->getOperand(0), "written");
+    return;
+  }
+  if (N == "atomic.fence")
+    return;
+  // A bit-field holds a number, never a pointer: reading or writing one is a
+  // read or write through a pointer that must be live, as for any number
+  // (usability round 2, 2026-11-30: register maps could not be written).
+  if (N == "get_bitfield" || N == "set_bitfield") {
+    base(Op->getOperand(0), N == "get_bitfield" ? "read" : "written");
+    return;
+  }
   // No pointer goes in or out, so it can neither free nor keep one.
   auto Holds = [&](mlir::Type T) { return isPtr(T) || mlir::isa<cir::RecordType>(T); };
   if (Op->getNumSuccessors() || Op->getNumRegions() ||
@@ -2924,6 +3710,18 @@ void FunctionCheck::block(mlir::Block *B) {
 
 std::optional<Rejected> FunctionCheck::run() {
   Locals = R.body(FD);
+  struct Blocks : RecursiveASTVisitor<Blocks> {
+    SmallVectorImpl<SourceRange> &Out;
+    explicit Blocks(SmallVectorImpl<SourceRange> &O) : Out(O) {}
+    bool VisitAttributedStmt(AttributedStmt *S) {
+      for (const Attr *A : S->getAttrs())
+        if (const auto *Sup = dyn_cast<SuppressAttr>(A);
+            Sup && llvm::is_contained(Sup->diagnosticIdentifiers(), "safe-c"))
+          Out.push_back(S->getSourceRange());
+      return true;
+    }
+  } B(UnsafeBlocks);
+  B.TraverseStmt(FD->getBody());
   // Name every pointer of every view, used or not.
   SmallVector<cir::AllocaOp, 4> Views;
   Fn.walk([&](cir::AllocaOp A) {
@@ -2966,6 +3764,35 @@ std::optional<Rejected> FunctionCheck::run() {
   }
   mlir::Block &Entry = Fn.getBody().front();
   State St;
+  LocksOff = llvm::any_of(FD->redecls(), [](const FunctionDecl *D) {
+    return D->hasAttr<NoThreadSafetyAnalysisAttr>();
+  });
+  if (!LocksOff) {
+    // Held on entry: what it requires, and what it gives back. Held at every
+    // return: those, less what it gives back, plus what it takes.
+    std::optional<LockAttrs> A = lockAttrs(FD, FD->getNameAsString(), std::nullopt);
+    if (!A)
+      return Failure;
+    // No one calls main, so no one holds a lock for it (g02, g86, g90); nor
+    // a constructor or destructor, run before or after main (round 5: v84).
+    if ((FD->isMain() || FD->hasAttr<ConstructorAttr>() ||
+         FD->hasAttr<DestructorAttr>()) &&
+        (!A->Requires.empty() || !A->Releases.empty() || !A->Acquires.empty())) {
+      fail("'" + FD->getNameAsString() + "' is called by no function of the "
+           "program, so no lock is held when it starts and none is wanted when "
+           "it returns; remove '_Requires', '_Acquires' and '_Releases' from it");
+      return Failure;
+    }
+    for (const VarDecl *L : llvm::concat<const VarDecl *const>(A->Requires, A->Releases))
+      addLock(St.Held, L);
+    for (const VarDecl *L : A->Requires)
+      if (!isHeld(A->Releases, L)) {
+        addLock(ExitHeld, L);
+        addLock(KeptHeld, L);
+      }
+    for (const VarDecl *L : A->Acquires)
+      addLock(ExitHeld, L);
+  }
   for (unsigned I = 0; I < FD->getNumParams(); ++I) {
     QualType T = FD->getParamDecl(I)->getType();
     const RecordDecl *View = R.view(T);
@@ -3053,7 +3880,7 @@ std::optional<Rejected> FunctionCheck::run() {
 // The whole file
 //===----------------------------------------------------------------------===//
 
-class Consumer : public ASTConsumer {
+class Consumer : public SemaConsumer {
   CompilerInstance &CI;
   SmallVector<DeclGroupRef, 64> Groups;
   SmallVector<VarDecl *, 8> Tentative;
@@ -3065,6 +3892,9 @@ public:
     return true;
   }
   void CompleteTentativeDefinition(VarDecl *D) override { Tentative.push_back(D); }
+  void InitializeSema(Sema &S) override {
+    S.SafeCOwnershipReportsUnusedUnsafe = true;
+  }
   void HandleTranslationUnit(ASTContext &Ctx) override;
 };
 
@@ -3098,12 +3928,16 @@ void Consumer::HandleTranslationUnit(ASTContext &Ctx) {
   if (Diags.hasErrorOccurred())
     return;
   FileRules R(CI.getSema(), CI.getHeaderSearchOpts().ResourceDir);
+  R.BuiltInContract = [](StringRef N) { return libraryContract(N) != Lib::None; };
   // Every struct definition, and later each by the name of its CIR type. Not
   // by its own name: two functions can each define a different 'struct A',
   // and CIR calls the second "A.0".
   llvm::StringMap<const RecordDecl *> Records;
   SmallVector<const RecordDecl *, 32> Defs;
   SmallVector<const FunctionDecl *, 32> Functions;
+  // '__unsafe' functions: not checked, but each is run through the checks once
+  // to see whether it needed them off.
+  SmallVector<const FunctionDecl *, 32> UnsafeFunctions;
   // Structs declared but defined nowhere in this file. One from a library
   // (glibc's 'struct _IO_FILE', which is FILE) holds the library's pointers;
   // one of the program's own may hold owners, defined in another file.
@@ -3143,8 +3977,8 @@ void Consumer::HandleTranslationUnit(ASTContext &Ctx) {
       if (auto *FD = dyn_cast<FunctionDecl>(D)) {
         if (!FD->isImplicit())
           R.function(FD);
-        if (FD->isThisDeclarationADefinition() && !R.trusted(FD))
-          Functions.push_back(FD);
+        if (FD->isThisDeclarationADefinition())
+          (R.trusted(FD) ? UnsafeFunctions : Functions).push_back(FD);
       } else if (auto *VD = dyn_cast<VarDecl>(D)) {
         R.global(VD);
       }
@@ -3169,6 +4003,7 @@ void Consumer::HandleTranslationUnit(ASTContext &Ctx) {
     Gen.CompleteTentativeDefinition(VD);
   // Nothing calls an unused static function, but it is checked all the same.
   Gen.emitEvenIfUnused(Functions);
+  Gen.emitEvenIfUnused(UnsafeFunctions);
   Gen.HandleTranslationUnit(Ctx);
   if (Diags.hasErrorOccurred() || !Gen.getModule())
     return;
@@ -3193,6 +4028,7 @@ void Consumer::HandleTranslationUnit(ASTContext &Ctx) {
   }
   llvm::DenseSet<const FunctionDecl *> Seen;
   SmallVector<cir::FuncOp, 32> Fns;
+  SmallVector<std::pair<cir::FuncOp, const FunctionDecl *>, 8> Trials;
   // '_When' and other 'annotate' attributes name a place; they do nothing to it.
   Gen.getModule().walk([](mlir::Operation *Op) {
     if (auto P = mlir::dyn_cast<cir::PtrAnnotationOp>(Op)) {
@@ -3265,6 +4101,8 @@ void Consumer::HandleTranslationUnit(ASTContext &Ctx) {
     const auto *FD =
         dyn_cast_or_null<FunctionDecl>(Gen.getDeclForMangledName(F.getSymName()));
     const FunctionDecl *Def = FD ? FD->getDefinition() : nullptr;
+    if (Def && llvm::is_contained(UnsafeFunctions, Def))
+      Trials.push_back({F, Def});
     if (!Def || !llvm::is_contained(Functions, Def))
       continue;
     Seen.insert(Def);
@@ -3287,6 +4125,35 @@ void Consumer::HandleTranslationUnit(ASTContext &Ctx) {
     if (!Seen.contains(FD))
       R.error(FD->getLocation(), "'" + FD->getNameAsString() +
                                      "' was not checked: it has no CIR");
+
+  // A function's '__unsafe' turns its ownership checks off. One whose body
+  // would pass them anyway is rejected, so a function that only needed a cast
+  // does not silently lose them for every later edit. The trials run after
+  // every checked function, which may rely on an '__unsafe' callee.
+  SmallVector<std::pair<const FunctionDecl *, bool>, 8> Passed;
+  for (auto [F, Def] : Trials) {
+    unsigned Errors = 0;
+    R.Counting = &Errors;
+    FunctionCheck Check(R, Gen, F, Def, Records);
+    bool Failed = Check.run().has_value();
+    R.Counting = nullptr;
+    Passed.push_back({Def, !Failed && Errors == 0});
+  }
+  // (This also stands in for Sema's unused-'__unsafe' warning on functions.)
+  for (auto [Def, Clean] : Passed) {
+    if (!Clean || FileRules::signatureNeedsUnsafe(Def) ||
+        R.ReliesOnUnsafe.contains(Def))
+      continue;
+    R.error(Def->getLocation(),
+            "'" + Def->getNameAsString() +
+                "' is '__unsafe', which turns off its ownership checks, but "
+                "its body passes them; keep them on: remove '__unsafe' from "
+                "the function and put only the lines that need it in an "
+                "'__unsafe { }' block");
+  }
+  // Sema left this report to now (see InitializeSema): the blocks that only
+  // follow '_Unchecked' pointers have just been marked used.
+  CI.getSema().emitSafeCUnusedUnsafeWarnings();
 }
 
 class Action : public WrapperFrontendAction {

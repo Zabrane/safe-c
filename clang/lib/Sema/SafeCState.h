@@ -48,6 +48,13 @@ class FunctionDecl;
 bool checkSafeCUnsafeFunction(Sema &S, const FunctionDecl *F, SourceLocation Loc,
                               llvm::ArrayRef<Expr *> Args);
 
+/// A types file's copy of a library struct ('struct pkt { uint8_t
+/// *__counted_by(size) data; int size; };' after the library's own): when it
+/// differs only in the annotations of its pointers, and not in their size,
+/// those annotations go on the library's fields and true is returned.
+class RecordDecl;
+bool mergeSafeCTypesRecord(Sema &S, RecordDecl *Prev, RecordDecl *New);
+
 /// What a function pointer promises must be what the function promises.
 void checkSafeCFunctionConversion(Sema &S, QualType Dst, const Expr *Src);
 /// The fields of a struct or union.
@@ -84,6 +91,10 @@ public:
   llvm::SmallVector<Region, 4> Regions;
   /// Indices into Regions of the regions being parsed, innermost last.
   llvm::SmallVector<unsigned, 4> Open;
+  /// Uses noted before their region was known (an attribute of a function
+  /// marked '__unsafe', processed before the function's region exists);
+  /// matched to regions when unused ones are reported.
+  llvm::SmallVector<SourceLocation, 2> EarlyUses;
 };
 
 class AnnotateAttr;

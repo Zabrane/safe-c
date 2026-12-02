@@ -1814,6 +1814,14 @@ public:
     }
   }
 
+  /// atomic_store(p, v) and the rest of <stdatomic.h> read or write *p (and
+  /// compare-exchange also *expected) without a '*' in the source.
+  void VisitAtomicExpr(const AtomicExpr *AE) {
+    checkPointerOperandDeref(AE, AE->getPtr());
+    if (AE->isCmpXChg())
+      checkPointerOperandDeref(AE, AE->getVal1());
+  }
+
   /// Check the pointer operand of *p, or of f() through a function pointer,
   /// by its shape: a variable, a member path, or any other expression.
   void checkPointerOperandDeref(const Expr *DerefExpr, const Expr *Ptr) {
@@ -2282,6 +2290,12 @@ private:
     SmallVector<ConditionResult, 4> Facts;
     decomposeChain(CO->getCond(), TrueIsNull ? BO_LOr : BO_LAnd, Ctx, Facts,
                    &State.BoolGuards);
+    // A '?:' bounds safety rebuilt (a counted initializer) is not in the
+    // parent map the mutation analyzer walks, which then crashes (round 7 of
+    // the blind thread attack). Without the analyzer no fact is implied, which
+    // only reports more.
+    if (Ctx.getParents(*CO).empty())
+      return;
     ExprMutationAnalyzer MutationAnalyzer(*CO, Ctx);
     SmallVector<ConditionResult, 2> Implied;
     for (ConditionResult CR : Facts) {

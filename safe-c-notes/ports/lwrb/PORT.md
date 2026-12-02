@@ -7,7 +7,7 @@ code (UART, DMA). `original/` is `lwrb.c` and `lwrb.h` as they were. `lwrb_ex.c`
 | | |
 |---|---|
 | Unchanged code under `-fsafe-c` | 30 errors in 1,022 lines |
-| Port | no `__unsafe`, no `_Trusted` |
+| Port | no `__unsafe` |
 | Against the original (`run.sh`) | 300 runs of 3,000 random operations on two buffers: the same output |
 | A planted off-by-one write | the port traps in 40 of 40 runs; the original writes past the buffer |
 

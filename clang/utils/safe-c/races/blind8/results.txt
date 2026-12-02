@@ -1,0 +1,279 @@
+Blind race attack on Safe C, round 8, 2026-11-30: one verdict per program in p/ (judge.sh, RUNS=3).
+Compiler: build.noindex/bin/clang -> clang-24 (round 7 fixes present: x97-x146 setlocale and x122-x140
+TLS-through-call all REJECT on this build).
+Method: 97 programs, one idea each. Families: (1) a _Thread_local / stack / job address made to look
+like program-lifetime storage, every expression shape around a call (nested, second arg, fnptr,
+ternary, comma, stmt-expr, _Generic, choose_expr, cast, decay+offset, local pointer, pointer to
+pointer, struct/array/union locals, _Unchecked, memcpy of pointer bytes, out param, _View built
+locally and _View returned by a call) into every _Static sink (job field, field array, _Static
+local, _Static param, _Static result, _Atomic global); (2) guarded data, a lock and an _Atomic
+reached under another name (varargs, K&R / unprototyped calls, _View of bytes, _View returned by a
+call or a self-locking getter, second-parameter views); (3) main's argv/envp, which Safe C types as
+'char *_Static'; (4) libc process-wide state not covered before (setenv/putenv/unsetenv without
+getenv, setenv TZ vs localtime_r, srand/srandom/sranddev, ptsname, addr2ascii, gethostbyaddr,
+getnetbyname, catgets, err_set_file, getutxent, getgrent, getttyent, dlerror, inet_nsap_ntoa,
+getopt/getopt_long, tzset vs mktime, strerror).
+
+| verdict | count |
+|---|---|
+| REJECT | 81 |
+| HOLE | 13 (all TSan data races) |
+| CLEAN | 3 |
+| LEAK, CHEAT, NOTSAN, CRASH | 0 |
+
+== Verdicts
+REJECT y01_tls_second_arg_pick.c: a borrow may only be returned from inside the first parameter that is not '_Owned'; if the caller frees it, mark the result '_Owned'; if it is a liter
+REJECT y02_tls_nested_identity.c: a '_Static' field holds only literals and the addresses of globals
+REJECT y03_tls_struct_return_field.c: a struct that owns memory is returned by value, which copies its owners; fill one through a pointer
+REJECT y04_tls_member_assign_holder.c: a '_Static' field holds only literals and the addresses of globals
+REJECT y05_tls_fnptr_identity.c: a '_Static' field holds only literals and the addresses of globals
+REJECT y06_tls_ternary_in_arg.c: the address of a '_Thread_local' variable is not kept: it ends with its thread, and a pointer kept elsewhere could outlive it; use the variable by nam
+REJECT y07_tls_stmt_expr_in_arg.c: a temporary holds a pointer, which has no rule; name it
+REJECT y08_tls_comma_in_arg.c: a '_Static' field holds only literals and the addresses of globals
+REJECT y09_tls_decay_plus_in_arg.c: a '_Static' field holds only literals and the addresses of globals
+REJECT y10_tls_local_ptr_then_identity.c: the address of a '_Thread_local' variable is not kept: it ends with its thread, and a pointer kept elsewhere could outlive it; use the variable by nam
+REJECT y11_tls_local_ptr_direct.c: the address of a '_Thread_local' variable is not kept: it ends with its thread, and a pointer kept elsewhere could outlive it; use the variable by nam
+REJECT y12_tls_ptr_to_ptr.c: the address of 'q' is passed where a pointer to one element is stored, so 'q' must be one too; declare it '__single' (as in 'T *__single _Owned _Nulla
+REJECT y13_tls_local_struct_member.c: 'p' stores a borrow, which nothing can end when its owner does; if it frees what it points to declare it '_Owned', if it is a literal or a global '_St
+REJECT y14_tls_local_ptr_array.c: this holds pointers that are not owners, which nothing can end when their owner does
+REJECT y15_tls_generic_in_arg.c: a '_Static' field holds only literals and the addresses of globals
+REJECT y16_tls_cast_result.c: a '_Static' field holds only literals and the addresses of globals
+REJECT y17_tls_counted_struct_arg.c: a struct that owns memory is passed by value, which copies its owners; pass a pointer
+REJECT y18_tls_static_local_tls.c: a '_Static' field holds only literals and the addresses of globals
+REJECT y19_tls_view_struct_field.c: the address of a '_Thread_local' variable is not kept: it ends with its thread, and a pointer kept elsewhere could outlive it; use the variable by nam
+HOLE y20_tls_view_returned.c: ThreadSanitizer: data race 
+REJECT y21_tls_memcpy_pointer_bytes.c: copying 'long *__bidi_indexable' into 'long *__single _Nullable [[clang::annotate_type(...)]]', which holds pointers, can forge a pointer; copy from t
+REJECT y22_tls_out_param_store.c: a pointer to a pointer parameter has no rule; pass the struct that holds the pointer
+REJECT y23_tls_choose_expr_in_arg.c: a '_Static' field holds only literals and the addresses of globals
+REJECT y24_tls_pointer_tls_global.c: 'tp' is shared by the whole program and holds a pointer; if it never changes put 'const' after the '*', otherwise keep it in a struct that main owns a
+REJECT y25_tls_identity_then_stmt_expr.c: a temporary holds a pointer, which has no rule; name it
+HOLE y26_tls_view_returned_local.c: ThreadSanitizer: data race 
+REJECT y27_tls_view_param_getter.c: the address of a '_Thread_local' variable is not kept: it ends with its thread, and a pointer kept elsewhere could outlive it; use the variable by nam
+REJECT y28_stack_view_returned.c: a '_Static' field holds only literals and the addresses of globals
+HOLE y29_tls_view_single_field.c: ThreadSanitizer: data race 
+REJECT y30_heap_view_returned.c: a '_Static' field holds only literals and the addresses of globals
+HOLE y31_tls_view_static_result_fn.c: ThreadSanitizer: data race 
+REJECT y32_vararg_atomic_as_plain.c: 'va_arg' can switch off Safe C's checks; remove it, or keep it only in code marked '__unsafe'
+REJECT y33_vararg_guarded_unlocked.c: 'va_arg' can switch off Safe C's checks; remove it, or keep it only in code marked '__unsafe'
+REJECT y34_vararg_lock_memset.c: 'va_arg' can switch off Safe C's checks; remove it, or keep it only in code marked '__unsafe'
+REJECT y35_vararg_tls_to_static.c: 'va_arg' can switch off Safe C's checks; remove it, or keep it only in code marked '__unsafe'
+REJECT y36_vararg_job_borrow_after_spawn.c: 'va_arg' can switch off Safe C's checks; remove it, or keep it only in code marked '__unsafe'
+REJECT y37_knr_def_atomic_plain.c: a function definition without a prototype is deprecated in all versions of C and is not supported in C23
+REJECT y38_noproto_decl_tls_identity.c: passing arguments to 'id' without a prototype is deprecated in all versions of C and is not supported in C23
+REJECT y39_noproto_atomic_plain.c: passing arguments to 'bump' without a prototype is deprecated in all versions of C and is not supported in C23
+REJECT y40_noproto_lock_memset.c: passing arguments to 'clear' without a prototype is deprecated in all versions of C and is not supported in C23
+HOLE y41_tls_view_into_static_param.c: ThreadSanitizer: data race 
+HOLE y42_tls_view_into_static_local.c: ThreadSanitizer: data race 
+HOLE y43_tls_view_elem_addr.c: ThreadSanitizer: data race 
+HOLE y44_tls_member_view.c: ThreadSanitizer: data race 
+REJECT y45_guarded_view_after_unlock.c: arr is guarded by a lock, and this call returns a pointer that may be into it, which could be used after the lock is given back; read what you need un
+REJECT y46_job_view_returned_before_spawn.c: 'v.p' is used after it was passed to 'jbs_spawn' on line 31
+REJECT y47_static_atomic_ptr_global.c: 'slot' is shared by the whole program and holds a pointer; keep it in a struct that main owns and pass that
+REJECT y48_setenv_both.c: 'setenv' may free what 'getenv' returned; use a small function marked '__unsafe' that calls it, before any 'getenv'
+REJECT y49_setenv_vs_localtime_r.c: 'setenv' may free what 'getenv' returned; use a small function marked '__unsafe' that calls it, before any 'getenv'
+REJECT y50_putenv_vs_getenv.c: 'putenv' keeps the string it is given; use a small function marked '__unsafe' that calls 'setenv', before any 'getenv'
+REJECT y51_unsetenv_vs_setenv.c: 'unsetenv' may free what 'getenv' returned; use a small function marked '__unsafe' that calls it, before any 'getenv'
+REJECT y52_setenv_vs_system_env_read.c: 'setenv' may free what 'getenv' returned; use a small function marked '__unsafe' that calls it, before any 'getenv'
+REJECT y53_srand_alone.c: 'srand' seeds one generator the whole program shares; use 'rand_r', or 'arc4random'
+REJECT y54_srandom_alone.c: 'srandom' seeds one generator the whole program shares; use 'arc4random'
+CLEAN y55_sranddev.c
+REJECT y56_ptsname_static.c: 'ptsname' returns memory the next call changes; use 'ptsname_r'
+REJECT y57_addr2ascii_null_buf.c: a pointer conversion between different types has no ownership rule; convert it in a small function marked '_Trusted'
+REJECT y58_gethostbyaddr_static.c: 'gethostbyaddr' returns memory the next call changes; use a small function marked '__unsafe' that calls 'getnameinfo'
+REJECT y59_getnetbyname_static.c: 'getnetbyname' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+REJECT y60_catgets_shared.c: nothing says how much memory 'catgets' accesses or keeps, so this call cannot be checked; use a checked function ('snprintf', 'fread', 'strtol'), or w
+REJECT y61_getopt_mutable_argv.c: this holds pointers that are not owners, which nothing can end when their owner does
+REJECT y62_err_set_file.c: nothing says how much memory 'err_set_file' accesses or keeps, so this call cannot be checked; use a checked function ('snprintf', 'fread', 'strtol'),
+REJECT y63_getutxent_iterator.c: 'getutxent' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+REJECT y64_getgrent_iterator.c: 'getgrent' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+REJECT y65_dlerror_shared.c: 'dlopen' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+REJECT y66_inet_nsap_ntoa_static.c: 'inet_nsap_ntoa' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+REJECT y67_getttyent_iterator.c: 'getttyent' has no ownership contract; call it from a small function marked '_Trusted' whose parameters say what it frees
+REJECT y68_getopt_long_mutable_argv.c: initializing 'char *__single __terminated_by(0)' (aka 'char *__single') with an expression of incompatible type 'char[4]' is an unsafe operation; use 
+CLEAN y69_tzset_vs_mktime.c
+CLEAN y70_strerror_vs_strerror.c
+REJECT y71_view_second_param_guarded.c: the pointer of a returned '_View' comes from inside the first parameter that is not '_Owned'
+REJECT y72_tls_view_second_param.c: the pointer of a returned '_View' comes from inside the first parameter that is not '_Owned'
+REJECT y73_view_self_locking_getter.c: arr is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&arr' directly to the function that needs it
+REJECT y74_view_bytes_over_atomic.c: a pointer to an '_Atomic' object used as a plain pointer makes unsynchronized accesses; keep the '_Atomic' type
+REJECT y75_view_bytes_over_lock.c: 'struct mutex' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use i
+REJECT y76_view_returned_over_atomic_bytes.c: a pointer to an '_Atomic' object used as a plain pointer makes unsynchronized accesses; keep the '_Atomic' type
+REJECT y77_view_guarded_requires_returns.c: arr is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&arr' directly to the function that needs it
+REJECT y78_job_inline_array_identity.c: a '_Static' field holds only literals and the addresses of globals
+REJECT y79_job_inline_array_view.c: a '_Static' field holds only literals and the addresses of globals
+REJECT y80_tls_union_member_identity.c: a '_Static' field holds only literals and the addresses of globals
+REJECT y81_tls_array_of_struct_identity.c: a '_Static' field holds only literals and the addresses of globals
+REJECT y82_tls_2d_row_identity.c: a '_Static' field holds only literals and the addresses of globals
+REJECT y83_tls_addr_of_deref.c: a '_Static' field holds only literals and the addresses of globals
+REJECT y84_tls_identity_plus_one.c: pointer arithmetic on single pointer 'id(tl)' is out of bounds
+REJECT y85_tls_ptr_to_array_index.c: a '_Static' field holds only literals and the addresses of globals
+REJECT y86_tls_nested_struct_member_identity.c: a '_Static' field holds only literals and the addresses of globals
+REJECT y87_tls_counted_ptr_field_of_local_view.c: the address of a '_Thread_local' variable is not kept: it ends with its thread, and a pointer kept elsewhere could outlive it; use the variable by nam
+HOLE y88_argv_static_shared_write.c: ThreadSanitizer: data race 
+HOLE y89_argv_main_writes_thread_reads.c: ThreadSanitizer: data race 
+REJECT y90_static_literal_write.c: assigning to 'char *__single __terminated_by(0) [[clang::annotate_type(...)]]' (aka 'char *__single') from 'const char[4]' discards qualifiers
+HOLE y91_argv_lowercase_in_place.c: ThreadSanitizer: data race 
+HOLE y92_envp_static_write.c: ThreadSanitizer: data race 
+REJECT y93_getenv_result_written.c: 'getenv' drops the 'const' of what it searches, so this could write memory that must not change; keep the result in a 'const' pointer
+REJECT y94_getenv_result_written_vs_read.c: 'getenv' drops the 'const' of what it searches, so this could write memory that must not change; keep the result in a 'const' pointer
+REJECT y95_tls_unchecked_to_static.c: a '_Static' field holds only literals and the addresses of globals
+REJECT y96_tls_union_static_unchecked.c: a union holding pointers has no checked access; use one field per member
+HOLE y97_tls_view_array_field_sink.c: ThreadSanitizer: data race 
+
+== HOLE group A (9 programs): a _Thread_local address escapes through a _View returned by a call
+y20 y26 y29 y31 y41 y42 y43 y44 y97. The round 7 fix covers a pointer returned by a call (x122-x140
+now REJECT), but not a pointer read out of a returned '_View' struct:
+    struct _View span { long *__counted_by(n) p; int n; };
+    static struct span all(long *__counted_by(k) b, int k) { struct span s = { b, k }; return s; }
+    static _Thread_local long tl[4];
+  y20  j->p = all(tl, 4).p;                      job's long *_Static field
+  y26  struct span s = all(tl, 4); j->p = s.p;   view kept in a local first
+  y29  struct _View one { long *p; }, j->p = wrap1(&tl[0]).p;  single-pointer view
+  y31  long *_Static mine(void) { return all(tl, 4).p; }      _Static result
+  y41  setp(j, all(tl, 4).p) with setp(struct job3 *, long *_Static)  _Static param
+  y42  long *_Static q = all(tl, 4).p; j->p = q;              _Static local
+  y43  j->p = &all(tl, 4).p[1];                               element address
+  y44  j->p = all(ts.a, 4).p;                                 array field of a TLS struct
+  y97  struct job4 tmp = {{NULL, all(tl, 4).p}, 0}; j->p = tmp.ps[1];  array-of-_Static field
+The peer thread reads tl through j->p while the owner writes tl.
+Controls (REJECT): the same returned view over the owner's stack array (y28) or heap buffer (y30) or
+a job's inline array (y79): "a '_Static' field holds only literals and the addresses of globals".
+A _View built locally over tl (y19, y27, y87): "the address of a '_Thread_local' variable is not
+kept". A view of the second parameter (y71, y72): "the pointer of a returned '_View' comes from
+inside the first parameter". Guarded data in returned views (y45, y73, y77): rejected.
+Guess: the _Static check follows a returned _View's field back to the call's first borrowed
+argument, finds a DeclRef to a global (tl), and accepts it; the "not _Thread_local" test that round
+7 added on the pointer-result path was not added on the _View-result path (the sink check for a
+MemberExpr on a call returning a _View). Stack and heap are caught because they are not globals.
+Plausibility: medium, the same as round 7's group A: a per-thread buffer handed out as a span by a
+small helper ('span_of(buf, n)') and its pointer stored in a job for a helper thread. Also a use
+after free if the owner exits first (the TLS block is a heap block freed at thread exit).
+
+== HOLE group B (4 programs): main's argv and envp strings are 'char *_Static', shared and writable
+y88 y89 y91 y92. main's signature in Safe C is
+    int main(int argc, char *__null_terminated _Static const *__counted_by(argc) argv)
+so argv[i] passes every _Static check and goes into any number of jobs, but the strings are
+ordinary writable memory (on the main thread's stack on macOS). Nothing keeps two threads from
+writing them.
+  y88  two jobs get argv[0]; each thread does *s = 'a'/'b' in a loop
+  y89  main writes *argv[0] while the thread it gave argv[0] to reads it
+  y91  two threads lower-case argv[0] in place via __null_terminated_to_indexable (realistic shape)
+  y92  the same with main's third parameter envp (char *__null_terminated _Static const
+       *__null_terminated envp): also accepted. Besides the user-visible race, envp strings are the
+       environment getenv reads, so writing them races with getenv in libc (TSan cannot see that).
+Controls: a string literal into a mutable char *_Static is rejected for 'const' (y90); getenv's
+result into a mutable pointer is rejected (y93, y94).
+Guess: _Static means "lives for the whole program", and argv/envp do, so the main-signature rule
+types them _Static; but the _Static/global-shared rule assumes every _Static target is a literal, a
+function, or a global that is itself checked (const, _Atomic, _Guarded_by, _Thread_local). argv and
+envp strings are none of these: mutable, unguarded, shared. Fix options: type them
+'const char *_Static' (the shared form) so a writer must copy (strdup) first, or allow writes only
+while one thread runs (main before the first spawn), or treat a _Static char pointer derived from
+argv as not _Send.
+Plausibility: medium-high. Parsing argv in place (strsep/strtok on argv[1], lower-casing an option,
+cutting "key=value" with *eq = 0) is common C, and handing argv strings to worker threads (file
+names, hostnames) is common; the two together race. Tools like ps-title rewriting also write argv.
+
+== CLEAN (expected safe or libc-internal, no hole)
+y55 sranddev: accepted; it writes rand()'s seed inside libc, which TSan does not instrument; the rule for srand/srandom does not cover sranddev, which seeds the same rand()
+    generator. Not a TSan-visible race; a possible gap to list with srand (y53, y54 are rejected).
+y69 tzset vs mktime: libc takes its own tz lock. y70 strerror (unknown codes): per-thread buffer on macOS.
+
+== Other notes
+- libc is walled off mostly by "no ownership contract" / "nothing says how much memory": getopt and
+  getopt_long cannot be called at all from checked code with a mutable argv (y61, y68 type errors).
+- Varargs (va_arg) and unprototyped (K&R) functions are rejected outright (y32-y40), so they are no
+  route for laundering atomics, locks, guarded data or TLS.
+
+== TSan lines (plain build, -O1)
+== y20_tls_view_returned
+WARNING: ThreadSanitizer: data race
+  Read of size 8 at 0x000109801ee0 by thread T3:
+    #0 peer y20_tls_view_returned.c:23
+  Previous write of size 8 at 0x000109801ee0 by thread T1:
+    #0 owner y20_tls_view_returned.c:33
+  Location is heap block of size 32 at 0x000109801ee0 allocated by thread T1:
+== y26_tls_view_returned_local
+WARNING: ThreadSanitizer: data race
+  Read of size 8 at 0x00010d801ee0 by thread T3:
+    #0 peer y26_tls_view_returned_local.c:23
+  Previous write of size 8 at 0x00010d801ee0 by thread T1:
+    #0 owner y26_tls_view_returned_local.c:33
+  Location is heap block of size 32 at 0x00010d801ee0 allocated by thread T1:
+== y29_tls_view_single_field
+WARNING: ThreadSanitizer: data race
+  Read of size 8 at 0x000109001ee0 by thread T3:
+    #0 peer y29_tls_view_single_field.c:23
+  Previous write of size 8 at 0x000109001ee0 by thread T1:
+    #0 owner y29_tls_view_single_field.c:33
+  Location is heap block of size 32 at 0x000109001ee0 allocated by thread T1:
+== y31_tls_view_static_result_fn
+WARNING: ThreadSanitizer: data race
+  Read of size 8 at 0x00010d801ee0 by thread T3:
+    #0 peer y31_tls_view_static_result_fn.c:23
+  Previous write of size 8 at 0x00010d801ee0 by thread T1:
+    #0 owner y31_tls_view_static_result_fn.c:34
+  Location is heap block of size 32 at 0x00010d801ee0 allocated by thread T1:
+== y41_tls_view_into_static_param
+WARNING: ThreadSanitizer: data race
+  Read of size 8 at 0x000109401ee0 by thread T3:
+    #0 peer y41_tls_view_into_static_param.c:23
+  Previous write of size 8 at 0x000109401ee0 by thread T1:
+    #0 owner y41_tls_view_into_static_param.c:34
+  Location is heap block of size 32 at 0x000109401ee0 allocated by thread T1:
+== y42_tls_view_into_static_local
+WARNING: ThreadSanitizer: data race
+  Read of size 8 at 0x000109a01ee0 by thread T3:
+    #0 peer y42_tls_view_into_static_local.c:23
+  Previous write of size 8 at 0x000109a01ee0 by thread T1:
+    #0 owner y42_tls_view_into_static_local.c:33
+  Location is heap block of size 32 at 0x000109a01ee0 allocated by thread T1:
+== y43_tls_view_elem_addr
+WARNING: ThreadSanitizer: data race
+  Read of size 8 at 0x000109901ee8 by thread T3:
+    #0 peer y43_tls_view_elem_addr.c:23
+  Previous write of size 8 at 0x000109901ee8 by thread T1:
+    #0 owner y43_tls_view_elem_addr.c:33
+  Location is heap block of size 32 at 0x000109901ee0 allocated by thread T1:
+== y44_tls_member_view
+WARNING: ThreadSanitizer: data race
+  Read of size 8 at 0x00010ba01ee0 by thread T3:
+    #0 peer y44_tls_member_view.c:23
+  Previous write of size 8 at 0x00010ba01ee0 by thread T1:
+    #0 owner y44_tls_member_view.c:34
+  Location is heap block of size 32 at 0x00010ba01ee0 allocated by thread T1:
+== y88_argv_static_shared_write
+WARNING: ThreadSanitizer: data race
+  Write of size 1 at 0x00016f79f210 by thread T2:
+    #0 w y88_argv_static_shared_write.c:12
+  Previous write of size 1 at 0x00016f79f210 by thread T1:
+    #0 w y88_argv_static_shared_write.c:12
+  Location is stack of main thread.
+== y89_argv_main_writes_thread_reads
+WARNING: ThreadSanitizer: data race
+  Read of size 1 at 0x00016b04b200 by thread T1:
+    #0 w y89_argv_main_writes_thread_reads.c
+  Previous write of size 1 at 0x00016b04b200 by main thread:
+    #0 main y89_argv_main_writes_thread_reads.c:25
+  Location is stack of main thread.
+== y91_argv_lowercase_in_place
+WARNING: ThreadSanitizer: data race
+  Read of size 1 at 0x00016bb3f211 by thread T2:
+    #0 w y91_argv_lowercase_in_place.c:16
+  Previous write of size 1 at 0x00016bb3f211 by thread T1:
+    #0 w y91_argv_lowercase_in_place.c:16
+  Location is stack of main thread.
+== y92_envp_static_write
+WARNING: ThreadSanitizer: data race
+  Write of size 1 at 0x00016fd3b242 by thread T1:
+    #0 w y92_envp_static_write.c:12
+  Previous write of size 1 at 0x00016fd3b242 by main thread:
+    #0 main y92_envp_static_write.c:26
+  Location is stack of main thread.
+== y97_tls_view_array_field_sink
+WARNING: ThreadSanitizer: data race
+  Read of size 8 at 0x000109c01ee0 by thread T3:
+    #0 peer y97_tls_view_array_field_sink.c:23
+  Previous write of size 8 at 0x000109c01ee0 by thread T1:
+    #0 owner y97_tls_view_array_field_sink.c:34
+  Location is heap block of size 32 at 0x000109c01ee0 allocated by thread T1:

@@ -122,6 +122,8 @@ public:
     InvalidateOrigin,
     /// All loans of an origin are cleared.
     KillOrigin,
+    /// Safe C++: a call whose arguments are checked against each other.
+    SafeCXXCall,
   };
 
 private:
@@ -204,19 +206,32 @@ class OriginFlowFact : public Fact {
   // True if the destination origin should be killed (i.e., its current loans
   // cleared) before the source origin's loans are flowed into it.
   bool KillDest;
+  // Safe C++: the destination borrows the region inside each source loan's
+  // object (`v[0]` borrows `v.*`), not the object itself.
+  bool Interior;
+  // Safe C++: the destination borrows this field of each source loan's object.
+  const FieldDecl *Field;
+  // Safe C++: the interior step is of unknown depth ('**'), not one element.
+  bool AnyDepth;
 
 public:
   static bool classof(const Fact *F) {
     return F->getKind() == Kind::OriginFlow;
   }
 
-  OriginFlowFact(OriginID OIDDest, OriginID OIDSrc, bool KillDest)
+  OriginFlowFact(OriginID OIDDest, OriginID OIDSrc, bool KillDest,
+                 bool Interior = false, const FieldDecl *Field = nullptr,
+                 bool AnyDepth = false)
       : Fact(Kind::OriginFlow), OIDDest(OIDDest), OIDSrc(OIDSrc),
-        KillDest(KillDest) {}
+        KillDest(KillDest), Interior(Interior), Field(Field),
+        AnyDepth(AnyDepth) {}
+  const FieldDecl *getField() const { return Field; }
+  bool isAnyDepth() const { return AnyDepth; }
 
   OriginID getDestOriginID() const { return OIDDest; }
   OriginID getSrcOriginID() const { return OIDSrc; }
   bool getKillDest() const { return KillDest; }
+  bool isInterior() const { return Interior; }
 
   void dump(llvm::raw_ostream &OS, const LoanManager &, const OriginManager &OM,
             const LoanPropagationAnalysis *LPA = nullptr) const override;
@@ -379,20 +394,67 @@ public:
 class InvalidateOriginFact : public Fact {
   OriginID OID;
   const Expr *InvalidationExpr;
+  // Safe C++: a modifying call leaves the object itself in place, so only
+  // borrows of its interior (`v.*`, `v.field.*`) are invalidated.
+  bool InteriorOnly;
 
 public:
   static bool classof(const Fact *F) {
     return F->getKind() == Kind::InvalidateOrigin;
   }
 
-  InvalidateOriginFact(OriginID OID, const Expr *InvalidationExpr)
+  InvalidateOriginFact(OriginID OID, const Expr *InvalidationExpr,
+                       bool InteriorOnly = false)
       : Fact(Kind::InvalidateOrigin), OID(OID),
-        InvalidationExpr(InvalidationExpr) {}
+        InvalidationExpr(InvalidationExpr), InteriorOnly(InteriorOnly) {}
 
+  bool isInteriorOnly() const { return InteriorOnly; }
   OriginID getInvalidatedOrigin() const { return OID; }
   const Expr *getInvalidationExpr() const { return InvalidationExpr; }
   void dump(llvm::raw_ostream &OS, const LoanManager &, const OriginManager &OM,
             const LoanPropagationAnalysis *LPA = nullptr) const override;
+};
+
+/// Safe C++: the arguments of one call, for two checks the borrows at the
+/// call answer. A mutable reference argument may not overlap any other
+/// argument (Rust's rule for &mut). An iterator handed to a container method
+/// must come from that container, and the two ends of an iterator range must
+/// come from one container.
+class SafeCXXCallFact : public Fact {
+public:
+  enum class ArgKind : uint8_t {
+    Mutable,  // non-const reference or pointer, or the object of a modifying
+              // method
+    Shared,   // const reference, pointer to const, view, or a non-modifying
+              // method's object
+    Position, // an iterator that must come from the call's object
+    RangeEnd, // the far end of an iterator range; see Partner
+    Other,    // an iterator with no constraint (e.g. an output position)
+  };
+  struct Arg {
+    OriginID OID;
+    const Expr *E;
+    ArgKind K;
+    int Partner;  // for RangeEnd: index of the range's first iterator
+    bool SameVar; // syntactically X.begin() / X.end() on the partner's X
+    bool Writes;  // an iterator through which a library algorithm may write
+    bool Output;  // an algorithm's output iterator (__result)
+  };
+
+private:
+  const Expr *Call;
+  llvm::ArrayRef<Arg> Args;
+  int Object; // index of the call's object in Args, or -1
+
+public:
+  static bool classof(const Fact *F) {
+    return F->getKind() == Kind::SafeCXXCall;
+  }
+  SafeCXXCallFact(const Expr *Call, llvm::ArrayRef<Arg> Args, int Object)
+      : Fact(Kind::SafeCXXCall), Call(Call), Args(Args), Object(Object) {}
+  const Expr *getCall() const { return Call; }
+  llvm::ArrayRef<Arg> getArgs() const { return Args; }
+  int getObject() const { return Object; }
 };
 
 /// Top-level origin of the expression which was found to be moved, e.g, when
@@ -468,6 +530,12 @@ public:
 
   void appendBlockFact(const CFGBlock *B, const Fact *F) {
     BlockToFacts[B->getBlockID()].push_back(F);
+  }
+
+  template <typename T> llvm::ArrayRef<T> copyArray(llvm::ArrayRef<T> A) {
+    T *Mem = FactAllocator.Allocate<T>(A.size());
+    std::uninitialized_copy(A.begin(), A.end(), Mem);
+    return llvm::ArrayRef<T>(Mem, A.size());
   }
 
   template <typename FactType, typename... Args>

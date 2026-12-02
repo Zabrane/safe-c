@@ -103,11 +103,11 @@ static int output(struct spans *lines, const struct text *all, struct options o)
   return ok;
 }
 
-static int column(int argc, char *__null_terminated _Static const *__counted_by(argc) argv, long *out) {
+static int column(int argc, const char *__null_terminated _Static const *__counted_by(argc) argv, long *out) {
   return args_int(argc, argv, "-k", out) == STR_OK;
 }
 
-int main(int argc, char *__null_terminated *__counted_by(argc) argv) {
+int main(int argc, const char *__null_terminated *__counted_by(argc) argv) {
   struct options o = {0, 0, 0, 0, 1};
   int i = 1;
   for (; i < argc && args_flags(argv[i]); i++) {

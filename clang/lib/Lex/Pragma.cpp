@@ -490,7 +490,7 @@ void Preprocessor::HandlePragmaSystemHeader(Token &SysHeaderTok,
 
   // Safe C exempts system headers from its checks, so a user file must not be
   // able to declare itself one.
-  if (getLangOpts().SafeC && !SafeCLegacy &&
+  if ((getLangOpts().SafeC || getLangOpts().SafeCXX) && !SafeCLegacy &&
       !SrcMgr::isSystem(SourceMgr.getFileCharacteristic(
           SourceMgr.getLocForStartOfFile(TheLexer->getFileID())))) {
     Diag(SysHeaderTok, diag::err_safe_c_self_declared_system_header) << 0;
@@ -1394,6 +1394,16 @@ public:
       return;
     }
 
+    // Safe C++ findings are errors that a source file cannot turn back into
+    // warnings or off. Trusted (system) headers keep their pragmas.
+    if (PP.getLangOpts().SafeCXX &&
+        (SV == diag::Severity::Ignored || SV == diag::Severity::Warning) &&
+        !PP.getSourceManager().isInSystemHeader(
+            PP.getSourceManager().getExpansionLoc(DiagLoc))) {
+      PP.Diag(DiagLoc, diag::err_safe_cxx_pragma_diagnostic);
+      return;
+    }
+
     // At this point, we expect a string literal.
     SourceLocation StringLoc = Tok.getLocation();
     std::string WarningName;
@@ -2045,7 +2055,7 @@ struct PragmaAssumeNonNullHandler : public PragmaHandler {
 /// not check, and its declarations are trusted the way system headers are.
 /// One searchable line per header marks the trust boundary. Only a header can
 /// be legacy: the file being compiled is checked, with __unsafe for the parts
-/// that cannot be.
+/// that cannot be. "\#pragma clang safe_c types" marks a types file instead.
 struct PragmaSafeCHandler : public PragmaHandler {
   PragmaSafeCHandler() : PragmaHandler("safe_c") {}
 
@@ -2054,7 +2064,7 @@ struct PragmaSafeCHandler : public PragmaHandler {
     Token Tok;
     PP.LexUnexpandedToken(Tok);
     const IdentifierInfo *Mode = Tok.getIdentifierInfo();
-    if (!Mode || !Mode->isStr("legacy")) {
+    if (!Mode || !(Mode->isStr("legacy") || Mode->isStr("types"))) {
       PP.Diag(Tok.getLocation(), diag::err_pp_safe_c_pragma_syntax);
       return;
     }
@@ -2065,7 +2075,22 @@ struct PragmaSafeCHandler : public PragmaHandler {
     // Outside Safe C the header is plain C anyway.
     if (!PP.getLangOpts().SafeC)
       return;
-    if (PP.isInPrimaryFile()) {
+    // The main file included by itself is still the main file (memory round
+    // 10): compare the file, not the FileID.
+    SourceManager &SM = PP.getSourceManager();
+    OptionalFileEntryRef Here = SM.getFileEntryRefForID(SM.getFileID(Tok.getLocation()));
+    bool Main = PP.isInPrimaryFile() ||
+                (Here && Here == SM.getFileEntryRefForID(SM.getMainFileID()));
+    // "types": the header's declarations of library functions and structs are
+    // contracts Safe C believes (types.md); its own code is still checked.
+    if (Mode->isStr("types")) {
+      if (Main)
+        PP.Diag(Tok.getLocation(), diag::err_pp_safe_c_types_in_main_file);
+      else
+        PP.markSafeCTypesFile(PP.getSourceManager().getFileID(Tok.getLocation()));
+      return;
+    }
+    if (Main) {
       PP.Diag(Tok.getLocation(), diag::err_pp_safe_c_legacy_in_main_file);
       return;
     }

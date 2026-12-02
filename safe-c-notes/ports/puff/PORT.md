@@ -4,7 +4,7 @@ Source: zlib `e3dc0a8`, `contrib/puff` (puff.c 840 lines, puff.h): Mark Adler's 
 The pristine copy is the first commit of this directory, and `orig/` keeps it for the differential test.
 
 Result: `puff_n`, the decoder, compiles under `-fsafe-c` (ownership on) with 0 errors and no `__unsafe` (24 errors before the
-port). `puff()`, the original interface, is a small `_Trusted __unsafe` wrapper around it.
+port). `puff()`, the original interface, is a small `__unsafe` wrapper around it.
 
 ## What changed
 

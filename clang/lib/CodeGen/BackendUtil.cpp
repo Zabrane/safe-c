@@ -105,6 +105,8 @@
 #include "llvm/Transforms/Scalar/JumpThreading.h"
 #include "llvm/Transforms/Scalar/LowerExpectIntrinsic.h"
 #include "llvm/Transforms/Scalar/SROA.h"
+#include "llvm/Transforms/Scalar/SafeCIndexChecks.h"
+#include "llvm/Transforms/Scalar/SafeCOverlapFold.h"
 #include "llvm/Transforms/Scalar/SimplifyCFG.h"
 #include "llvm/Transforms/Utils/AssignGUID.h"
 #include "llvm/Transforms/Utils/Debugify.h"
@@ -1142,6 +1144,32 @@ void EmitAssemblyHelper::RunOptimizationPipeline(
       PB.registerOptimizerLastEPCallback(
           [](ModulePassManager &MPM, OptimizationLevel Level,
              ThinOrFullLTOPhase) { MPM.addPass(SoftPointerAuthPass()); });
+
+    // Safe C: drop the copy overlap checks that cannot fail. The peephole
+    // point runs after each InstCombine of the function simplification
+    // pipeline, so inside the CGSCC walk: a callee is cleaned before it is
+    // inlined, and a caller is cleaned again after inlining exposes its
+    // temporaries. SROA follows later in the same pipeline. Measured on zstd
+    // decode against the start of the pipeline and the late scalar point
+    // (with an extra SROA): this one leaves the fewest allocas and is as fast.
+    if (LangOpts.SafeC)
+      PB.registerPeepholeEPCallback(
+          [](FunctionPassManager &FPM, OptimizationLevel Level) {
+            if (Level != OptimizationLevel::O0)
+              FPM.addPass(SafeCOverlapFoldPass());
+          });
+
+    // Safe C: turn pointer-form bounds checks into index compares where the
+    // bounds are the base's own object. At the peephole point the checks are
+    // still in the shape clang emitted (SROA has run, SimplifyCFG has not yet
+    // merged them across blocks), and every later InstCombine, CVP and
+    // ConstraintElimination run can fold the index compares.
+    if (LangOpts.SafeC)
+      PB.registerPeepholeEPCallback(
+          [](FunctionPassManager &FPM, OptimizationLevel Level) {
+            if (Level != OptimizationLevel::O0)
+              FPM.addPass(SafeCIndexChecksPass());
+          });
 
     if (std::optional<GCOVOptions> Options =
             getGCOVOptions(CodeGenOpts, LangOpts))

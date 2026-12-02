@@ -7770,6 +7770,13 @@ void Sema::applyPtrCountedByEndedByAttr(Decl *D, unsigned Level,
   // up being 'int *'. The attribute's Level is 1, but we only have level 0.
   if (D->isInvalidDecl())
     return;
+  // On a struct tag there is no pointer to count; it crashed (blind thread
+  // round 14, 'struct __counted_by(1) job').
+  if (isa<TagDecl>(D)) {
+    if (getLangOpts().SafeC)
+      SafeCDiag(Loc, "not-in-safe-c") << DiagName;
+    return;
+  }
 
   DynamicBoundsAttrInfo Info(D, Level);
 
@@ -8651,6 +8658,8 @@ static void handleNoSanitizeAttr(Sema &S, Decl *D, const ParsedAttr &AL) {
     return;
   if (S.getLangOpts().SafeC && !isSafeCUnsafeDeclForAttr(D))
     S.Diag(AL.getLoc(), diag::warn_safe_c_escape) << "'no_sanitize'";
+  else if (S.getLangOpts().SafeC) // what the '__unsafe' is for
+    S.noteSafeCUnsafeRegionUsed(AL.getLoc());
 
   std::vector<StringRef> Sanitizers;
 
@@ -9307,7 +9316,25 @@ ProcessDeclAttribute(Sema &S, Decl *D, const ParsedAttr &AL,
       !S.getSourceManager().isInSystemHeader(
           S.getSourceManager().getSpellingLoc(AL.getLoc())))
     switch (AL.getKind()) {
+    // Like 'no_sanitize': allowed on a function marked '__unsafe' (a lock's
+    // own acquire and release, which the analysis cannot see into).
     case ParsedAttr::AT_NoThreadSafetyAnalysis:
+      if (!isSafeCUnsafeDeclForAttr(D))
+        S.Diag(AL.getLoc(), diag::warn_safe_c_escape)
+            << ("'" + AL.getAttrName()->getName() + "'").str();
+      else // what the '__unsafe' is for
+        S.noteSafeCUnsafeRegionUsed(AL.getLoc());
+      break;
+    // Run in link order, so possibly before the startup checks Safe C adds
+    // (CodeGenModule::emitSafeCTypeSignatures).
+    case ParsedAttr::AT_Constructor:
+    case ParsedAttr::AT_Destructor:
+      if (!isSafeCUnsafeDeclForAttr(D))
+        S.SafeCDiag(AL.getLoc(), "constructor-needs-unsafe")
+            << AL.getAttrName()->getName();
+      else
+        S.noteSafeCUnsafeRegionUsed(AL.getLoc());
+      break;
     case ParsedAttr::AT_AssertCapability:
     case ParsedAttr::AT_ReturnsNonNull:
     case ParsedAttr::AT_Section:
@@ -9366,8 +9393,6 @@ ProcessDeclAttribute(Sema &S, Decl *D, const ParsedAttr &AL,
     case ParsedAttr::AT_Leaf:
     case ParsedAttr::AT_NoThrow:
     case ParsedAttr::AT_NoDebug:
-    case ParsedAttr::AT_Constructor:
-    case ParsedAttr::AT_Destructor:
     case ParsedAttr::AT_EnumExtensibility:
     case ParsedAttr::AT_FlagEnum:
     case ParsedAttr::AT_Overloadable:

@@ -20,6 +20,10 @@
 #endif
 
 #include "zlib.h"
+/* zcalloc and zcfree are plain C (zunported.h); these are their contracts. */
+#ifdef __SAFE_C__
+#pragma clang safe_c types
+#endif
 
 #if defined(STDC) && !defined(Z_SOLO)
 #  if !(defined(_WIN32_WCE) && defined(_MSC_VER))
