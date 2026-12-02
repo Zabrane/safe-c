@@ -468,6 +468,22 @@ static bool hasAliasUnsafeCallableArg(QualType T) {
   return false;
 }
 
+// The name a library function is called by. libc++'s customization points
+// are objects: std::ranges::data is std::ranges::__data::__fn::operator(),
+// std::views::counted is std::ranges::views::__counted::__fn::operator().
+static StringRef calledName(const FunctionDecl *FD) {
+  if (FD->getIdentifier())
+    return FD->getName();
+  const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+  if (!MD || MD->getOverloadedOperator() != OO_Call)
+    return StringRef();
+  const auto *NS = dyn_cast<NamespaceDecl>(MD->getParent()->getParent());
+  if (!NS || !NS->getIdentifier())
+    return StringRef();
+  StringRef N = NS->getName();
+  return N.consume_front("__") ? N : StringRef();
+}
+
 static bool isGrowingIterator(StringRef N) {
   return N == "back_insert_iterator" || N == "front_insert_iterator" ||
          N == "insert_iterator" || N == "ostream_iterator" ||
@@ -1356,17 +1372,28 @@ public:
     // A pointer from data(), begin() or end() has no bounds the library or
     // the checker can see: end() is one past the last element and data() of
     // an empty container may point at spare capacity.
-    if (FD->getReturnType()->isPointerType() && FD->getIdentifier() &&
+    if (FD->getReturnType()->isPointerType() && !calledName(FD).empty() &&
         inStd(FD)) {
-      StringRef N = FD->getName();
+      StringRef N = calledName(FD);
       const auto *MD = dyn_cast<CXXMethodDecl>(FD);
       bool StringData = MD && stdRecordName(MD->getParent()) == "basic_string";
       if (!StringData &&
-          (N == "data" || N == "begin" || N == "end" || N == "cbegin" ||
-           N == "cend" || N == "rbegin" || N == "rend"))
+          (N == "data" || N == "cdata" || N == "begin" || N == "end" ||
+           N == "cbegin" || N == "cend" || N == "rbegin" || N == "rend"))
         ban(S, Loc, "a raw pointer from data(), begin() or end()",
             "index the container, or use std::span");
     }
+    // std::views::counted(it, n) and std::ranges::subrange(first, last) are
+    // views built from iterators by another name.
+    if (inStd(FD) &&
+        (calledName(FD) == "counted" ||
+         (isa<CXXConstructorDecl>(FD) &&
+          stdRecordName(cast<CXXConstructorDecl>(FD)->getParent()) ==
+              "subrange" &&
+          !Args.empty() && stdRecordName(Args[0]->getType()).contains("iter"))))
+      ban(S, Loc, "a view built from an iterator and a count or end",
+          "nothing checks they are a range of one container; take a span "
+          "of the container and use subspan, first or last");
     // A view built from iterators trusts them to be a range of one container;
     // one built from an initializer_list outlives the list's array.
     if (isa<CXXConstructorDecl>(FD)) {
