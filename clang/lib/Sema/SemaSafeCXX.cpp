@@ -515,65 +515,87 @@ static bool isAtomicScalar(QualType T) {
   return A->isIntegralOrEnumerationType() || A->isRealFloatingType();
 }
 
-static bool isSendType(QualType T, llvm::SmallPtrSetImpl<const Type *> &Seen);
+using SendSeen = llvm::SmallPtrSetImpl<const void *>;
+
+static bool isSendType(QualType T, SendSeen &Seen, bool UnderConst);
 
 // Several threads may reach it at once.
-static bool isSyncType(QualType T, llvm::SmallPtrSetImpl<const Type *> &Seen) {
+static bool isSyncType(QualType T, SendSeen &Seen) {
   if (isAtomicScalar(T) || isMonitorClass(T->getAsCXXRecordDecl()))
     return true;
   // Read-only all the way down: what it reaches must also be Sync.
-  return T.isConstQualified() && isSendType(T.getUnqualifiedType(), Seen);
+  return T.isConstQualified() &&
+         isSendType(T.getUnqualifiedType(), Seen, /*UnderConst=*/true);
 }
 
-// One thread may own it and hand it to another.
-static bool isSendType(QualType T, llvm::SmallPtrSetImpl<const Type *> &Seen) {
+// Type arguments of a library template, packs (tuple, variant) included.
+static bool allTypeArgs(ArrayRef<TemplateArgument> Args,
+                        llvm::function_ref<bool(QualType)> F) {
+  for (const TemplateArgument &A : Args) {
+    if (A.getKind() == TemplateArgument::Pack) {
+      if (!allTypeArgs(A.pack_elements(), F))
+        return false;
+    } else if (A.getKind() == TemplateArgument::Type && !F(A.getAsType())) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// One thread may own it and hand it to another. UnderConst: it is reached
+// through const, so nothing in it may hand out a mutable reference (a const
+// unique_ptr<T> still gives T&).
+static bool isSendType(QualType T, SendSeen &Seen, bool UnderConst) {
   T = T.getCanonicalType();
   if (T->isReferenceType() || T->isPointerType() || T->isMemberPointerType())
     return false;
   if (const auto *AT = dyn_cast<ConstantArrayType>(T.getTypePtr()))
-    return isSendType(AT->getElementType(), Seen);
+    return isSendType(AT->getElementType(), Seen, UnderConst);
   if (T->isScalarType())
     return true;
   const auto *RD = T->getAsCXXRecordDecl();
   if (!RD)
     return false;
-  if (!Seen.insert(T.getTypePtr()).second)
+  if (!Seen.insert(QualType(T.getTypePtr(), UnderConst ? Qualifiers::Const : 0)
+                       .getAsOpaquePtr())
+           .second)
     return true;
   StringRef N = stdRecordName(T);
-  if (N == "shared_ptr" || N == "weak_ptr") {
-    const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD);
+  const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD);
+  if (N == "shared_ptr" || N == "weak_ptr")
     return CTSD && CTSD->getTemplateArgs().size() &&
            CTSD->getTemplateArgs()[0].getKind() == TemplateArgument::Type &&
            isSyncType(CTSD->getTemplateArgs()[0].getAsType(), Seen);
-  }
   if (isAtomicScalar(T) || isMonitorClass(RD))
     return true;
   if (inStd(RD)) {
     // Library types own what their type arguments say they hold.
     if (containsBorrow(T))
       return false;
-    if (const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD))
-      for (const TemplateArgument &A : CTSD->getTemplateArgs().asArray())
-        if (A.getKind() == TemplateArgument::Type &&
-            !isSendType(A.getAsType(), Seen))
-          return false;
-    return true;
+    if (!CTSD)
+      return true;
+    return allTypeArgs(CTSD->getTemplateArgs().asArray(), [&](QualType A) {
+      if (UnderConst && N == "unique_ptr" &&
+          !A.getCanonicalType().isConstQualified())
+        return false;
+      return isSendType(A, Seen, UnderConst);
+    });
   }
   RD = RD->getDefinition();
   if (!RD)
     return false;
   for (const CXXBaseSpecifier &B : RD->bases())
-    if (!isSendType(B.getType(), Seen))
+    if (!isSendType(B.getType(), Seen, UnderConst))
       return false;
   for (const FieldDecl *F : RD->fields())
-    if (!isSendType(F->getType(), Seen))
+    if (!isSendType(F->getType(), Seen, UnderConst))
       return false;
   return true;
 }
 
 static bool isSendType(QualType T) {
-  llvm::SmallPtrSet<const Type *, 8> Seen;
-  return isSendType(T, Seen);
+  llvm::SmallPtrSet<const void *, 8> Seen;
+  return isSendType(T, Seen, /*UnderConst=*/false);
 }
 
 static bool typeMentionsJThread(QualType T, unsigned Depth = 0) {
@@ -1542,6 +1564,31 @@ public:
           ban(S, A->getBeginLoc(), "moving, swapping or passing a lock",
               "a std::unique_lock is only passed to a condition variable's "
               "wait");
+    // shared_ptr<const T> made from a shared_ptr<T> that lives on: the
+    // mutable name still writes what the const one lets threads share.
+    if (const auto *MD = dyn_cast<CXXMethodDecl>(FD)) {
+      StringRef R = stdRecordName(MD->getParent());
+      const auto *Dst =
+          dyn_cast<ClassTemplateSpecializationDecl>(MD->getParent());
+      if ((R == "shared_ptr" || R == "weak_ptr") && Dst &&
+          Dst->getTemplateArgs().size() &&
+          Dst->getTemplateArgs()[0].getKind() == TemplateArgument::Type &&
+          Dst->getTemplateArgs()[0].getAsType().isConstQualified())
+        for (const Expr *A : Args.drop_front(Shift)) {
+          StringRef AN = stdRecordName(A->getType().getNonReferenceType());
+          const auto *Src = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+              A->getType().getNonReferenceType()->getAsCXXRecordDecl());
+          if ((AN == "shared_ptr" || AN == "weak_ptr") && Src &&
+              Src->getTemplateArgs().size() &&
+              Src->getTemplateArgs()[0].getKind() == TemplateArgument::Type &&
+              !Src->getTemplateArgs()[0].getAsType().isConstQualified() &&
+              A->isLValue())
+            ban(S, A->getBeginLoc(),
+                "a const view of a std::shared_ptr whose mutable owner lives on",
+                "make it std::make_shared<const T>(...) from the start, or "
+                "convert a temporary");
+        }
+    }
     const FunctionDecl *Pattern = FD->getTemplateInstantiationPattern();
     // vector<jthread>::emplace_back(f), make_unique<jthread>(f): the thread
     // is built inside the library, so its arguments are checked here.
