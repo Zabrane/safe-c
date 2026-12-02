@@ -56,6 +56,74 @@ file stays C.
   promises, and the compiler holds both sides to it. A Rust or Zig binding of a Safe C header has its ownership and
   sizes already written down.
 
+## What it refuses
+
+Some of C is refused outright, each with an error that says what to write instead.
+
+**C library functions** that cannot be used safely:
+
+| Function | Why | Use instead |
+|---|---|---|
+| `gets` | writes a line of any length into the buffer it is given | `fgets` |
+| `strcpy`, `strcat`, `sprintf` | write text of any length into the buffer they are given | `snprintf`, `strlcpy`, `strlcat` |
+| `strtok` | writes into the string and remembers it between calls | `strcspn`, or `str_before` and `str_after` (text.h) |
+| `rand`, `localtime`, `strerror` | share one generator, struct or buffer with every thread | `arc4random`, `localtime_r`, `perror` |
+| `tmpnam`, `mktemp` | name a file that another program may create first | `mkstemp` |
+
+<details>
+<summary>Every function that is an error</summary>
+
+`gets`, `strcpy`, `stpcpy`, `strncpy`, `stpncpy`, `strcat`, `strncat`, `sprintf`, `vsprintf`, `wcscpy`, `strtok`, `strtok_r`, `strsep`, `realpath`, `getwd`, `tmpnam`, `tempnam`, `mktemp`, `asctime`, `ctime`, `localtime`, `setlocale`, `setlogmask`, `mbtowc`, `mblen`, `wctomb`, `rand`, `srand`, `random`, `srandom`, `sranddev`, `drand48`, `lrand48`, `mrand48`, `srand48`, `lgamma`, `lgammaf`, `lgammal`, `hcreate`, `hsearch`, `hdestroy`, `gmtime`, `asctime_r`, `ctime_r`, `putenv`, `setenv`, `unsetenv`, `strxfrm`, `setbuf`, `setvbuf`, `setbuffer`, `gethostbyname`, `gethostbyaddr`, `inet_ntoa`, `getlogin`, `ttyname`, `ptsname`, `swab`, `valloc`, `memccpy`, `vfork`, `brk`, `sbrk`, `freopen`, `localeconv`, `setjmp`, `longjmp`, `atoi`, `atol`, `atoll`
+
+The reason and the replacement for each are in [library functions](safe-c-docs/library.md).
+</details>
+
+**Patterns and operations:**
+
+| Refused | Why |
+|---|---|
+| `alloca` with a size known only at run time | its size is checked only when it is a constant |
+| Apple blocks | what a block captures may be gone when it runs |
+| Compiler builtins such as `__builtin_memcpy` | they access memory with no check; the library function they stand for is checked |
+| `restrict` | it promises nothing else reaches the memory, and nothing checks that |
+| `printf` with `%n`, a format that is not a literal, or `%s` on a buffer with no terminator | the format decides what memory is read or written |
+| A union that holds a pointer, tagged or not | another member's bytes could be read as the pointer; a struct with one nullable field per member does the job |
+| A global any thread can change | two threads could race on it; make it `_Thread_local`, `_Atomic`, `_Guarded_by(lock)` or `const` |
+| A `constructor` function, unless marked `__unsafe` | it runs before `main`, before the startup checks Safe C relies on |
+| A `#pragma` or attribute Safe C has no rule for | it may change what names or memory mean |
+
+[All 109 errors, with their messages](safe-c-docs/rules.md#lists).
+
+### Safe C++ (in progress)
+
+A C++ mode, `-fsafe-cxx`, is being built on the [`safe-cxx` branch](https://github.com/safe-c-project/safe-c/tree/safe-cxx). It checks borrows into
+containers (a reference into a `std::vector` used after `push_back`, an iterator after `erase`), use after `std::move` and argument
+aliasing at compile time, and bounds at run time with hardened libc++. It is early: the first blind attack round found 34 holes,
+all now closed, and the attacks continue. These are refused:
+
+| Refused | Use instead |
+|---|---|
+| `new`, `delete` | `std::make_unique`, `std::make_shared`, a container |
+| `reinterpret_cast`, `const_cast`, C-style pointer casts, `static_cast` down a class hierarchy | `dynamic_cast`, `std::bit_cast` on plain data |
+| Pointer arithmetic, `&`, indexing a raw pointer or C array | references, `std::array`, `std::vector`, `std::span` |
+| Unions, `mutable` | `std::variant`; const methods that change nothing |
+| A field, local or return value of a class that holds a borrow (`tuple<int&>`, `optional<string_view>`, `vector<string_view>`), `std::any` | an owning type, or the reference or view in a variable of its own |
+| A lambda that borrows and can outlive the call | capture by value, or pass it straight to a standard algorithm |
+| Changing an object through `std::shared_ptr<T>` | `std::shared_ptr<const T>`, or one owner |
+| Dereferencing or stepping a map, set, list or deque iterator by hand | `at()`, `contains()`, a range-for loop, a standard algorithm |
+| Mutable globals, C varargs, coroutines, throwing a view or iterator | a parameter, a variadic template, a value that owns its data |
+
+<details>
+<summary>Library functions refused in Safe C++</summary>
+
+`std::destroy`, `std::destroy_at`, `std::destroy_n`, `std::construct_at`, `std::launder`, `std::addressof`, `std::to_address`,
+`std::start_lifetime_as`, `std::uninitialized_copy`, `std::uninitialized_fill`, `std::uninitialized_move` (and their `_n` and
+`_construct` forms), `allocate`, `deallocate`, `std::get_temporary_buffer`, explicit destructor calls, `std::bit_cast` to or from
+a type holding pointers, `std::next`, `std::prev` and `std::advance` on unchecked iterators, `data()`, `begin()` and `end()` that
+return raw pointers, indexing `std::unique_ptr<T[]>`, and any C or library function given a raw pointer other than a string
+literal or `c_str()` (so `memcpy`, `strlen(&c)`, `std::fill_n(v.data(), ...)`).
+</details>
+
 ## Compared to Rust
 
 | Rust | Safe C |
