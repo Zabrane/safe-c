@@ -1,5 +1,10 @@
-#include <vector>
+#include <algorithm>
 #include <string>
 #include <string_view>
-#include <algorithm>
-int f() { std::vector<int> v{1, 2, 3}; auto it = std::find(v.begin(), v.end(), 3); v.push_back(4); return *it; }
+#include <vector>
+int f() {
+  std::vector<int> v{1, 2, 3};
+  auto it = std::find(v.begin(), v.end(), 3);
+  v.push_back(4);
+  return *it;
+}

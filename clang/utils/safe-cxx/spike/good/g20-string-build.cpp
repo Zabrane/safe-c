@@ -1,9 +1,17 @@
-#include <vector>
-#include <string>
-#include <string_view>
+#include <algorithm>
+#include <map>
 #include <memory>
 #include <optional>
-#include <map>
-#include <algorithm>
 #include <span>
-std::string f(const std::vector<std::string> &parts) { std::string s; for (const auto &p : parts) { if (!s.empty()) s += ", "; s += p; } return s; }
+#include <string>
+#include <string_view>
+#include <vector>
+std::string f(const std::vector<std::string> &parts) {
+  std::string s;
+  for (const auto &p : parts) {
+    if (!s.empty())
+      s += ", ";
+    s += p;
+  }
+  return s;
+}

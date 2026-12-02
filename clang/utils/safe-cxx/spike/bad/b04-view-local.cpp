@@ -1,9 +1,13 @@
-#include <vector>
-#include <string>
-#include <string_view>
-#include <memory>
-#include <optional>
 #include <functional>
 #include <map>
+#include <memory>
+#include <optional>
 #include <span>
-std::string_view f() { std::string s = "x"; std::string_view sv = s; return sv; }
+#include <string>
+#include <string_view>
+#include <vector>
+std::string_view f() {
+  std::string s = "x";
+  std::string_view sv = s;
+  return sv;
+}

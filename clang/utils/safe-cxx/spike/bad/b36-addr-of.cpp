@@ -1,6 +1,9 @@
-#include <vector>
+#include <algorithm>
+#include <cstring>
 #include <string>
 #include <string_view>
-#include <cstring>
-#include <algorithm>
-size_t f() { char c = 'a'; return std::strlen(&c); }
+#include <vector>
+size_t f() {
+  char c = 'a';
+  return std::strlen(&c);
+}
