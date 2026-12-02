@@ -1021,6 +1021,24 @@ static void InitializePredefinedMacros(const TargetInfo &TI,
   if (LangOpts.SafeC)
     Builder.defineMacro("__SAFE_C__");
 
+  // Safe C++: bounds come from hardened libc++ with bounded iterators. The
+  // macros are final, so a source file cannot #undef or redefine them before
+  // including the library.
+  if (LangOpts.SafeCXX) {
+    Builder.defineMacro("__SAFE_CXX__");
+    std::pair<const char *, const char *> Hardening[] = {
+        {"_LIBCPP_HARDENING_MODE", "_LIBCPP_HARDENING_MODE_FAST"},
+        {"_LIBCPP_ABI_BOUNDED_ITERATORS", "1"},
+        {"_LIBCPP_ABI_BOUNDED_ITERATORS_IN_STRING", "1"},
+        {"_LIBCPP_ABI_BOUNDED_ITERATORS_IN_VECTOR", "1"},
+        {"_LIBCPP_ABI_BOUNDED_ITERATORS_IN_STD_ARRAY", "1"},
+        {"_LIBCPP_ABI_BOUNDED_ITERATORS_IN_OPTIONAL", "1"}};
+    for (auto [Name, Value] : Hardening) {
+      Builder.defineMacro(Name, Value);
+      Builder.append(Twine("#pragma clang final(") + Name + ")");
+    }
+  }
+
   if (LangOpts.Blocks) {
     Builder.defineMacro("__block", "__attribute__((__blocks__(byref)))");
     Builder.defineMacro("__BLOCKS__");

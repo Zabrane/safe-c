@@ -8628,19 +8628,8 @@ void Clang::ConstructJob(Compilation &C, const JobAction &Job,
   if (Args.hasFlag(options::OPT_fsafe_cxx, options::OPT_fno_safe_cxx, false) &&
       types::isCXX(Input.getType())) {
     CmdArgs.push_back("-fsafe-cxx");
-    // Bounds and element-access checks (operator[], front, *optional) come
-    // from hardened libc++; they trap instead of reading past the end.
-    CmdArgs.push_back("-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST");
-    // Iterators carry their container's bounds, so *v.end() and
-    // *(v.begin() + n) trap too. This changes the iterator types (an ABI
-    // change), so a mismatch with non-Safe C++ code fails to link rather
-    // than misbehaving.
-    for (const char *D : {"-D_LIBCPP_ABI_BOUNDED_ITERATORS",
-                          "-D_LIBCPP_ABI_BOUNDED_ITERATORS_IN_STRING",
-                          "-D_LIBCPP_ABI_BOUNDED_ITERATORS_IN_VECTOR",
-                          "-D_LIBCPP_ABI_BOUNDED_ITERATORS_IN_STD_ARRAY",
-                          "-D_LIBCPP_ABI_BOUNDED_ITERATORS_IN_OPTIONAL"})
-      CmdArgs.push_back(D);
+    // Hardened libc++ and bounded iterators are predefined by cc1
+    // (InitPreprocessor.cpp), where the source cannot undo them.
     // Same integer and uninitialized-memory rules as Safe C.
     CmdArgs.push_back("-ftrivial-auto-var-init=zero");
     CmdArgs.push_back("-fwrapv");

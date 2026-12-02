@@ -79,8 +79,14 @@ void clang::SafeCXXInitialize(Sema &S) {
       diag::warn_dangling_member,
   };
   DiagnosticsEngine &D = S.getDiagnostics();
+  // -w drops warnings even when they are mapped to errors.
+  D.setIgnoreAllWarnings(false);
   for (unsigned ID : IDs)
     D.setSeverity(ID, diag::Severity::Error, SourceLocation());
+  // Undefining or redefining the predefined hardening macros turns bounds
+  // checks off.
+  D.setSeverityForGroup(diag::Flavor::WarningOrError, "final-macro",
+                        diag::Severity::Error);
   // A format string that does not match its arguments reads the wrong memory.
   D.setSeverityForGroup(diag::Flavor::WarningOrError, "format",
                         diag::Severity::Error);

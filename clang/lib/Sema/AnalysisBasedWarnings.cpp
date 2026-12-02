@@ -3815,7 +3815,8 @@ static bool shouldSkipAnalysisForDecl(Sema &S, const Decl *D) {
   DiagnosticsEngine &Diags = S.getDiagnostics();
   // Safe C: the analyses report safety errors, which -w does not turn off
   // (its other warnings are still dropped when emitted).
-  if ((Diags.getIgnoreAllWarnings() && !S.getLangOpts().SafeC) ||
+  if ((Diags.getIgnoreAllWarnings() && !S.getLangOpts().SafeC &&
+       !S.getLangOpts().SafeCXX) ||
       (Diags.getSuppressSystemWarnings() &&
        S.SourceMgr.isInSystemHeader(D->getLocation())))
     return true;
@@ -4092,7 +4093,8 @@ void clang::sema::AnalysisBasedWarnings::IssueWarnings(
   DiagnosticsEngine &Diags = S.getDiagnostics();
 
   if (S.hasUncompilableErrorOccurred() ||
-      (Diags.getIgnoreAllWarnings() && !S.getLangOpts().SafeC))
+      (Diags.getIgnoreAllWarnings() && !S.getLangOpts().SafeC &&
+       !S.getLangOpts().SafeCXX))
     // exit if having uncompilable errors or ignoring all warnings:
     return;
 

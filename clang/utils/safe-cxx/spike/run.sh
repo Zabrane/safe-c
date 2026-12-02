@@ -5,7 +5,8 @@
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../../.." && pwd)
 CXX=${CXX:-$root/build.noindex/bin/clang++}
-flags=(-std=c++20 -fsafe-cxx)
+# -w must not weaken Safe C++.
+flags=(-std=c++20 -fsafe-cxx -w)
 if [ "$(uname)" = Darwin ]; then
   sdk=$(xcrun --show-sdk-path)
   flags+=(-isysroot "$sdk" -isystem "$sdk/usr/include/c++/v1")

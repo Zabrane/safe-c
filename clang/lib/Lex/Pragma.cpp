@@ -490,7 +490,7 @@ void Preprocessor::HandlePragmaSystemHeader(Token &SysHeaderTok,
 
   // Safe C exempts system headers from its checks, so a user file must not be
   // able to declare itself one.
-  if (getLangOpts().SafeC && !SafeCLegacy &&
+  if ((getLangOpts().SafeC || getLangOpts().SafeCXX) && !SafeCLegacy &&
       !SrcMgr::isSystem(SourceMgr.getFileCharacteristic(
           SourceMgr.getLocForStartOfFile(TheLexer->getFileID())))) {
     Diag(SysHeaderTok, diag::err_safe_c_self_declared_system_header) << 0;
@@ -1391,6 +1391,16 @@ public:
 
     if (SV == diag::Severity()) {
       PP.Diag(Tok, diag::warn_pragma_diagnostic_invalid);
+      return;
+    }
+
+    // Safe C++ findings are errors that a source file cannot turn back into
+    // warnings or off. Trusted (system) headers keep their pragmas.
+    if (PP.getLangOpts().SafeCXX &&
+        (SV == diag::Severity::Ignored || SV == diag::Severity::Warning) &&
+        !PP.getSourceManager().isInSystemHeader(
+            PP.getSourceManager().getExpansionLoc(DiagLoc))) {
+      PP.Diag(DiagLoc, diag::err_safe_cxx_pragma_diagnostic);
       return;
     }
 
