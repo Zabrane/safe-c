@@ -10,6 +10,23 @@
 | Safe C++ (`safec++`, `-fsafe-cxx`) | experimental: blind attack rounds continue until they come back clean, so holes may remain | build this repository; not in a release yet |
 | Annotations header (`safec.h`) | stable: one file, no dependencies, works with any C compiler | ships with Safe C, or copy [`safec.h`](../clang/lib/Headers/safec.h) |
 
+## We need people to use it
+
+Nobody outside this project ships Safe C or Safe C++ code yet. The checks have been attacked hard, but only on
+programs written to attack them and on a handful of ports. What we do not know yet is what real projects hit:
+rules that reject correct code too often, error messages that do not say what to write instead, annotations that
+take too long to add, builds that get slower. Only use finds those.
+
+If you have C or C++ that parses untrusted input, try one file:
+
+1. Run `safecc -fsyntax-only` (or `safec++ -fsyntax-only`) on it. Nothing else in your build changes.
+2. Fix or annotate what it reports, or mark the parts you cannot change `__unsafe`.
+3. Tell us how it went: what was hard, what was wrong, how many lines changed.
+   [Open an issue](https://github.com/safe-c-project/safe-c/issues/new). A program it accepts that still breaks
+   memory is a hole: [report it with the hole template](https://github.com/safe-c-project/safe-c/issues/new?template=hole.md).
+
+A rejected correct program is a bug worth reporting too: it is how the rules get easier to live with.
+
 ## You do not have to build with it
 
 Safe C works as a checker. Run it in CI and keep building and shipping with the compiler you use today:
