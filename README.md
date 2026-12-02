@@ -1,54 +1,28 @@
-# Safe C
+# Safe C and Safe C++
 
-**C with memory safety guarantees as strong as Rust.**
+**C and C++ with memory safety guarantees as strong as Rust.**
 
-Safe C is a fork of Clang with one flag, `-fsafe-c`. Code it cannot prove safe does not compile, or stops at run time instead of
-corrupting memory. Its type annotations (`_Owned`, `_Nullable`, `__counted_by`) are macros from one header, so the same file is
-still C for any other compiler.
+**Goal:** if `safecc` or `safec++` compiles it, it has no use after free, double free, out-of-bounds access, null
+dereference or data race. It runs, or it stops with a panic message before memory goes wrong.
 
-**Try it:** [in the browser](https://safe-c-project.github.io/play/), or `brew install safe-c-project/tap/safe-c` and then `safecc file.c`.
+**Status:** ready for testing. Safe C's language is frozen and ships in release packages; Safe C++ is experimental and
+built from source. Nobody ships code with it yet, and we need people to try it on real code
+([status](safe-c-docs/status.md)).
 
-Or use it only as a checker: run `safecc -fsyntax-only file.c` in CI and keep building with gcc or clang (MSVC too, if the code does not use `_Take`, a GNU statement expression there). That catches
-the ownership and borrow errors; the run-time bounds checks need a `safecc` build.
+- **[Motivation](#motivation)**: make the C and C++ you already have safe, in place, instead of rewriting it.
+- **[Safety guarantees](#safety-guarantees)**: what is promised, the keywords that say it, and what is refused.
+- **[Comparison](#comparison)**: Safe C and Safe C++ next to C, C++, Rust and Fil-C.
+- **[Adopting](#adopting)**: one file at a time, and the code still compiles with every other compiler.
+- **[Evidence](#evidence)**: real CVEs, NIST's Juliet suite, rounds of independent test programs, Lean proofs.
+- **[Playground](#playground)**: try Safe C in the browser, nothing to install.
+- **[Report a hole](#report-a-hole)**: a program that gets past the compiler and still breaks memory.
+- **[Docs](#docs)**: rules, annotations, library contracts, building.
 
-## The claim
+## Motivation
 
-**If `safecc` compiles it, it has no use after free, double free, out-of-bounds access, null dereference or data race.** It
-runs, or it stops with a panic message before memory goes wrong. A program that gets past the compiler and still has one of
-these is a bug in Safe C, not in the program. We call it a hole, and closing it is the top priority.
-
-That is the same promise safe Rust makes. Rust has had far more years and far more people trying to break it; Safe C is
-new.
-
-**We can no longer break it.** We have attacked Safe C with blind agent rounds, fuzzing, NIST's Juliet suite and real
-CVEs, and we cannot write a program that gets past the compiler and still has one of these bugs. Every hole we ever found
-is closed and kept as a test. Now we are asking you to try: [report a hole](https://github.com/safe-c-project/safe-c/issues/new?template=hole.md).
-
-The evidence:
-
-| Test | Result |
-|---|---|
-| Real CVEs (Magma benchmark), written as Safe C | 21 of 21 bugs blocked, fixed versions run |
-| Programs written to break it (memory) | 10,394, no holes |
-| Blind attack rounds on threads | 16 rounds; the last two (about 450 programs) found no holes. Every earlier hole is closed and kept as a test (1,373 programs) |
-| Blind attack rounds on memory | 13 rounds; the last (242 programs, single- and two-file) found no holes in the compiler |
-| NIST Juliet suite, ported | 8,330 cases, none missed: 645 of 645 rejected at compile time, 7,371 of 7,371 trapped at the bad access |
-| Rules proved sound in Lean | 46 of 46, and each model's "not modeled" list audited against the compiler |
-
-Code that calls a C library is only as safe as that library's contract: the types files in
-[safe-c-types](safe-c-types) say what each function frees, how big each buffer is and what a result points to, and the
-compiler believes them, the way Rust believes its `-sys` bindings. They are reviewed and attacked like the compiler, but
-a wrong contract is a hole the compiler cannot see.
-
-Found one? [Report it with the hole template](https://github.com/safe-c-project/safe-c/issues/new?template=hole.md). Our own judges are in the repo to check it first:
-`clang/utils/safe-c/holes/blind3/judge.sh` (memory) and `clang/utils/safe-c/races/judge.sh` (races) print `HOLE` for one. That is the most useful
-thing anyone can do for the project.
-
-## Why
-
-For C code that is not going to be rewritten soon, or cannot be: an embedded target with no Rust toolchain, a
-codebase too large to port at once, a team that knows C. Safe C checks that code in place, a file at a time, and the
-file stays C.
+Most C and C++ is not going to be rewritten soon, or cannot be: an embedded target with no Rust toolchain, a codebase
+too large to port at once, a team that knows C or C++. Safe C checks that code in place, a file at a time, and the file
+stays C (or C++).
 
 - **Migrating to Rust**: the annotations are the facts a port needs (who frees this, how long is this buffer), checked
   now and written where the Rust port will read them.
@@ -56,7 +30,19 @@ file stays C.
   promises, and the compiler holds both sides to it. A Rust or Zig binding of a Safe C header has its ownership and
   sizes already written down.
 
-## What it adds
+## Safety guarantees
+
+Safe C is a fork of Clang with one flag, `-fsafe-c` (`safecc`). Code it cannot prove safe does not compile, or stops at
+run time instead of corrupting memory. A program that gets past the compiler and still has one of the bugs above is a
+bug in Safe C, not in the program. We call it a hole, and closing it is the top priority. That is the same promise
+safe Rust makes; Rust has had far more years and far more people trying to break it, and Safe C is new.
+
+Code that calls a C library is only as safe as that library's contract: the types files in
+[safe-c-types](safe-c-types) say what each function frees, how big each buffer is and what a result points to, and the
+compiler believes them, the way Rust believes its `-sys` bindings. They are reviewed and tested like the compiler, but
+a wrong contract is a hole the compiler cannot see. How each class of bug is closed: [protection](safe-c-docs/protection.md).
+
+### What it adds
 
 C has no words for who frees a pointer, how long a borrow lasts or which lock guards data. Safe C adds them as keywords
 (macros for attributes, so the file is still C to any other compiler), and the compiler checks every use:
@@ -78,7 +64,7 @@ C has no words for who frees a pointer, how long a borrow lasts or which lock gu
 
 [Every annotation, with examples](safe-c-docs/annotations.md).
 
-## What it refuses
+### What it refuses
 
 Some of C is refused outright, each with an error that says what to write instead.
 
@@ -116,7 +102,7 @@ The reason and the replacement for each are in [library functions](safe-c-docs/l
 
 [All 109 errors, with their messages](safe-c-docs/rules.md#lists).
 
-### Safe C++ (experimental)
+### Safe C++
 
 `safec++` (`clang++ -fsafe-cxx`) is the same promise for C++, as an opinionated subset: an allowlist of statements, library
 types and library functions, a borrow checker over references, views and iterators, and bounds checked at run time by libc++'s
@@ -153,7 +139,22 @@ return raw pointers, indexing `std::unique_ptr<T[]>`, and any C or library funct
 literal or `c_str()` (so `memcpy`, `strlen(&c)`, `std::fill_n(v.data(), ...)`).
 </details>
 
-## Compared to Rust
+## Comparison
+
+| | C | C++ | Rust | Fil-C | Safe C / Safe C++ |
+|---|---|---|---|---|---|
+| Use after free, double free | unchecked | unchecked (smart pointers help) | compile time | impossible: a garbage collector owns memory | compile time |
+| Out of bounds | unchecked | hardened libc++ checks containers; raw pointers unchecked | run time | run time | compile time, or trapped at run time |
+| Null dereference | unchecked | unchecked | compile time (`Option`) | run time | compile time (`_Nullable` checked before use) |
+| Data races | unchecked | unchecked | compile time (`Send`, `Sync`) | allowed on plain data, cannot break memory | compile time |
+| Escape hatch | | | `unsafe` | none | `__unsafe` |
+| Runtime | none | none | none | garbage collector, its own libc | none, stock libc |
+| Speed | 1x | 1x | about C's | up to about 4x slower | 0.67x to 0.97x of C (measured on C) |
+| Existing code | | | rewrite | compiles mostly unchanged | annotate (C), or keep to a subset (C++) |
+| Proof | none | none | RustBelt, of a model | | Lean, of a model of each rule |
+
+<details>
+<summary>Safe C next to Rust, feature by feature</summary>
 
 | Rust | Safe C |
 |---|---|
@@ -171,7 +172,7 @@ literal or `c_str()` (so `memcpy`, `strlen(&c)`, `std::fill_n(v.data(), ...)`).
 | `enum` with data, `match` | `union _Tagged_by(kind)`, plain data only |
 | `Mutex<T>` | `_Guarded_by(lock)` |
 
-### What is different
+**What is different**
 
 - **No lifetimes.** A borrow lives in a local or a parameter. A returned borrow comes from the first borrowed
   parameter; any other function has to be written another way. Rust needs `'a` for what Safe C rejects.
@@ -189,7 +190,10 @@ literal or `c_str()` (so `memcpy`, `strlen(&c)`, `std::fill_n(v.data(), ...)`).
   free, out-of-bounds access or data race; it runs or it traps. That clang enforces them is tested, not proved (as
   with Rust and RustBelt). Coverage, rule by rule: the Lean column of [rules.md](safe-c-docs/rules.md).
 
-## Compared to Fil-C
+</details>
+
+<details>
+<summary>Safe C next to Fil-C</summary>
 
 [Fil-C](https://fil-c.org) also makes C memory safe, the other way around: it changes how C runs, not what C you write.
 
@@ -206,7 +210,66 @@ literal or `c_str()` (so `memcpy`, `strlen(&c)`, `std::fill_n(v.data(), ...)`).
 Fil-C is the better fit for running a large existing C program safely today, without touching it. Safe C is for code you
 maintain: the mistakes are reported where you write them, with no collector or runtime, and the shipped binary is plain C with checks compiled in.
 
-## More
+</details>
+
+## Adopting
+
+You can try it on one file and walk away at any point: nothing about the code locks you in.
+
+**Safe C.** `-fsafe-c` is a per-file flag, and safe files link with plain C files unchanged (same ABI).
+
+- **Most of what it turns on is advice C teams already follow**: no `gets` or `strcpy`, literal format strings,
+  `-Wthread-safety`, nullability checks, bounds-checked buffers, trapping instead of undefined behavior on integer
+  errors. Safe C makes them errors that no flag or pragma can turn off.
+- **The new part is the annotations** (`_Owned`, `__counted_by`, `_Nullable`, ...), and that is the only risk. They
+  are macros from one header, [`safec.h`](clang/lib/Headers/safec.h): with GCC, a stock Clang or MSVC they compile to
+  nothing or to the plain attribute they stand for, so the file still builds everywhere (except `_Take`, which needs
+  GNU C).
+- **Check without building**: run `safecc -fsyntax-only file.c` in CI and keep building with the compiler you use
+  today. That enforces ownership, borrows, nulls and races; the run-time bounds checks need a `safecc` build.
+- **Code that is not ready** goes in `__unsafe { }`, or its header gets `#pragma clang safe_c legacy`: one searchable
+  line per trusted header.
+
+**Safe C++.** There is no risk: Safe C++ is a subset of C++, with no new keywords or types. A file that passes is
+standard C++ that every C++ compiler builds. The only additions are two attributes stock Clang already reads
+(`[[gsl::Pointer]]`, `[[clang::lifetimebound]]`) and `__unsafe`, which other compilers see as an empty macro (one
+`#define`). Run `safec++ -fsyntax-only` anywhere; a build gets its bounds checks from libc++ (the macOS default, or
+`-stdlib=libc++`).
+
+The order, the four levels a file goes through and the tooling: [adoption](safe-c-docs/adoption.md).
+
+## Evidence
+
+**We can no longer break it.** We have attacked Safe C with blind agent rounds, fuzzing, NIST's Juliet suite and real
+CVEs, and we cannot write a program that gets past the compiler and still has one of these bugs. Every hole we ever found
+is closed and kept as a test. Now we are asking you to try: [report a hole](https://github.com/safe-c-project/safe-c/issues/new?template=hole.md).
+
+| Test | Result |
+|---|---|
+| Real CVEs (Magma benchmark), written as Safe C | 21 of 21 bugs blocked, fixed versions run |
+| Programs written to break it (memory) | 10,394, no holes |
+| Blind attack rounds on threads | 16 rounds; the last two (about 450 programs) found no holes. Every earlier hole is closed and kept as a test (1,373 programs) |
+| Blind attack rounds on memory | 13 rounds; the last (242 programs, single- and two-file) found no holes in the compiler |
+| NIST Juliet suite, ported | 8,330 cases, none missed: 645 of 645 rejected at compile time, 7,371 of 7,371 trapped at the bad access |
+| Rules proved sound in Lean | 46 of 46, and each model's "not modeled" list audited against the compiler |
+
+Safe C++: the core borrow rules are proved in Lean ([safe-c-lean/SafeCxx](safe-c-lean/SafeCxx)), and every hole found by its rounds and by the API generator is closed and kept as a test (see [Safe C++](#safe-c) above).
+
+## Playground
+
+[Try Safe C in the browser](https://safe-c-project.github.io/play/): the compiler runs in the page (WebAssembly), and
+each example compiles with `-fsafe-c` and as plain C side by side. Safe C++ is not in the playground yet.
+
+To install: `brew install safe-c-project/tap/safe-c`, then `safecc file.c`. Release packages for macOS arm64 and Linux
+x86_64, and building from source: [building](safe-c-docs/building.md).
+
+## Report a hole
+
+Found one? [Report it with the hole template](https://github.com/safe-c-project/safe-c/issues/new?template=hole.md). Our own judges are in the repo to check it first:
+`clang/utils/safe-c/holes/blind3/judge.sh` (memory) and `clang/utils/safe-c/races/judge.sh` (races) print `HOLE` for one. That is the most useful
+thing anyone can do for the project.
+
+## Docs
 
 - [Status](safe-c-docs/status.md): what is usable today, why we need people to try it, checking without building, and which annotations other compilers also understand
 - [Overview](safe-c-docs/overview.md): what the code looks like, results on real CVEs and NIST's Juliet suite, the standard
