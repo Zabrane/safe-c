@@ -1026,6 +1026,9 @@ static void InitializePredefinedMacros(const TargetInfo &TI,
   // including the library.
   if (LangOpts.SafeCXX) {
     Builder.defineMacro("__SAFE_CXX__");
+    // As in Safe C: a function or block whose rules are lifted, so it is what
+    // to audit.
+    Builder.defineMacro("__unsafe", "[[clang::suppress(\"safe-cxx\")]]");
     std::pair<const char *, const char *> Hardening[] = {
         {"_LIBCPP_HARDENING_MODE", "_LIBCPP_HARDENING_MODE_FAST"},
         {"_LIBCPP_ABI_BOUNDED_ITERATORS", "1"},

@@ -327,6 +327,12 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
         continue;
       Kind = MD->isConst() || isSafeCXXElementAccessor(*MD) ? K::Shared
                                                             : K::Mutable;
+      // A view class's call writes through what it borrows: compare that.
+      if (isSafeCXXViewClass(MD->getParent())) {
+        Kind = K::Mutable;
+        if (Args[I]->isGLValue() && L->peelOuterOrigin())
+          L = L->peelOuterOrigin();
+      }
       Object = Out.size();
     } else {
       QualType T = P->getType();
@@ -1324,6 +1330,10 @@ void FactsGenerator::handleInvalidatingCall(const Expr *Call,
     if (MD && hasImplicitObjectArg(*MD) && !Args.empty() && !MD->isConst() &&
         !isSafeCXXElementAccessor(*MD))
       Invalidate(Args[0]);
+    // A view class's methods, const or not, can write through the
+    // references it holds.
+    bool ViewObject = MD && hasImplicitObjectArg(*MD) && !Args.empty() &&
+                      isSafeCXXViewClass(MD->getParent());
     // A view or iterator that can write (span<T>, iterator), passed by value
     // or by any reference, lets the callee change what it points into, and
     // that can free what is inside the elements (vv[0][0] after a callee or
@@ -1337,6 +1347,8 @@ void FactsGenerator::handleInvalidatingCall(const Expr *Call,
               L->getOuterOriginID(), Call, /*InteriorOnly=*/true));
       }
     };
+    if (ViewObject)
+      InvalidateTarget(Args[0]);
     for (unsigned I = 0; I < Args.size(); ++I) {
       const ParmVarDecl *PVD = getParamForArg(*FD, I);
       if (!PVD)

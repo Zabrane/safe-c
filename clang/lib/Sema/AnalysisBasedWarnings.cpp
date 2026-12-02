@@ -4344,7 +4344,8 @@ void clang::sema::AnalysisBasedWarnings::IssueWarnings(
     SafeCXXAC->getCFGBuildOptions().AddEHEdges = true;
   }
   AnalysisDeclContext &BorrowAC = SafeCXXAC ? *SafeCXXAC : AC;
-  if (EnableLifetimeSafetyAnalysis) {
+  if (EnableLifetimeSafetyAnalysis &&
+      !(S.getLangOpts().SafeCXX && SafeCXXIsUnsafeFunction(D))) {
     if (BorrowAC.getCFG()) {
       lifetimes::LifetimeSafetySemaHelperImpl LifetimeSafetySemaHelper(S);
       lifetimes::runLifetimeSafetyAnalysis(

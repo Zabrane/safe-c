@@ -266,8 +266,8 @@ Json::Json(bool value)                 : m_ptr(value ? statics().t : statics().f
 Json::Json(const string &value)        : m_ptr(make_shared<JsonString>(value)) {}
 Json::Json(string &&value)             : m_ptr(make_shared<JsonString>(move(value))) {}
 // Safe C++: constructing a string from a raw char* (strlen) is unchecked.
-[[clang::suppress("safe-cxx")]]
-Json::Json(const char * value)         : m_ptr(make_shared<JsonString>(value)) {}
+__unsafe Json::Json(const char *value)
+    : m_ptr(make_shared<JsonString>(value)) {}
 Json::Json(const Json::array &values)  : m_ptr(make_shared<JsonArray>(values)) {}
 Json::Json(Json::array &&values)       : m_ptr(make_shared<JsonArray>(move(values))) {}
 Json::Json(const Json::object &values) : m_ptr(make_shared<JsonObject>(values)) {}
@@ -355,300 +355,304 @@ namespace {
  *
  * Object that tracks all state of an in-progress parse.
  */
-struct JsonParser final {
+// A view class: it borrows the input and the error string, which the Safe C++
+// checker tracks like a string_view (it cannot outlive either).
+struct [[gsl::Pointer]] JsonParser final {
 
-    /* State
-     */
-    // Safe C++ bans reference fields, so the parser owns a copy of the input
-    // and its own error string; callers copy err back out when the parse fails.
-    const string str;
-    size_t i;
-    string err;
-    bool failed;
-    const JsonParse strategy;
+  /* State
+   */
+  const string &str;
+  size_t i;
+  string &err;
+  bool failed;
+  const JsonParse strategy;
 
-    /* fail(msg, err_ret = Json())
-     *
-     * Mark this parse as failed.
-     */
-    Json fail(string &&msg) {
-        return fail(move(msg), Json());
-    }
+  JsonParser(const string &str, string &err, JsonParse strategy)
+      : str(str), i(0), err(err), failed(false), strategy(strategy) {}
 
-    template <typename T>
-    T fail(string &&msg, const T err_ret) {
-        if (!failed)
-            err = std::move(msg);
-        failed = true;
-        return err_ret;
-    }
+  /* fail(msg, err_ret = Json())
+   *
+   * Mark this parse as failed.
+   */
+  Json fail(string &&msg) { return fail(move(msg), Json()); }
 
-    /* consume_whitespace()
-     *
-     * Advance until the current character is non-whitespace.
-     */
-    void consume_whitespace() {
-        while (str[i] == ' ' || str[i] == '\r' || str[i] == '\n' || str[i] == '\t')
-            i++;
-    }
+  template <typename T> T fail(string &&msg, const T err_ret) {
+    if (!failed)
+      err = std::move(msg);
+    failed = true;
+    return err_ret;
+  }
 
-    /* consume_comment()
-     *
-     * Advance comments (c-style inline and multiline).
-     */
-    bool consume_comment() {
-      bool comment_found = false;
-      if (str[i] == '/') {
+  /* consume_whitespace()
+   *
+   * Advance until the current character is non-whitespace.
+   */
+  void consume_whitespace() {
+    while (str[i] == ' ' || str[i] == '\r' || str[i] == '\n' || str[i] == '\t')
+      i++;
+  }
+
+  /* consume_comment()
+   *
+   * Advance comments (c-style inline and multiline).
+   */
+  bool consume_comment() {
+    bool comment_found = false;
+    if (str[i] == '/') {
+      i++;
+      if (i == str.size())
+        return fail("unexpected end of input after start of comment", false);
+      if (str[i] == '/') { // inline comment
         i++;
-        if (i == str.size())
-          return fail("unexpected end of input after start of comment", false);
-        if (str[i] == '/') { // inline comment
+        // advance until next line, or end of input
+        while (i < str.size() && str[i] != '\n') {
           i++;
-          // advance until next line, or end of input
-          while (i < str.size() && str[i] != '\n') {
-            i++;
-          }
-          comment_found = true;
         }
-        else if (str[i] == '*') { // multiline comment
+        comment_found = true;
+      } else if (str[i] == '*') { // multiline comment
+        i++;
+        if (i > str.size() - 2)
+          return fail("unexpected end of input inside multi-line comment",
+                      false);
+        // advance until closing tokens
+        while (!(str[i] == '*' && str[i + 1] == '/')) {
           i++;
-          if (i > str.size()-2)
-            return fail("unexpected end of input inside multi-line comment", false);
-          // advance until closing tokens
-          while (!(str[i] == '*' && str[i+1] == '/')) {
-            i++;
-            if (i > str.size()-2)
-              return fail(
-                "unexpected end of input inside multi-line comment", false);
-          }
-          i += 2;
-          comment_found = true;
+          if (i > str.size() - 2)
+            return fail("unexpected end of input inside multi-line comment",
+                        false);
         }
-        else
-          return fail("malformed comment", false);
+        i += 2;
+        comment_found = true;
+      } else
+        return fail("malformed comment", false);
+    }
+    return comment_found;
+  }
+
+  /* consume_garbage()
+   *
+   * Advance until the current character is non-whitespace and non-comment.
+   */
+  void consume_garbage() {
+    consume_whitespace();
+    if (strategy == JsonParse::COMMENTS) {
+      bool comment_found = false;
+      do {
+        comment_found = consume_comment();
+        if (failed)
+          return;
+        consume_whitespace();
+      } while (comment_found);
+    }
+  }
+
+  /* get_next_token()
+   *
+   * Return the next non-whitespace character. If the end of the input is
+   * reached, flag an error and return 0.
+   */
+  char get_next_token() {
+    consume_garbage();
+    if (failed)
+      return static_cast<char>(0);
+    if (i == str.size())
+      return fail("unexpected end of input", static_cast<char>(0));
+
+    return str[i++];
+  }
+
+  /* encode_utf8(pt, out)
+   *
+   * Encode pt as UTF-8 and add it to out.
+   */
+  void encode_utf8(long pt, string &out) {
+    if (pt < 0)
+      return;
+
+    if (pt < 0x80) {
+      out += static_cast<char>(pt);
+    } else if (pt < 0x800) {
+      out += static_cast<char>((pt >> 6) | 0xC0);
+      out += static_cast<char>((pt & 0x3F) | 0x80);
+    } else if (pt < 0x10000) {
+      out += static_cast<char>((pt >> 12) | 0xE0);
+      out += static_cast<char>(((pt >> 6) & 0x3F) | 0x80);
+      out += static_cast<char>((pt & 0x3F) | 0x80);
+    } else {
+      out += static_cast<char>((pt >> 18) | 0xF0);
+      out += static_cast<char>(((pt >> 12) & 0x3F) | 0x80);
+      out += static_cast<char>(((pt >> 6) & 0x3F) | 0x80);
+      out += static_cast<char>((pt & 0x3F) | 0x80);
+    }
+  }
+
+  /* parse_string()
+   *
+   * Parse a string, starting at the current position.
+   */
+  string parse_string() {
+    string out;
+    long last_escaped_codepoint = -1;
+    while (true) {
+      if (i == str.size())
+        return fail("unexpected end of input in string", string());
+
+      char ch = str[i++];
+
+      if (ch == '"') {
+        encode_utf8(last_escaped_codepoint, out);
+        return out;
       }
-      return comment_found;
-    }
 
-    /* consume_garbage()
-     *
-     * Advance until the current character is non-whitespace and non-comment.
-     */
-    void consume_garbage() {
-      consume_whitespace();
-      if(strategy == JsonParse::COMMENTS) {
-        bool comment_found = false;
-        do {
-          comment_found = consume_comment();
-          if (failed) return;
-          consume_whitespace();
+      if (in_range(ch, 0, 0x1f))
+        return fail("unescaped " + esc(ch) + " in string", string());
+
+      // The usual case: non-escaped characters
+      if (ch != '\\') {
+        encode_utf8(last_escaped_codepoint, out);
+        last_escaped_codepoint = -1;
+        out += ch;
+        continue;
+      }
+
+      // Handle escapes
+      if (i == str.size())
+        return fail("unexpected end of input in string", string());
+
+      ch = str[i++];
+
+      if (ch == 'u') {
+        // Extract 4-byte escape sequence
+        string esc = str.substr(i, 4);
+        // Explicitly check length of the substring. The following loop
+        // relies on std::string returning the terminating NUL when
+        // accessing str[length]. Checking here reduces brittleness.
+        if (esc.length() < 4) {
+          return fail("bad \\u escape: " + esc, string());
         }
-        while(comment_found);
+        for (size_t j = 0; j < 4; j++) {
+          if (!in_range(esc[j], 'a', 'f') && !in_range(esc[j], 'A', 'F') &&
+              !in_range(esc[j], '0', '9'))
+            return fail("bad \\u escape: " + esc, string());
+        }
+
+        // Safe C++ rejects strtol even on c_str(); esc is 4 checked hex
+        // digits, so std::stol cannot throw here.
+        long codepoint = std::stol(esc, nullptr, 16);
+
+        // JSON specifies that characters outside the BMP shall be encoded as a
+        // pair of 4-hex-digit \u escapes encoding their surrogate pair
+        // components. Check whether we're in the middle of such a beast: the
+        // previous codepoint was an escaped lead (high) surrogate, and this is
+        // a trail (low) surrogate.
+        if (in_range(last_escaped_codepoint, 0xD800, 0xDBFF) &&
+            in_range(codepoint, 0xDC00, 0xDFFF)) {
+          // Reassemble the two surrogate pairs into one astral-plane character,
+          // per the UTF-16 algorithm.
+          encode_utf8((((last_escaped_codepoint - 0xD800) << 10) |
+                       (codepoint - 0xDC00)) +
+                          0x10000,
+                      out);
+          last_escaped_codepoint = -1;
+        } else {
+          encode_utf8(last_escaped_codepoint, out);
+          last_escaped_codepoint = codepoint;
+        }
+
+        i += 4;
+        continue;
+      }
+
+      encode_utf8(last_escaped_codepoint, out);
+      last_escaped_codepoint = -1;
+
+      if (ch == 'b') {
+        out += '\b';
+      } else if (ch == 'f') {
+        out += '\f';
+      } else if (ch == 'n') {
+        out += '\n';
+      } else if (ch == 'r') {
+        out += '\r';
+      } else if (ch == 't') {
+        out += '\t';
+      } else if (ch == '"' || ch == '\\' || ch == '/') {
+        out += ch;
+      } else {
+        return fail("invalid escape character " + esc(ch), string());
       }
     }
+  }
 
-    /* get_next_token()
-     *
-     * Return the next non-whitespace character. If the end of the input is reached,
-     * flag an error and return 0.
-     */
-    char get_next_token() {
-        consume_garbage();
-        if (failed) return static_cast<char>(0);
-        if (i == str.size())
-            return fail("unexpected end of input", static_cast<char>(0));
+  /* parse_number()
+   *
+   * Parse a double.
+   */
+  Json parse_number() {
+    size_t start_pos = i;
 
-        return str[i++];
+    if (str[i] == '-')
+      i++;
+
+    // Integer part
+    if (str[i] == '0') {
+      i++;
+      if (in_range(str[i], '0', '9'))
+        return fail("leading 0s not permitted in numbers");
+    } else if (in_range(str[i], '1', '9')) {
+      i++;
+      while (in_range(str[i], '0', '9'))
+        i++;
+    } else {
+      return fail("invalid " + esc(str[i]) + " in number");
     }
 
-    /* encode_utf8(pt, out)
-     *
-     * Encode pt as UTF-8 and add it to out.
-     */
-    void encode_utf8(long pt, string & out) {
-        if (pt < 0)
-            return;
-
-        if (pt < 0x80) {
-            out += static_cast<char>(pt);
-        } else if (pt < 0x800) {
-            out += static_cast<char>((pt >> 6) | 0xC0);
-            out += static_cast<char>((pt & 0x3F) | 0x80);
-        } else if (pt < 0x10000) {
-            out += static_cast<char>((pt >> 12) | 0xE0);
-            out += static_cast<char>(((pt >> 6) & 0x3F) | 0x80);
-            out += static_cast<char>((pt & 0x3F) | 0x80);
-        } else {
-            out += static_cast<char>((pt >> 18) | 0xF0);
-            out += static_cast<char>(((pt >> 12) & 0x3F) | 0x80);
-            out += static_cast<char>(((pt >> 6) & 0x3F) | 0x80);
-            out += static_cast<char>((pt & 0x3F) | 0x80);
-        }
+    if (str[i] != '.' && str[i] != 'e' && str[i] != 'E' &&
+        (i - start_pos) <=
+            static_cast<size_t>(std::numeric_limits<int>::digits10)) {
+      // Safe C++ bans c_str() + offset; copy the digits out instead.
+      const string digits = str.substr(start_pos, i - start_pos);
+      return std::atoi(digits.c_str());
     }
 
-    /* parse_string()
-     *
-     * Parse a string, starting at the current position.
-     */
-    string parse_string() {
-        string out;
-        long last_escaped_codepoint = -1;
-        while (true) {
-            if (i == str.size())
-                return fail("unexpected end of input in string", string());
+    // Decimal part
+    if (str[i] == '.') {
+      i++;
+      if (!in_range(str[i], '0', '9'))
+        return fail("at least one digit required in fractional part");
 
-            char ch = str[i++];
-
-            if (ch == '"') {
-                encode_utf8(last_escaped_codepoint, out);
-                return out;
-            }
-
-            if (in_range(ch, 0, 0x1f))
-                return fail("unescaped " + esc(ch) + " in string", string());
-
-            // The usual case: non-escaped characters
-            if (ch != '\\') {
-                encode_utf8(last_escaped_codepoint, out);
-                last_escaped_codepoint = -1;
-                out += ch;
-                continue;
-            }
-
-            // Handle escapes
-            if (i == str.size())
-                return fail("unexpected end of input in string", string());
-
-            ch = str[i++];
-
-            if (ch == 'u') {
-                // Extract 4-byte escape sequence
-                string esc = str.substr(i, 4);
-                // Explicitly check length of the substring. The following loop
-                // relies on std::string returning the terminating NUL when
-                // accessing str[length]. Checking here reduces brittleness.
-                if (esc.length() < 4) {
-                    return fail("bad \\u escape: " + esc, string());
-                }
-                for (size_t j = 0; j < 4; j++) {
-                    if (!in_range(esc[j], 'a', 'f') && !in_range(esc[j], 'A', 'F')
-                            && !in_range(esc[j], '0', '9'))
-                        return fail("bad \\u escape: " + esc, string());
-                }
-
-                // Safe C++ rejects strtol even on c_str(); esc is 4 checked hex
-                // digits, so std::stol cannot throw here.
-                long codepoint = std::stol(esc, nullptr, 16);
-
-                // JSON specifies that characters outside the BMP shall be encoded as a pair
-                // of 4-hex-digit \u escapes encoding their surrogate pair components. Check
-                // whether we're in the middle of such a beast: the previous codepoint was an
-                // escaped lead (high) surrogate, and this is a trail (low) surrogate.
-                if (in_range(last_escaped_codepoint, 0xD800, 0xDBFF)
-                        && in_range(codepoint, 0xDC00, 0xDFFF)) {
-                    // Reassemble the two surrogate pairs into one astral-plane character, per
-                    // the UTF-16 algorithm.
-                    encode_utf8((((last_escaped_codepoint - 0xD800) << 10)
-                                 | (codepoint - 0xDC00)) + 0x10000, out);
-                    last_escaped_codepoint = -1;
-                } else {
-                    encode_utf8(last_escaped_codepoint, out);
-                    last_escaped_codepoint = codepoint;
-                }
-
-                i += 4;
-                continue;
-            }
-
-            encode_utf8(last_escaped_codepoint, out);
-            last_escaped_codepoint = -1;
-
-            if (ch == 'b') {
-                out += '\b';
-            } else if (ch == 'f') {
-                out += '\f';
-            } else if (ch == 'n') {
-                out += '\n';
-            } else if (ch == 'r') {
-                out += '\r';
-            } else if (ch == 't') {
-                out += '\t';
-            } else if (ch == '"' || ch == '\\' || ch == '/') {
-                out += ch;
-            } else {
-                return fail("invalid escape character " + esc(ch), string());
-            }
-        }
+      while (in_range(str[i], '0', '9'))
+        i++;
     }
 
-    /* parse_number()
-     *
-     * Parse a double.
-     */
-    Json parse_number() {
-        size_t start_pos = i;
+    // Exponent part
+    if (str[i] == 'e' || str[i] == 'E') {
+      i++;
 
-        if (str[i] == '-')
-            i++;
+      if (str[i] == '+' || str[i] == '-')
+        i++;
 
-        // Integer part
-        if (str[i] == '0') {
-            i++;
-            if (in_range(str[i], '0', '9'))
-                return fail("leading 0s not permitted in numbers");
-        } else if (in_range(str[i], '1', '9')) {
-            i++;
-            while (in_range(str[i], '0', '9'))
-                i++;
-        } else {
-            return fail("invalid " + esc(str[i]) + " in number");
-        }
+      if (!in_range(str[i], '0', '9'))
+        return fail("at least one digit required in exponent");
 
-        if (str[i] != '.' && str[i] != 'e' && str[i] != 'E'
-                && (i - start_pos) <= static_cast<size_t>(std::numeric_limits<int>::digits10)) {
-            // Safe C++ bans c_str() + offset; copy the digits out instead.
-            const string digits = str.substr(start_pos, i - start_pos);
-            return std::atoi(digits.c_str());
-        }
-
-        // Decimal part
-        if (str[i] == '.') {
-            i++;
-            if (!in_range(str[i], '0', '9'))
-                return fail("at least one digit required in fractional part");
-
-            while (in_range(str[i], '0', '9'))
-                i++;
-        }
-
-        // Exponent part
-        if (str[i] == 'e' || str[i] == 'E') {
-            i++;
-
-            if (str[i] == '+' || str[i] == '-')
-                i++;
-
-            if (!in_range(str[i], '0', '9'))
-                return fail("at least one digit required in exponent");
-
-            while (in_range(str[i], '0', '9'))
-                i++;
-        }
-
-        // strtod would stop at i anyway: the grammar above consumed exactly
-        // the text it accepts.
-        const string digits = str.substr(start_pos, i - start_pos);
-        return std::strtod(digits.c_str(), nullptr);
+      while (in_range(str[i], '0', '9'))
+        i++;
     }
 
-    /* expect(str, res)
-     *
-     * Expect that 'str' starts at the character that was just read. If it does, advance
-     * the input and return res. If not, flag an error.
-     */
-    Json expect(const string &expected, Json res) {
-        // Safe C++ rejects assert() (it passes __func__ and __LINE__ to
-        // __assert_rtn), so check by hand.
+    // strtod would stop at i anyway: the grammar above consumed exactly
+    // the text it accepts.
+    const string digits = str.substr(start_pos, i - start_pos);
+    return std::strtod(digits.c_str(), nullptr);
+  }
+
+  /* expect(str, res)
+   *
+   * Expect that 'str' starts at the character that was just read. If it does,
+   * advance the input and return res. If not, flag an error.
+   */
+  Json expect(const string &expected, Json res) {
+    // Safe C++ rejects assert() (it passes __func__ and __LINE__ to
+    // __assert_rtn), so check by hand.
 #ifndef NDEBUG
         if (i == 0)
             std::abort();
@@ -758,22 +762,17 @@ struct JsonParser final {
 }//namespace {
 
 Json Json::parse(const string &in, string &err, JsonParse strategy) {
-    JsonParser parser { in, 0, string(), false, strategy };
-    Json result = parser.parse_json(0);
+  JsonParser parser(in, err, strategy);
+  Json result = parser.parse_json(0);
 
-    // Check for any trailing garbage
-    parser.consume_garbage();
-    if (parser.failed) {
-        err = std::move(parser.err);
-        return Json();
-    }
-    if (parser.i != in.size()) {
-        Json r = parser.fail("unexpected trailing " + esc(in[parser.i]));
-        err = std::move(parser.err);
-        return r;
-    }
+  // Check for any trailing garbage
+  parser.consume_garbage();
+  if (parser.failed)
+    return Json();
+  if (parser.i != in.size())
+    return parser.fail("unexpected trailing " + esc(in[parser.i]));
 
-    return result;
+  return result;
 }
 
 // Documented in json11.hpp
@@ -781,22 +780,20 @@ vector<Json> Json::parse_multi(const string &in,
                                std::string::size_type &parser_stop_pos,
                                string &err,
                                JsonParse strategy) {
-    JsonParser parser { in, 0, string(), false, strategy };
-    parser_stop_pos = 0;
-    vector<Json> json_vec;
-    while (parser.i != in.size() && !parser.failed) {
-        json_vec.push_back(parser.parse_json(0));
-        if (parser.failed)
-            break;
-
-        // Check for another object
-        parser.consume_garbage();
-        if (parser.failed)
-            break;
-        parser_stop_pos = parser.i;
-    }
+  JsonParser parser(in, err, strategy);
+  parser_stop_pos = 0;
+  vector<Json> json_vec;
+  while (parser.i != in.size() && !parser.failed) {
+    json_vec.push_back(parser.parse_json(0));
     if (parser.failed)
-        err = std::move(parser.err);
+      break;
+
+    // Check for another object
+    parser.consume_garbage();
+    if (parser.failed)
+      break;
+    parser_stop_pos = parser.i;
+  }
     return json_vec;
 }
 

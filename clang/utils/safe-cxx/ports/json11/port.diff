@@ -1,5 +1,5 @@
 diff --git a/json11.cpp b/json11.cpp
-index 88024e9..e30820c 100644
+index 88024e9..3551e96 100644
 --- a/json11.cpp
 +++ b/json11.cpp
 @@ -25,6 +25,8 @@
@@ -94,7 +94,7 @@ index 88024e9..e30820c 100644
  Json::Json(const string &value)        : m_ptr(make_shared<JsonString>(value)) {}
  Json::Json(string &&value)             : m_ptr(make_shared<JsonString>(move(value))) {}
 +// Safe C++: constructing a string from a raw char* (strlen) is unchecked.
-+[[clang::suppress("safe-cxx")]]
++__unsafe
  Json::Json(const char * value)         : m_ptr(make_shared<JsonString>(value)) {}
  Json::Json(const Json::array &values)  : m_ptr(make_shared<JsonArray>(values)) {}
  Json::Json(Json::array &&values)       : m_ptr(make_shared<JsonArray>(move(values))) {}
@@ -129,21 +129,28 @@ index 88024e9..e30820c 100644
  }
  
  static inline bool in_range(long x, long lower, long upper) {
-@@ -348,9 +359,11 @@ struct JsonParser final {
+@@ -344,7 +355,9 @@ namespace {
+  *
+  * Object that tracks all state of an in-progress parse.
+  */
+-struct JsonParser final {
++// A view class: it borrows the input and the error string, which the Safe C++
++// checker tracks like a string_view (it cannot outlive either).
++struct [[gsl::Pointer]] JsonParser final {
  
      /* State
       */
--    const string &str;
-+    // Safe C++ bans reference fields, so the parser owns a copy of the input
-+    // and its own error string; callers copy err back out when the parse fails.
-+    const string str;
-     size_t i;
--    string &err;
-+    string err;
+@@ -354,6 +367,9 @@ struct JsonParser final {
      bool failed;
      const JsonParse strategy;
  
-@@ -482,7 +495,7 @@ struct JsonParser final {
++    JsonParser(const string &str, string &err, JsonParse strategy)
++        : str(str), i(0), err(err), failed(false), strategy(strategy) {}
++
+     /* fail(msg, err_ret = Json())
+      *
+      * Mark this parse as failed.
+@@ -482,7 +498,7 @@ struct JsonParser final {
          long last_escaped_codepoint = -1;
          while (true) {
              if (i == str.size())
@@ -152,7 +159,7 @@ index 88024e9..e30820c 100644
  
              char ch = str[i++];
  
-@@ -492,7 +505,7 @@ struct JsonParser final {
+@@ -492,7 +508,7 @@ struct JsonParser final {
              }
  
              if (in_range(ch, 0, 0x1f))
@@ -161,7 +168,7 @@ index 88024e9..e30820c 100644
  
              // The usual case: non-escaped characters
              if (ch != '\\') {
-@@ -504,7 +517,7 @@ struct JsonParser final {
+@@ -504,7 +520,7 @@ struct JsonParser final {
  
              // Handle escapes
              if (i == str.size())
@@ -170,7 +177,7 @@ index 88024e9..e30820c 100644
  
              ch = str[i++];
  
-@@ -515,15 +528,17 @@ struct JsonParser final {
+@@ -515,15 +531,17 @@ struct JsonParser final {
                  // relies on std::string returning the terminating NUL when
                  // accessing str[length]. Checking here reduces brittleness.
                  if (esc.length() < 4) {
@@ -191,7 +198,7 @@ index 88024e9..e30820c 100644
  
                  // JSON specifies that characters outside the BMP shall be encoded as a pair
                  // of 4-hex-digit \u escapes encoding their surrogate pair components. Check
-@@ -561,7 +576,7 @@ struct JsonParser final {
+@@ -561,7 +579,7 @@ struct JsonParser final {
              } else if (ch == '"' || ch == '\\' || ch == '/') {
                  out += ch;
              } else {
@@ -200,7 +207,7 @@ index 88024e9..e30820c 100644
              }
          }
      }
-@@ -591,7 +606,9 @@ struct JsonParser final {
+@@ -591,7 +609,9 @@ struct JsonParser final {
  
          if (str[i] != '.' && str[i] != 'e' && str[i] != 'E'
                  && (i - start_pos) <= static_cast<size_t>(std::numeric_limits<int>::digits10)) {
@@ -211,7 +218,7 @@ index 88024e9..e30820c 100644
          }
  
          // Decimal part
-@@ -618,7 +635,10 @@ struct JsonParser final {
+@@ -618,7 +638,10 @@ struct JsonParser final {
                  i++;
          }
  
@@ -223,7 +230,7 @@ index 88024e9..e30820c 100644
      }
  
      /* expect(str, res)
-@@ -627,7 +647,12 @@ struct JsonParser final {
+@@ -627,7 +650,12 @@ struct JsonParser final {
       * the input and return res. If not, flag an error.
       */
      Json expect(const string &expected, Json res) {
@@ -237,7 +244,7 @@ index 88024e9..e30820c 100644
          i--;
          if (str.compare(i, expected.length(), expected) == 0) {
              i += expected.length();
-@@ -673,11 +698,14 @@ struct JsonParser final {
+@@ -673,11 +701,14 @@ struct JsonParser final {
              if (ch == '}')
                  return data;
  
@@ -253,50 +260,25 @@ index 88024e9..e30820c 100644
                  if (failed)
                      return Json();
  
-@@ -730,15 +758,20 @@ struct JsonParser final {
+@@ -730,7 +761,7 @@ struct JsonParser final {
  }//namespace {
  
  Json Json::parse(const string &in, string &err, JsonParse strategy) {
 -    JsonParser parser { in, 0, err, false, strategy };
-+    JsonParser parser { in, 0, string(), false, strategy };
++    JsonParser parser(in, err, strategy);
      Json result = parser.parse_json(0);
  
      // Check for any trailing garbage
-     parser.consume_garbage();
--    if (parser.failed)
-+    if (parser.failed) {
-+        err = std::move(parser.err);
-         return Json();
--    if (parser.i != in.size())
--        return parser.fail("unexpected trailing " + esc(in[parser.i]));
-+    }
-+    if (parser.i != in.size()) {
-+        Json r = parser.fail("unexpected trailing " + esc(in[parser.i]));
-+        err = std::move(parser.err);
-+        return r;
-+    }
- 
-     return result;
- }
-@@ -748,7 +781,7 @@ vector<Json> Json::parse_multi(const string &in,
+@@ -748,7 +779,7 @@ vector<Json> Json::parse_multi(const string &in,
                                 std::string::size_type &parser_stop_pos,
                                 string &err,
                                 JsonParse strategy) {
 -    JsonParser parser { in, 0, err, false, strategy };
-+    JsonParser parser { in, 0, string(), false, strategy };
++    JsonParser parser(in, err, strategy);
      parser_stop_pos = 0;
      vector<Json> json_vec;
      while (parser.i != in.size() && !parser.failed) {
-@@ -762,6 +795,8 @@ vector<Json> Json::parse_multi(const string &in,
-             break;
-         parser_stop_pos = parser.i;
-     }
-+    if (parser.failed)
-+        err = std::move(parser.err);
-     return json_vec;
- }
- 
-@@ -777,8 +812,7 @@ bool Json::has_shape(const shape & types, string & err) const {
+@@ -777,8 +808,7 @@ bool Json::has_shape(const shape & types, string & err) const {
  
      const auto& obj_items = object_items();
      for (auto & item : types) {
@@ -307,19 +289,31 @@ index 88024e9..e30820c 100644
              return false;
          }
 diff --git a/json11.hpp b/json11.hpp
-index 0c47d05..1e95ea0 100644
+index 0c47d05..99896ab 100644
 --- a/json11.hpp
 +++ b/json11.hpp
-@@ -164,6 +164,8 @@ public:
+@@ -68,6 +68,11 @@
+     #endif
+ #endif
+ 
++// __unsafe is predefined under -fsafe-cxx; to other compilers it is nothing.
++#ifndef __SAFE_CXX__
++#define __unsafe
++#endif
++
+ namespace json11 {
+ 
+ enum JsonParse {
+@@ -164,6 +169,8 @@ public:
      static Json parse(const std::string & in,
                        std::string & err,
                        JsonParse strategy = JsonParse::STANDARD);
 +    // Safe C++: constructing a string from a raw char* (strlen) is unchecked.
-+    [[clang::suppress("safe-cxx")]]
++    __unsafe
      static Json parse(const char * in,
                        std::string & err,
                        JsonParse strategy = JsonParse::STANDARD) {
-@@ -205,7 +207,7 @@ public:
+@@ -205,7 +212,7 @@ public:
      bool has_shape(const shape & types, std::string & err) const;
  
  private:
@@ -328,7 +322,7 @@ index 0c47d05..1e95ea0 100644
  };
  
  // Internal class hierarchy - JsonValue objects are not exposed to users of this API.
-@@ -226,7 +228,7 @@ protected:
+@@ -226,7 +233,7 @@ protected:
      virtual const Json &operator[](size_t i) const;
      virtual const Json::object &object_items() const;
      virtual const Json &operator[](const std::string &key) const;

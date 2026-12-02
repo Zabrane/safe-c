@@ -68,6 +68,11 @@
     #endif
 #endif
 
+// __unsafe is predefined under -fsafe-cxx; to other compilers it is nothing.
+#ifndef __SAFE_CXX__
+#define __unsafe
+#endif
+
 namespace json11 {
 
 enum JsonParse {
@@ -165,16 +170,14 @@ public:
                       std::string & err,
                       JsonParse strategy = JsonParse::STANDARD);
     // Safe C++: constructing a string from a raw char* (strlen) is unchecked.
-    [[clang::suppress("safe-cxx")]]
-    static Json parse(const char * in,
-                      std::string & err,
-                      JsonParse strategy = JsonParse::STANDARD) {
-        if (in) {
-            return parse(std::string(in), err, strategy);
-        } else {
-            err = "null input";
-            return nullptr;
-        }
+    __unsafe static Json parse(const char *in, std::string &err,
+                               JsonParse strategy = JsonParse::STANDARD) {
+      if (in) {
+        return parse(std::string(in), err, strategy);
+      } else {
+        err = "null input";
+        return nullptr;
+      }
     }
     // Parse multiple objects, concatenated or separated by whitespace
     static std::vector<Json> parse_multi(

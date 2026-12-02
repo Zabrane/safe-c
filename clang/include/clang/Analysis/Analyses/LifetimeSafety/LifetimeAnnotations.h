@@ -170,6 +170,10 @@ bool isSafeCXXElementAccessor(const CXXMethodDecl &MD);
 // but never guessing a narrower source). The body is checked against it.
 bool safeCXXElidedLifetimeBound(const FunctionDecl *FD);
 
+// Safe C++: a class of our own marked [[gsl::Pointer]], which may hold
+// references and views and is tracked like a string_view.
+bool isSafeCXXViewClass(const CXXRecordDecl *RD);
+
 // Returns true if the function destroys its first argument
 // (e.g., destructors via implicit 'this', std::destroy_at).
 bool destructsFirstArg(const FunctionDecl &FD);

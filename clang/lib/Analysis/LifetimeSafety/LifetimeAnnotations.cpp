@@ -165,8 +165,19 @@ bool implicitObjectParamIsLifetimeBound(const FunctionDecl *FD) {
   return isNormalAssignmentOperator(FD);
 }
 
+bool isSafeCXXViewClass(const CXXRecordDecl *RD) {
+  return RD && RD->getASTContext().getLangOpts().SafeCXX &&
+         RD->hasAttr<PointerAttr>() && !isInStlNamespace(RD);
+}
+
 bool paramIsLifetimeBound(const ParmVarDecl &PVD) {
   if (PVD.hasAttr<LifetimeBoundAttr>())
+    return true;
+  // Safe C++: a view class ([[gsl::Pointer]]) borrows every reference, view
+  // and pointer its constructor is given.
+  if (const auto *Ctor = dyn_cast<CXXConstructorDecl>(PVD.getDeclContext());
+      Ctor && isSafeCXXViewClass(Ctor->getParent()) &&
+      canCarryBorrow(PVD.getType()))
     return true;
   if (canCarryBorrow(PVD.getType()))
     if (const auto *FD = dyn_cast<FunctionDecl>(PVD.getDeclContext());

@@ -859,6 +859,15 @@ public:
     return true;
   }
 
+  // A view class is built by its constructor, which says what it borrows.
+  bool VisitInitListExpr(InitListExpr *E) {
+    if (const auto *RD = E->getType()->getAsCXXRecordDecl();
+        RD && lifetimes::isSafeCXXViewClass(RD))
+      ban(S, E->getBeginLoc(), "building a view class without its constructor",
+          "give the class a constructor taking what it borrows");
+    return true;
+  }
+
   bool VisitVAArgExpr(VAArgExpr *E) {
     ban(S, E->getBeginLoc(), "va_arg", "use a variadic template");
     return true;
@@ -1698,7 +1707,7 @@ void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
     if (StringRef Bad = disallowedStdType(T); !Bad.empty())
       ban(S, F->getLocation(), ("std::" + Bad.str()).c_str(),
           "it is not on the Safe C++ library list yet");
-    if (containsBorrow(T))
+    if (containsBorrow(T) && !lifetimes::isSafeCXXViewClass(RD))
       // A borrow stored in an object outlives anything the analysis can
       // follow. Owning types and indices can be stored.
       ban(S, F->getLocation(),
@@ -1733,3 +1742,5 @@ void clang::SafeCXXCheckVar(Sema &S, const VarDecl *VD) {
   ban(S, VD->getLocation(), "a mutable global or static variable",
       "pass it as a parameter, or make it const");
 }
+
+bool clang::SafeCXXIsUnsafeFunction(const Decl *D) { return isSuppressed(D); }

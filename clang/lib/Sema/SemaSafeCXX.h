@@ -27,6 +27,9 @@ class VarDecl;
 /// A Safe C++ error. These leave the AST valid, so the analyses keep running
 /// after one and the first build shows every error.
 bool isSafeCXXDiag(unsigned DiagID);
+/// A function marked __unsafe ([[clang::suppress("safe-cxx")]]): its body is
+/// not checked; its callers are, against its signature.
+bool SafeCXXIsUnsafeFunction(const Decl *D);
 /// Makes every lifetime-safety finding a hard error.
 void SafeCXXInitialize(Sema &S);
 /// Bans and the use-after-move check for one function body.

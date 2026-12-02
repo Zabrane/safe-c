@@ -6,19 +6,19 @@ ported to `-fsafe-cxx`. `json11.cpp` and `json11.hpp` are the port; `port.diff` 
 
 | | |
 |---|---|
-| Lines changed | 4.4% (81 added, 45 removed) |
+| Lines changed | 4.0% (78 added, 41 removed) |
 | Public API | unchanged |
-| Suppressions | 2: `Json(const char*)` and `Json::parse(const char*)` build a string from a raw pointer, which needs `strlen` |
+| `__unsafe` | 2: `Json(const char*)` and `Json::parse(const char*)` build a string from a raw pointer, which needs `strlen` |
 | json11's own tests | pass (safe `json11.o` linked with the plain-built `test.cpp`) |
 | 20,000 mutated documents, original vs port | identical output |
-| Parse speed, 5 MB document, `-O2` | 54 ms vs 52 ms plain (within run-to-run noise) |
+| Parse speed, 5 MB document, `-O2` | 54 ms vs 52 ms plain (within run-to-run noise), measured when the parser still copied its input |
 
 What changed, by rule:
 
 | Rule | Change |
 |---|---|
 | A raw pointer into a C library function | `snprintf` into a buffer became `ostringstream` and `to_string`; `strtol`/`atoi`/`strtod` read a `substr` copy |
-| A field holding a reference | the parser keeps its own copy of the input |
+| A field holding a reference | the parser is a view class (`[[gsl::Pointer]]`) with a constructor, so it keeps its references and the checker tracks it like a `string_view` |
 | Changing an object shared through `shared_ptr` | the value pointer became `shared_ptr<const JsonValue>` |
 | A `static_cast` down a class hierarchy | `dynamic_cast` |
 | A map iterator used directly | `contains` and `at` |
