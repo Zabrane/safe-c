@@ -114,7 +114,8 @@ iterator after `erase`), use after `std::move`, overlapping arguments, null smar
 It is experimental. The core borrow rules are proven in Lean ([safe-c-lean/SafeCxx](safe-c-lean/SafeCxx)); thirteen blind
 attack rounds and an API generator that builds about 4,800 programs per run have found and closed every hole so far, and the
 attacks continue until rounds come back clean. [json11](clang/utils/safe-cxx/ports/json11), a C++ JSON parser, ports with 4.3% of
-its lines changed and passes its own tests. Checking (`safec++ -fsyntax-only`) works anywhere; a built program's bounds checks are
+its lines changed and passes its own tests; [argparse](clang/utils/safe-cxx/ports/argparse) ports with 25% changed, 4 `__unsafe`
+functions and identical output, and the port found 172 real hazards in it. To try it: [the Safe C++ guide](safe-c-docs/safe-cxx.md). Checking (`safec++ -fsyntax-only`) works anywhere; a built program's bounds checks are
 libc++'s, so building needs libc++ (the macOS default, or `-stdlib=libc++`). These are refused:
 
 | Refused | Use instead |
@@ -123,7 +124,7 @@ libc++'s, so building needs libc++ (the macOS default, or `-stdlib=libc++`). The
 | `reinterpret_cast`, `const_cast`, C-style pointer casts, `static_cast` down a class hierarchy | `dynamic_cast`, `std::bit_cast` on plain data |
 | Pointer arithmetic, `&`, indexing a raw pointer or C array | references, `std::array`, `std::vector`, `std::span` |
 | Unions, `mutable` | `std::variant`; const methods that change nothing |
-| A field, local or return value of a class that holds a borrow (`tuple<int&>`, `optional<string_view>`, `vector<string_view>`), `std::any` | an owning type, or the reference or view in a variable of its own |
+| A field, local or return value of a class that holds a borrow (`tuple<int&>`, `optional<string_view>`, `vector<string_view>`), or a `std::function` or `std::any` holding one | an owning type, or the reference or view in a variable of its own |
 | A lambda that borrows and can outlive the call | capture by value, or pass it straight to a standard algorithm |
 | Changing an object through `std::shared_ptr<T>` | `std::shared_ptr<const T>`, or one owner |
 | Dereferencing or stepping a map, set, list or deque iterator by hand | `at()`, `contains()`, a range-for loop, a standard algorithm |
