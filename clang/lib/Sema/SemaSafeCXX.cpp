@@ -41,47 +41,57 @@
 
 using namespace clang;
 
+// Lifetime-safety findings Safe C++ makes into errors.
+static const unsigned SafeCXXFindings[] = {
+    diag::warn_lifetime_safety_use_after_scope,
+    diag::warn_lifetime_safety_use_after_scope_moved,
+    diag::warn_lifetime_safety_use_after_free,
+    diag::warn_lifetime_safety_return_stack_addr,
+    diag::warn_lifetime_safety_return_stack_addr_moved,
+    diag::warn_lifetime_safety_invalidation,
+    diag::warn_lifetime_safety_invalidated_field,
+    diag::warn_lifetime_safety_invalidated_global,
+    diag::warn_lifetime_safety_dangling_field,
+    diag::warn_lifetime_safety_dangling_field_moved,
+    diag::warn_lifetime_safety_dangling_field_lambda_capture,
+    diag::warn_lifetime_safety_dangling_global,
+    diag::warn_lifetime_safety_dangling_global_moved,
+    diag::warn_lifetime_safety_dangling_global_in_main,
+    diag::warn_lifetime_safety_capture_by_violation,
+    diag::warn_lifetime_safety_noescape_escapes,
+    diag::warn_lifetime_safety_field_origin_escape,
+    diag::warn_lifetime_safety_destructor_use_after_scope,
+    diag::warn_lifetime_safety_destructor_use_after_invalidation,
+    // A result that borrows from a parameter the declaration does not name.
+    diag::warn_lifetime_safety_intra_tu_param_suggestion,
+    diag::warn_lifetime_safety_cross_tu_param_suggestion,
+    diag::warn_lifetime_safety_intra_tu_this_suggestion,
+    diag::warn_lifetime_safety_cross_tu_this_suggestion,
+    // The older statement-level checks catch some cases first.
+    diag::warn_ret_stack_addr_ref,
+    diag::warn_ret_local_temp_addr_ref,
+    diag::warn_dangling_variable,
+    diag::warn_dangling_member,
+};
+
+bool clang::isSafeCXXDiag(unsigned ID) {
+  return ID == diag::err_safe_cxx_banned ||
+         ID == diag::err_safe_cxx_unchecked_pointer_arg ||
+         ID == diag::err_safe_cxx_use_after_move ||
+         llvm::is_contained(SafeCXXFindings, ID);
+}
+
 void clang::SafeCXXInitialize(Sema &S) {
   // Set as user mappings after the command line is processed, so -Wno-...
   // cannot turn a finding back into a warning or off.
   // Left out on purpose: lifetimebound_violation, inapplicable and misplaced
   // lifetimebound only flag annotations that claim more than the body does,
   // which errs on the safe side.
-  static const unsigned IDs[] = {
-      diag::warn_lifetime_safety_use_after_scope,
-      diag::warn_lifetime_safety_use_after_scope_moved,
-      diag::warn_lifetime_safety_use_after_free,
-      diag::warn_lifetime_safety_return_stack_addr,
-      diag::warn_lifetime_safety_return_stack_addr_moved,
-      diag::warn_lifetime_safety_invalidation,
-      diag::warn_lifetime_safety_invalidated_field,
-      diag::warn_lifetime_safety_invalidated_global,
-      diag::warn_lifetime_safety_dangling_field,
-      diag::warn_lifetime_safety_dangling_field_moved,
-      diag::warn_lifetime_safety_dangling_field_lambda_capture,
-      diag::warn_lifetime_safety_dangling_global,
-      diag::warn_lifetime_safety_dangling_global_moved,
-      diag::warn_lifetime_safety_dangling_global_in_main,
-      diag::warn_lifetime_safety_capture_by_violation,
-      diag::warn_lifetime_safety_noescape_escapes,
-      diag::warn_lifetime_safety_field_origin_escape,
-      diag::warn_lifetime_safety_destructor_use_after_scope,
-      diag::warn_lifetime_safety_destructor_use_after_invalidation,
-      // A result that borrows from a parameter the declaration does not name.
-      diag::warn_lifetime_safety_intra_tu_param_suggestion,
-      diag::warn_lifetime_safety_cross_tu_param_suggestion,
-      diag::warn_lifetime_safety_intra_tu_this_suggestion,
-      diag::warn_lifetime_safety_cross_tu_this_suggestion,
-      // The older statement-level checks catch some cases first.
-      diag::warn_ret_stack_addr_ref,
-      diag::warn_ret_local_temp_addr_ref,
-      diag::warn_dangling_variable,
-      diag::warn_dangling_member,
-  };
+
   DiagnosticsEngine &D = S.getDiagnostics();
   // -w drops warnings even when they are mapped to errors.
   D.setIgnoreAllWarnings(false);
-  for (unsigned ID : IDs)
+  for (unsigned ID : SafeCXXFindings)
     D.setSeverity(ID, diag::Severity::Error, SourceLocation());
   // Undefining or redefining the predefined hardening macros turns bounds
   // checks off.
@@ -150,8 +160,11 @@ static bool isStdMethod(const CXXMethodDecl *MD, StringRef Name) {
 // c_str(), both NUL-terminated.
 static bool isTerminatedString(const Expr *E) {
   E = E->IgnoreParenImpCasts();
-  if (isa<StringLiteral>(E))
+  if (isa<StringLiteral, PredefinedExpr>(E))
     return true;
+  if (const auto *CO = dyn_cast<ConditionalOperator>(E))
+    return isTerminatedString(CO->getTrueExpr()) &&
+           isTerminatedString(CO->getFalseExpr());
   if (const auto *MC = dyn_cast<CXXMemberCallExpr>(E))
     return isStdMethod(MC->getMethodDecl(), "c_str") ||
            isStdMethod(MC->getMethodDecl(), "what");
@@ -296,9 +309,13 @@ static bool runsUserDestructor(QualType T, unsigned Depth = 0) {
           return true;
     return false;
   }
+  // An empty body ({}) runs no code of its own.
   if (const CXXDestructorDecl *D = RD->getDestructor();
-      D && D->isUserProvided())
-    return true;
+      D && D->isUserProvided()) {
+    const auto *Body = dyn_cast_or_null<CompoundStmt>(D->getBody());
+    if (!Body || !Body->body_empty())
+      return true;
+  }
   for (const FieldDecl *F : RD->fields())
     if (runsUserDestructor(F->getType(), Depth + 1))
       return true;
@@ -655,12 +672,18 @@ public:
         OC->getNumArgs() == 0)
       return true;
     QualType Written = OC->getArg(0)->IgnoreParenImpCasts()->getType();
-    if (stdRecordName(Written) != "unique_ptr" || !Written.isConstQualified())
+    StringRef N = stdRecordName(Written);
+    bool Shared = N == "shared_ptr";
+    if (!Shared && (N != "unique_ptr" || !Written.isConstQualified()))
       return true;
+    // A const method changes nothing.
     if (const auto *MD = dyn_cast<CXXMethodDecl>(ME->getMemberDecl());
         MD && MD->isConst())
       return true;
-    checkConstOwnerAccess(Written, ME->getBeginLoc());
+    if (Shared)
+      checkSharedAccess(Written, ME->getBeginLoc());
+    else
+      checkConstOwnerAccess(Written, ME->getBeginLoc());
     return true;
   }
 
@@ -885,8 +908,8 @@ public:
       if ((N == "unique_ptr" || N == "shared_ptr") &&
           OC->getOperator() == OO_Subscript)
         ban(S, Loc, "indexing a smart pointer to an array", "use std::vector");
-      if (N == "shared_ptr" &&
-          (OC->getOperator() == OO_Star || OC->getOperator() == OO_Arrow))
+      // operator-> is checked where its member is used (VisitMemberExpr).
+      if (N == "shared_ptr" && OC->getOperator() == OO_Star)
         checkSharedAccess(Obj, Loc);
       // operator-> is checked where its member is used (VisitMemberExpr).
       QualType Written = OC->getArg(0)->IgnoreParenImpCasts()->getType();
@@ -907,8 +930,11 @@ public:
       }
     // An unchecked library function trusts a raw pointer to be as long as it
     // needs. Only pointers that carry their own end are let through.
-    bool HasLength = llvm::any_of(FD->parameters(), [](const ParmVarDecl *P) {
-      return P->getType()->isIntegerType();
+    // A length is a size_t-like parameter; an int (strtol's base) is not.
+    bool HasLength = llvm::any_of(FD->parameters(), [&](const ParmVarDecl *P) {
+      QualType T = P->getType();
+      return T->isUnsignedIntegerType() &&
+             Ctx.getTypeSize(T) >= Ctx.getTypeSize(Ctx.getSizeType());
     });
     for (unsigned I = 0; I < Args.size(); ++I) {
       const Expr *Arg = Args[I];
@@ -1007,6 +1033,18 @@ class MoveChecker {
   }
 
   void collect(const Stmt *St) {
+    // A variable declared in a loop is a new object on each iteration.
+    if (const auto *DS = dyn_cast<DeclStmt>(St)) {
+      for (const Decl *D : DS->decls())
+        if (const auto *VD = dyn_cast<VarDecl>(D);
+            VD && VD->isLocalVarDecl() && !VD->getType()->isReferenceType()) {
+          auto [It, New] = Index.try_emplace(VD, Vars.size());
+          if (New)
+            Vars.push_back(VD);
+          Revives[St] = It->second;
+        }
+      return;
+    }
     if (const auto *CE = dyn_cast<CallExpr>(St)) {
       const FunctionDecl *FD = CE->getDirectCallee();
       if (FD && FD->isInStdNamespace() && FD->getIdentifier() &&

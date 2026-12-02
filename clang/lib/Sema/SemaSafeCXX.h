@@ -22,6 +22,9 @@ class Decl;
 class Sema;
 class VarDecl;
 
+/// A Safe C++ error. These leave the AST valid, so the analyses keep running
+/// after one and the first build shows every error.
+bool isSafeCXXDiag(unsigned DiagID);
 /// Makes every lifetime-safety finding a hard error.
 void SafeCXXInitialize(Sema &S);
 /// Bans and the use-after-move check for one function body.

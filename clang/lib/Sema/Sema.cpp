@@ -2265,7 +2265,7 @@ bool Sema::hasUncompilableErrorOccurred() const {
   // AST valid. When they are the only errors, analyses keep running, so the
   // first Safe C error does not hide the rest.
   if (getDiagnostics().hasUncompilableErrorOccurred() &&
-      !(getLangOpts().SafeC &&
+      !((getLangOpts().SafeC || getLangOpts().SafeCXX) &&
         getDiagnostics().getNumErrors() == NumSafeCSafetyErrors))
     return true;
   auto *FD = dyn_cast<FunctionDecl>(CurContext);
