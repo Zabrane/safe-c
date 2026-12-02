@@ -222,11 +222,16 @@ You can try it on one file and walk away at any point: nothing about the code lo
 - **Most of what it turns on is advice C teams already follow**: no `gets` or `strcpy`, literal format strings,
   `-Wthread-safety`, nullability checks, bounds-checked buffers, trapping instead of undefined behavior on integer
   errors. Safe C makes them errors that no flag or pragma can turn off.
-- **The new part is the annotations** (`_Owned`, `__counted_by`, `_Nullable`, ...), and that is the only risk. They
-  are macros from one header, [`safec.h`](clang/lib/Headers/safec.h): with GCC, a stock Clang or MSVC they compile to
-  nothing or to the plain attribute they stand for, so the file still builds everywhere (except `_Take`, which needs
-  GNU C).
-- **Check without building**: run `safecc -fsyntax-only file.c` in CI and keep building with the compiler you use
+- **Clang's annotations: no risk.** `_Nullable`, `__counted_by` and the other bounds annotations,
+  `_Guarded_by` and the other thread-safety attributes, and `_Noescape` are Clang's own. Apple and Google build
+  them and use them (Apple's `-fbounds-safety`, `counted_by` in the Linux kernel, Clang's thread-safety analysis),
+  and they keep working in any Clang without Safe C. Every C codebase should adopt them: the code is strictly safer.
+- **Safe C's annotations: the one real risk.** `_Owned`, `_Take`, `_Static`, `_Unchecked`, `struct _View`,
+  `_Tagged_by`, `_Send`, `_Until_next_call`, `__unsafe` and the rest are read only by Safe C, and they may change,
+  or the project may stop. They are macros from one header, [`safec.h`](clang/lib/Headers/safec.h): with GCC, a
+  stock Clang or MSVC they compile to nothing, so the file still builds everywhere (except `_Take`, which needs
+  GNU C). [Which annotations are which](safe-c-docs/status.md#which-annotations-mean-something-without-safe-c).
+- **Check without building: no risk.** Run `safecc -fsyntax-only file.c` in CI and keep building with the compiler you use
   today. That enforces ownership, borrows, nulls and races; the run-time bounds checks need a `safecc` build.
 - **Code that is not ready** goes in `__unsafe { }`, or its header gets `#pragma clang safe_c legacy`: one searchable
   line per trusted header.
