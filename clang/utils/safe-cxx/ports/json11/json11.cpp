@@ -244,13 +244,15 @@ struct Statics {
 };
 
 static const Statics & statics() {
-    static const Statics s {};
-    return s;
+  // Destroyed at exit through shared_ptr<JsonValue>, whose dynamic types
+  // all have defaulted destructors: audited, so __unsafe.
+  __unsafe static const Statics s{};
+  return s;
 }
 
 static const Json & static_null() {
     // This has to be separate, not in Statics, because Json() accesses statics().null.
-    static const Json json_null;
+    __unsafe static const Json json_null;
     return json_null;
 }
 
@@ -664,7 +666,7 @@ struct [[gsl::Pointer]] JsonParser final {
         } else {
             return fail("parse error: expected " + expected + ", got " + str.substr(i, expected.length()));
         }
-    }
+  }
 
     /* parse_json()
      *

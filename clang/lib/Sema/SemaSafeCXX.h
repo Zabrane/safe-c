@@ -38,6 +38,8 @@ void SafeCXXCheckFunction(Sema &S, const Decl *D, AnalysisDeclContext &AC);
 void SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD);
 /// A default member initializer, which runs in every constructor.
 void SafeCXXCheckFieldInit(Sema &S, const FieldDecl *Field, const Expr *Init);
+/// A global whose initializer is not constant (after clang has decided).
+void SafeCXXCheckGlobalInit(Sema &S, const VarDecl *VD);
 /// Mutable globals and statics.
 void SafeCXXCheckVar(Sema &S, const VarDecl *VD);
 } // namespace clang

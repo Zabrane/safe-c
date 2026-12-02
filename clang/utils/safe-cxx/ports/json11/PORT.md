@@ -6,9 +6,9 @@ ported to `-fsafe-cxx`. `json11.cpp` and `json11.hpp` are the port; `port.diff` 
 
 | | |
 |---|---|
-| Lines changed | 4.0% (78 added, 41 removed) |
+| Lines changed | 4.2% (82 added, 43 removed) |
 | Public API | unchanged |
-| `__unsafe` | 2: `Json(const char*)` and `Json::parse(const char*)` build a string from a raw pointer, which needs `strlen` |
+| `__unsafe` | 4: `Json(const char*)` and `Json::parse(const char*)` build a string from a raw pointer, which needs `strlen`; two singleton statics are destroyed at exit through `shared_ptr<JsonValue>`, which the checker cannot see through (all their destructors are defaulted) |
 | json11's own tests | pass (safe `json11.o` linked with the plain-built `test.cpp`) |
 | 20,000 mutated documents, original vs port | identical output (run on the earlier version that copied its input) |
 | Parse speed, 5 MB document, `-O2` | 54 ms vs 52 ms plain (within run-to-run noise), measured when the parser still copied its input |

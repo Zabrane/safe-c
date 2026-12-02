@@ -311,6 +311,36 @@ static bool isMutableBorrowRef(QualType T) {
 // Whether destroying a T runs user code (a destructor of a class that is
 // not the standard library's), which at exit may read statics already
 // destroyed.
+// What a static may hold: a trivially destructible value, or a string or
+// library container of those. Anything else (a smart pointer, tuple,
+// variant, deleter, a class of our own) can run user code when statics are
+// destroyed, through dispatch the checker cannot follow.
+static bool isPlainStaticType(QualType T, unsigned Depth = 0) {
+  if (Depth > 8)
+    return false;
+  T = T.getCanonicalType();
+  if (const auto *AT = dyn_cast<ArrayType>(T.getTypePtr()))
+    return isPlainStaticType(AT->getElementType(), Depth + 1);
+  if (!T.isDestructedType())
+    return true;
+  static const llvm::StringSet<> Containers = {
+      "basic_string",  "vector",    "array",       "map",
+      "set",           "multimap",  "multiset",    "unordered_map",
+      "unordered_set", "deque",     "list",        "optional",
+      "pair",          "allocator", "char_traits", "less",
+      "greater",       "hash",      "equal_to"};
+  StringRef N = stdRecordName(T);
+  if (N.empty() || !Containers.contains(N))
+    return false;
+  if (const auto *CTSD =
+          dyn_cast<ClassTemplateSpecializationDecl>(T->getAsCXXRecordDecl()))
+    for (const TemplateArgument &A : CTSD->getTemplateArgs().asArray())
+      if (A.getKind() == TemplateArgument::Type &&
+          !isPlainStaticType(A.getAsType(), Depth + 1))
+        return false;
+  return true;
+}
+
 static bool runsUserDestructor(QualType T, unsigned Depth = 0) {
   if (Depth > 8)
     return true;
@@ -1053,6 +1083,25 @@ public:
       E = EWC->getSubExpr()->IgnoreImplicit();
     return E;
   }
+  // s[i] read as a value is fine; any other use of a non-const s[i] can write
+  // s[s.size()], the terminator c_str() relies on.
+  llvm::SmallPtrSet<const Expr *, 8> ReadSubscripts;
+  bool VisitImplicitCastExpr(ImplicitCastExpr *E) {
+    if (E->getCastKind() == CK_LValueToRValue)
+      ReadSubscripts.insert(E->getSubExpr()->IgnoreParens());
+    return true;
+  }
+  void checkStringSubscript(const CXXOperatorCallExpr *OC) {
+    if (OC->getOperator() != OO_Subscript || OC->getNumArgs() != 2 ||
+        stdRecordName(OC->getArg(0)->getType()) != "basic_string" ||
+        ReadSubscripts.contains(OC))
+      return;
+    if (const auto *MD = dyn_cast_or_null<CXXMethodDecl>(OC->getDirectCallee());
+        MD && !MD->isConst())
+      ban(S, OC->getBeginLoc(), "writing a std::string through []",
+          "s[s.size()] is its terminator; write with at(), which checks");
+  }
+
   bool VisitCompoundStmt(CompoundStmt *CS) {
     for (const Stmt *St : CS->body())
       if (const auto *E = dyn_cast<Expr>(St))
@@ -1143,7 +1192,8 @@ public:
         Obj = MC->getObjectType();
       else if (const auto *CE = dyn_cast_or_null<CXXConstructExpr>(CurCall))
         Obj = CE->getType();
-      StringRef N = stdRecordName(Obj.isNull() ? QualType() : Obj);
+      // A static member (char_traits<char>::length) has no object.
+      StringRef N = Obj.isNull() ? StringRef() : stdRecordName(Obj);
       if (Obj.isNull() || N.empty())
         N = stdRecordName(MD->getParent());
       // std::ranges algorithms are objects (libc++: std::ranges::__sort with
@@ -1312,6 +1362,18 @@ public:
               "pass the container member it ranges over");
           break;
         }
+    // The format decides what printf reads; only a literal can be checked.
+    if (FD->getIdentifier()) {
+      StringRef FN = FD->getName();
+      int Fmt = (FN == "printf" || FN == "vprintf")                        ? 0
+                : (FN == "fprintf" || FN == "vfprintf" || FN == "dprintf") ? 1
+                                                                           : -1;
+      if (Fmt >= 0 && (unsigned)Fmt < Args.size() &&
+          !isa<StringLiteral>(Args[Fmt]->IgnoreParenImpCasts()))
+        ban(S, Args[Fmt]->getBeginLoc(),
+            "a printf format that is not a literal",
+            "write the format as a string literal and pass text with %s");
+    }
     // A reference_wrapper is a reference the checker cannot follow through
     // std::invoke, std::bind or a container.
     if (inStd(FD) && FD->getIdentifier() &&
@@ -1413,7 +1475,7 @@ public:
     // A length is a size_t-like parameter; an int (strtol's base) is not.
     bool HasLength = llvm::any_of(FD->parameters(), [&](const ParmVarDecl *P) {
       QualType T = P->getType();
-      return T->isUnsignedIntegerType() &&
+      return T->isIntegerType() &&
              Ctx.getTypeSize(T) >= Ctx.getTypeSize(Ctx.getSizeType());
     });
     for (unsigned I = 0; I < Args.size(); ++I) {
@@ -1453,6 +1515,8 @@ public:
     if (const auto *OC = dyn_cast<CXXOperatorCallExpr>(CE);
         OC && OC->getOperator() == OO_Equal && OC->getNumArgs() == 2)
       checkViewFieldAssign(OC->getArg(0), OC->getOperatorLoc());
+    if (const auto *OC = dyn_cast<CXXOperatorCallExpr>(CE))
+      checkStringSubscript(OC);
     const FunctionDecl *FD = CE->getDirectCallee();
     if (!FD) {
       // A call through a function pointer or a member pointer is invisible
@@ -2071,6 +2135,23 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
           "iterator",
           "return the reference, view or iterator itself, or an owning value");
   }
+  // Every scalar field is set by every constructor (a default member
+  // initializer, or a member initializer): a heap object is not zeroed.
+  if (const auto *Ctor = dyn_cast<CXXConstructorDecl>(D);
+      Ctor && Ctor->isUserProvided() && !Ctor->isDelegatingConstructor()) {
+    llvm::SmallPtrSet<const FieldDecl *, 8> Set;
+    for (const CXXCtorInitializer *I : Ctor->inits())
+      if (I->isWritten() && I->getMember())
+        Set.insert(I->getMember());
+    for (const FieldDecl *F : Ctor->getParent()->fields())
+      if (F->getType()->isScalarType() && !F->hasInClassInitializer() &&
+          !Set.contains(F))
+        ban(S, Ctor->getLocation(),
+            ("a constructor that leaves '" + F->getName().str() + "' unset")
+                .c_str(),
+            "give the field a default (int n = 0;) or set it in the "
+            "constructor's initializer list");
+  }
   if (Unsafe)
     return;
   BanVisitor V(S);
@@ -2194,11 +2275,11 @@ void clang::SafeCXXCheckVar(Sema &S, const VarDecl *VD) {
           "keep an owning value, or make it constexpr from a literal");
     // Statics are destroyed in an order nobody checks; user code run then
     // can read one that is already gone.
-    if (runsUserDestructor(VD->getType()))
+    if (!isPlainStaticType(VD->getType()))
       ban(S, VD->getLocation(),
-          "a static or global whose destructor runs user code",
-          "give it a type with no user-written destructor, or make it a "
-          "local of main");
+          "a static or global whose destructor may run user code",
+          "statics hold trivially destructible values, strings and library "
+          "containers of those; make it a local of main otherwise");
   }
   if (!VD->hasGlobalStorage() || VD->isConstexpr() ||
       VD->getType().isConstQualified() || isTrusted(S, VD->getLocation()) ||
@@ -2210,3 +2291,16 @@ void clang::SafeCXXCheckVar(Sema &S, const VarDecl *VD) {
 }
 
 bool clang::SafeCXXIsUnsafeFunction(const Decl *D) { return isSuppressed(D); }
+
+void clang::SafeCXXCheckGlobalInit(Sema &S, const VarDecl *VD) {
+  // A global built at run time can read another global before it is built
+  // (or after it is destroyed), in an order nobody checks. Runs once clang has
+  // decided whether the initializer is constant.
+  if (!VD->hasGlobalStorage() || VD->isLocalVarDecl() || !VD->getInit() ||
+      isa<ParmVarDecl>(VD) || VD->isConstexpr() ||
+      VD->hasConstantInitialization() || isTrusted(S, VD->getLocation()) ||
+      isSuppressed(VD) || VD->isTemplated())
+    return;
+  ban(S, VD->getLocation(), "a global built at run time",
+      "make it constexpr, or a static inside the function that needs it");
+}

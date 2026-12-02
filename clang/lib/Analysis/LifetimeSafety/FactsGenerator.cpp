@@ -356,7 +356,9 @@ static bool isStdIteratorType(QualType T) {
 // iterator type (not a template parameter, which takes an input range).
 static bool isSafeCXXPositionArg(const FunctionDecl *FD, unsigned I) {
   const auto *MD = dyn_cast<CXXMethodDecl>(FD);
-  if (!MD || !hasImplicitObjectArg(*MD) || !isInStlNamespace(FD))
+  // A library algorithm object (std::ranges::rotate) is not a container.
+  if (!MD || !hasImplicitObjectArg(*MD) || !isInStlNamespace(FD) ||
+      MD->getOverloadedOperator() == OO_Call)
     return false;
   const ParmVarDecl *P = getParamForArg(*FD, I);
   if (!P || !isStdIteratorType(P->getType()) || P->getType()->isReferenceType())
@@ -470,6 +472,27 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
         const VarDecl *A = rangeBaseVar(Out[I].E), *B = rangeBaseVar(Out[J].E);
         Out[I].SameVar = A && A == B;
       }
+  }
+  // An input iterator that is neither end of a named range (rotate_copy's
+  // middle, replace's j1/j2) must come from the same container as the first
+  // input: pair it with the first unpaired input before it.
+  int FirstInput = -1;
+  for (unsigned I = 0; I < Out.size(); ++I) {
+    if (Out[I].K != K::Other || Out[I].Output)
+      continue;
+    bool IsPartner = false;
+    for (unsigned J = 0; J < Out.size(); ++J)
+      IsPartner |= Out[J].K == K::RangeEnd && Out[J].Partner == (int)I;
+    if (FirstInput < 0 || IsPartner) {
+      if (FirstInput < 0)
+        FirstInput = I;
+      continue;
+    }
+    Out[I].K = K::RangeEnd;
+    Out[I].Partner = FirstInput;
+    const VarDecl *A = rangeBaseVar(Out[I].E),
+                  *B = rangeBaseVar(Out[FirstInput].E);
+    Out[I].SameVar = A && A == B;
   }
   if (Out.size() < 2 && Object < 0)
     return;

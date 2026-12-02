@@ -1,0 +1,7 @@
+#include <cstring>
+#include <string>
+int main() {
+  std::string s(23, 'a');
+  s[s.size()] = 'b';
+  return std::strlen(s.c_str());
+}

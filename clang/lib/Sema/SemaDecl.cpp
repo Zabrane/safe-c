@@ -17009,6 +17009,9 @@ static bool lockInitialized(Sema &S, const Expr *E, unsigned Depth = 0) {
 }
 
 void Sema::FinalizeDeclaration(Decl *ThisDecl) {
+  if (getLangOpts().SafeCXX)
+    if (const auto *VD = dyn_cast_or_null<VarDecl>(ThisDecl))
+      SafeCXXCheckGlobalInit(*this, VD);
   if (getLangOpts().SafeC && ThisDecl && isa<VarDecl>(ThisDecl)) {
     // Locals are checked with their function body.
     auto *VD = cast<VarDecl>(ThisDecl);

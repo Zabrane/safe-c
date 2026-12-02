@@ -1,5 +1,5 @@
 diff --git a/json11.cpp b/json11.cpp
-index 88024e9..3551e96 100644
+index 88024e9..5980c82 100644
 --- a/json11.cpp
 +++ b/json11.cpp
 @@ -25,6 +25,8 @@
@@ -89,7 +89,25 @@ index 88024e9..3551e96 100644
      const string empty_string;
      const vector<Json> empty_vector;
      const map<string, Json> empty_map;
-@@ -257,6 +265,8 @@ Json::Json(int value)                  : m_ptr(make_shared<JsonInt>(value)) {}
+@@ -236,13 +244,15 @@ struct Statics {
+ };
+ 
+ static const Statics & statics() {
+-    static const Statics s {};
++    // Destroyed at exit through shared_ptr<JsonValue>, whose dynamic types
++    // all have defaulted destructors: audited, so __unsafe.
++    __unsafe static const Statics s {};
+     return s;
+ }
+ 
+ static const Json & static_null() {
+     // This has to be separate, not in Statics, because Json() accesses statics().null.
+-    static const Json json_null;
++    __unsafe static const Json json_null;
+     return json_null;
+ }
+ 
+@@ -257,6 +267,8 @@ Json::Json(int value)                  : m_ptr(make_shared<JsonInt>(value)) {}
  Json::Json(bool value)                 : m_ptr(value ? statics().t : statics().f) {}
  Json::Json(const string &value)        : m_ptr(make_shared<JsonString>(value)) {}
  Json::Json(string &&value)             : m_ptr(make_shared<JsonString>(move(value))) {}
@@ -98,7 +116,7 @@ index 88024e9..3551e96 100644
  Json::Json(const char * value)         : m_ptr(make_shared<JsonString>(value)) {}
  Json::Json(const Json::array &values)  : m_ptr(make_shared<JsonArray>(values)) {}
  Json::Json(Json::array &&values)       : m_ptr(make_shared<JsonArray>(move(values))) {}
-@@ -287,8 +297,7 @@ const Json &              JsonValue::operator[] (size_t)         const { return
+@@ -287,8 +299,7 @@ const Json &              JsonValue::operator[] (size_t)         const { return
  const Json &              JsonValue::operator[] (const string &) const { return static_null(); }
  
  const Json & JsonObject::operator[] (const string &key) const {
@@ -108,7 +126,7 @@ index 88024e9..3551e96 100644
  }
  const Json & JsonArray::operator[] (size_t i) const {
      if (i >= m_value.size()) return static_null();
-@@ -326,13 +335,15 @@ bool Json::operator< (const Json &other) const {
+@@ -326,13 +337,15 @@ bool Json::operator< (const Json &other) const {
   * Format char c suitable for printing in an error message.
   */
  static inline string esc(char c) {
@@ -129,7 +147,7 @@ index 88024e9..3551e96 100644
  }
  
  static inline bool in_range(long x, long lower, long upper) {
-@@ -344,7 +355,9 @@ namespace {
+@@ -344,7 +357,9 @@ namespace {
   *
   * Object that tracks all state of an in-progress parse.
   */
@@ -140,7 +158,7 @@ index 88024e9..3551e96 100644
  
      /* State
       */
-@@ -354,6 +367,9 @@ struct JsonParser final {
+@@ -354,6 +369,9 @@ struct JsonParser final {
      bool failed;
      const JsonParse strategy;
  
@@ -150,7 +168,7 @@ index 88024e9..3551e96 100644
      /* fail(msg, err_ret = Json())
       *
       * Mark this parse as failed.
-@@ -482,7 +498,7 @@ struct JsonParser final {
+@@ -482,7 +500,7 @@ struct JsonParser final {
          long last_escaped_codepoint = -1;
          while (true) {
              if (i == str.size())
@@ -159,7 +177,7 @@ index 88024e9..3551e96 100644
  
              char ch = str[i++];
  
-@@ -492,7 +508,7 @@ struct JsonParser final {
+@@ -492,7 +510,7 @@ struct JsonParser final {
              }
  
              if (in_range(ch, 0, 0x1f))
@@ -168,7 +186,7 @@ index 88024e9..3551e96 100644
  
              // The usual case: non-escaped characters
              if (ch != '\\') {
-@@ -504,7 +520,7 @@ struct JsonParser final {
+@@ -504,7 +522,7 @@ struct JsonParser final {
  
              // Handle escapes
              if (i == str.size())
@@ -177,7 +195,7 @@ index 88024e9..3551e96 100644
  
              ch = str[i++];
  
-@@ -515,15 +531,17 @@ struct JsonParser final {
+@@ -515,15 +533,17 @@ struct JsonParser final {
                  // relies on std::string returning the terminating NUL when
                  // accessing str[length]. Checking here reduces brittleness.
                  if (esc.length() < 4) {
@@ -198,7 +216,7 @@ index 88024e9..3551e96 100644
  
                  // JSON specifies that characters outside the BMP shall be encoded as a pair
                  // of 4-hex-digit \u escapes encoding their surrogate pair components. Check
-@@ -561,7 +579,7 @@ struct JsonParser final {
+@@ -561,7 +581,7 @@ struct JsonParser final {
              } else if (ch == '"' || ch == '\\' || ch == '/') {
                  out += ch;
              } else {
@@ -207,7 +225,7 @@ index 88024e9..3551e96 100644
              }
          }
      }
-@@ -591,7 +609,9 @@ struct JsonParser final {
+@@ -591,7 +611,9 @@ struct JsonParser final {
  
          if (str[i] != '.' && str[i] != 'e' && str[i] != 'E'
                  && (i - start_pos) <= static_cast<size_t>(std::numeric_limits<int>::digits10)) {
@@ -218,7 +236,7 @@ index 88024e9..3551e96 100644
          }
  
          // Decimal part
-@@ -618,7 +638,10 @@ struct JsonParser final {
+@@ -618,7 +640,10 @@ struct JsonParser final {
                  i++;
          }
  
@@ -230,7 +248,7 @@ index 88024e9..3551e96 100644
      }
  
      /* expect(str, res)
-@@ -627,7 +650,12 @@ struct JsonParser final {
+@@ -627,7 +652,12 @@ struct JsonParser final {
       * the input and return res. If not, flag an error.
       */
      Json expect(const string &expected, Json res) {
@@ -244,7 +262,7 @@ index 88024e9..3551e96 100644
          i--;
          if (str.compare(i, expected.length(), expected) == 0) {
              i += expected.length();
-@@ -673,11 +701,14 @@ struct JsonParser final {
+@@ -673,11 +703,14 @@ struct JsonParser final {
              if (ch == '}')
                  return data;
  
@@ -260,7 +278,7 @@ index 88024e9..3551e96 100644
                  if (failed)
                      return Json();
  
-@@ -730,7 +761,7 @@ struct JsonParser final {
+@@ -730,7 +763,7 @@ struct JsonParser final {
  }//namespace {
  
  Json Json::parse(const string &in, string &err, JsonParse strategy) {
@@ -269,7 +287,7 @@ index 88024e9..3551e96 100644
      Json result = parser.parse_json(0);
  
      // Check for any trailing garbage
-@@ -748,7 +779,7 @@ vector<Json> Json::parse_multi(const string &in,
+@@ -748,7 +781,7 @@ vector<Json> Json::parse_multi(const string &in,
                                 std::string::size_type &parser_stop_pos,
                                 string &err,
                                 JsonParse strategy) {
@@ -278,7 +296,7 @@ index 88024e9..3551e96 100644
      parser_stop_pos = 0;
      vector<Json> json_vec;
      while (parser.i != in.size() && !parser.failed) {
-@@ -777,8 +808,7 @@ bool Json::has_shape(const shape & types, string & err) const {
+@@ -777,8 +810,7 @@ bool Json::has_shape(const shape & types, string & err) const {
  
      const auto& obj_items = object_items();
      for (auto & item : types) {
