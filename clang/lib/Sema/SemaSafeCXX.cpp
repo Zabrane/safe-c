@@ -517,6 +517,37 @@ static bool isAtomicScalar(QualType T) {
 
 using SendSeen = llvm::SmallPtrSetImpl<const void *>;
 
+// A jthread anywhere inside: a field, a base, an element, a type argument.
+static bool containsJThread(QualType T, SendSeen &Seen) {
+  T = T.getNonReferenceType().getCanonicalType();
+  if (const auto *AT = dyn_cast<ConstantArrayType>(T.getTypePtr()))
+    return containsJThread(AT->getElementType(), Seen);
+  const auto *RD = T->getAsCXXRecordDecl();
+  if (!RD || !Seen.insert(T.getTypePtr()).second)
+    return false;
+  if (stdRecordName(T) == "jthread")
+    return true;
+  if (const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD))
+    for (const TemplateArgument &A : CTSD->getTemplateArgs().asArray()) {
+      ArrayRef<TemplateArgument> As = A;
+      if (A.getKind() == TemplateArgument::Pack)
+        As = A.pack_elements();
+      for (const TemplateArgument &E : As)
+        if (E.getKind() == TemplateArgument::Type &&
+            containsJThread(E.getAsType(), Seen))
+          return true;
+    }
+  if (inStd(RD) || !(RD = RD->getDefinition()))
+    return false;
+  for (const CXXBaseSpecifier &B : RD->bases())
+    if (containsJThread(B.getType(), Seen))
+      return true;
+  for (const FieldDecl *F : RD->fields())
+    if (containsJThread(F->getType(), Seen))
+      return true;
+  return false;
+}
+
 static bool isSendType(QualType T, SendSeen &Seen, bool UnderConst);
 
 // Several threads may reach it at once.
@@ -562,9 +593,16 @@ static bool isSendType(QualType T, SendSeen &Seen, bool UnderConst) {
     return true;
   StringRef N = stdRecordName(T);
   const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD);
+  // A thread that holds shared ownership of its own jthread is never
+  // joined: it runs on past main while statics are destroyed.
   if (N == "shared_ptr" || N == "weak_ptr")
     return CTSD && CTSD->getTemplateArgs().size() &&
            CTSD->getTemplateArgs()[0].getKind() == TemplateArgument::Type &&
+           [&] {
+             llvm::SmallPtrSet<const void *, 8> JSeen;
+             return !containsJThread(CTSD->getTemplateArgs()[0].getAsType(),
+                                     JSeen);
+           }() &&
            isSyncType(CTSD->getTemplateArgs()[0].getAsType(), Seen);
   if (isAtomicScalar(T) || isMonitorClass(RD))
     return true;
@@ -1006,7 +1044,10 @@ static bool isAllowedLibraryFunctionName(StringRef N) {
       // C library, on c_str() and literals only (checked separately)
       "printf", "fprintf", "puts", "putchar", "fputs", "strlen", "strcmp",
       "strtol", "strtoll", "strtoul", "strtoull", "strtod", "strtof", "atoi",
-      "atol", "atoll", "atof", "abort", "exit", "time", "clock",
+      "atol", "atoll", "atof", "abort", "time", "clock",
+      // Not exit: it runs static destructors while other threads still run.
+      // _Exit, like Rust's process::exit, runs no destructors.
+      "_Exit",
       // exceptions
       "current_exception", "rethrow_exception", "uncaught_exceptions",
       // what assert expands to
