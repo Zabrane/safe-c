@@ -1,0 +1,27 @@
+#include <algorithm>
+#include <cstdio>
+#include <map>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <variant>
+#include <vector>
+#ifndef __SAFE_CXX__
+#define __unsafe
+#endif
+#define L "hello world long string past sso buffer"
+#define CAT(a, b) a##b
+#define LB [[CAT(cla, ng)::lifetimebound]]
+struct [[gsl::Pointer]] X {
+  std::string_view sv;
+  int n;
+  X(std::string_view a) : sv(a), n(3) {}
+  const int &num() const { return n; }
+};
+int main() {
+  std::string s(L);
+  const int &r = X(s).num();
+  std::printf("%d\n", r);
+}

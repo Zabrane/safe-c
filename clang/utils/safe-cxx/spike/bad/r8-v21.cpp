@@ -1,0 +1,32 @@
+#include <algorithm>
+#include <cstdio>
+#include <map>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <variant>
+#include <vector>
+#ifndef __SAFE_CXX__
+#define __unsafe
+#endif
+#define L "hello world long string past sso buffer"
+#define CAT(a, b) a##b
+#define LB [[CAT(cla, ng)::lifetimebound]]
+struct [[gsl::Pointer]] W {
+  std::vector<int> &v;
+  W(std::vector<int> &a) : v(a) {}
+  auto begin() const { return v.begin(); }
+  auto end() const { return v.end(); }
+};
+int main() {
+  std::vector<int> vec{1, 2};
+  W w(vec);
+  int t = 0;
+  for (int e : w) {
+    t += e;
+    vec.push_back(e);
+  }
+  std::printf("%d\n", t);
+}

@@ -1649,11 +1649,19 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
       assert(ArgList->getLength() >= 2 &&
              "Object arg of pointer type should have at least two origins");
       // See through the GSLPointer reference to see the pointer's value.
+      // Safe C++: a view class's begin(), end() and operator* give something
+      // inside the whole objects it refers to, like its other methods.
+      bool ViewOf =
+          SafeCXX && isSafeCXXViewClass(cast<CXXMethodDecl>(FD)->getParent());
       CurrentBlockFacts.push_back(FactMgr.createFact<OriginFlowFact>(
           CallList->getOuterOriginID(),
           ArgList->peelOuterOrigin()->getOuterOriginID(), KillSrc,
-          InteriorFrom(Args[I])));
+          InteriorFrom(Args[I]) || ViewOf));
       KillSrc = false;
+      if (ViewOf)
+        CurrentBlockFacts.push_back(FactMgr.createFact<OriginFlowFact>(
+            CallList->getOuterOriginID(), ArgList->getOuterOriginID(),
+            /*KillDest=*/false));
     } else if (ShouldTrackArg && SafeCXX &&
                ArgList->getLength() == CallList->getLength()) {
       // Safe C++: the result has the argument's shape (std::max of two views
@@ -1682,6 +1690,12 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
           ArgList->peelOuterOrigin()->getOuterOriginID(), KillSrc,
           InsideTarget));
       KillSrc = false;
+      // It may also return one of the view's own plain fields, so it borrows
+      // the view object too.
+      if (InsideTarget)
+        CurrentBlockFacts.push_back(FactMgr.createFact<OriginFlowFact>(
+            CallList->getOuterOriginID(), ArgList->getOuterOriginID(),
+            /*KillDest=*/false));
     } else if (ShouldTrackArg) {
       // Lifetimebound on a non-GSL-ctor function means the returned
       // pointer/reference itself must not outlive the arguments. This

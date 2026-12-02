@@ -948,6 +948,11 @@ public:
   bool VisitVarDecl(VarDecl *VD) {
     if (isa<ParmVarDecl>(VD) || !VD->isLocalVarDecl() || VD->isImplicit())
       return true;
+    if (const auto *DD = dyn_cast<DecompositionDecl>(VD);
+        DD && lifetimes::isSafeCXXViewClass(
+                  DD->getType().getNonReferenceType()->getAsCXXRecordDecl()))
+      ban(S, VD->getLocation(), "a structured binding of a view class",
+          "read it through its methods");
     if (StringRef Bad = disallowedStdType(VD->getType()); !Bad.empty())
       ban(S, VD->getLocation(), ("std::" + Bad.str()).c_str(),
           "it is not on the Safe C++ library list yet");
@@ -1880,6 +1885,78 @@ static bool getImplicitObjectLifetimeBound(const FunctionDecl *FD) {
          !lifetimes::safeCXXElidedLifetimeBound(FD);
 }
 
+// Each borrow field of a view class comes from its own constructor
+// parameter. The call-site overlap check keeps the parameters apart, so no
+// two fields of one view alias (a vector& and a span of the same vector).
+static void checkViewFieldsDistinct(Sema &S, const CXXConstructorDecl *Ctor) {
+  llvm::DenseMap<const ParmVarDecl *, const CXXCtorInitializer *> Used;
+  for (const CXXCtorInitializer *I : Ctor->inits()) {
+    // A view-class base borrows like a field does.
+    const FieldDecl *F = I->getMember();
+    if (!I->isBaseInitializer() && (!F || !containsBorrow(F->getType())))
+      continue;
+    struct Params : RecursiveASTVisitor<Params> {
+      llvm::SmallPtrSet<const ParmVarDecl *, 2> Set;
+      bool VisitDeclRefExpr(DeclRefExpr *E) {
+        if (const auto *P = dyn_cast<ParmVarDecl>(E->getDecl()))
+          Set.insert(P);
+        return true;
+      }
+    } P;
+    P.TraverseStmt(I->getInit());
+    for (const ParmVarDecl *PVD : P.Set)
+      if (auto [It, New] = Used.try_emplace(PVD, I); !New) {
+        ban(S, I->getSourceLocation(),
+            "two fields of a view class borrowing one argument",
+            "take each borrow as its own parameter");
+        return;
+      }
+  }
+}
+
+// The lifetimebound rules a caller relies on: on references, pointers and
+// views only, and the same on every declaration and every override.
+static void checkLifetimeBoundSignature(Sema &S, const FunctionDecl *FD) {
+  for (const ParmVarDecl *P : FD->parameters())
+    if (P->hasAttr<LifetimeBoundAttr>()) {
+      QualType T = P->getType();
+      if (!T->isReferenceType() && !T->isPointerType() &&
+          !lifetimes::isPointerLikeType(T))
+        ban(S, P->getLocation(),
+            "[[clang::lifetimebound]] on a parameter passed by value",
+            "a copy dies when the call returns; take it by reference");
+    }
+  auto Same = [](const FunctionDecl *A, const FunctionDecl *B) {
+    if (A->getNumParams() != B->getNumParams())
+      return true;
+    for (unsigned I = 0; I < A->getNumParams(); ++I)
+      if (lifetimes::paramIsLifetimeBound(*A->getParamDecl(I)) !=
+          lifetimes::paramIsLifetimeBound(*B->getParamDecl(I)))
+        return false;
+    return lifetimes::implicitObjectParamIsLifetimeBound(A) ==
+           lifetimes::implicitObjectParamIsLifetimeBound(B);
+  };
+  for (const FunctionDecl *R : FD->redecls())
+    if (R != FD)
+      for (unsigned I = 0; I < FD->getNumParams() && I < R->getNumParams(); ++I)
+        if (FD->getParamDecl(I)->hasAttr<LifetimeBoundAttr>() !=
+            R->getParamDecl(I)->hasAttr<LifetimeBoundAttr>()) {
+          ban(S, FD->getLocation(),
+              "declarations that disagree about [[clang::lifetimebound]]",
+              "a caller between them would believe the earlier one; mark the "
+              "same parameters on every declaration");
+          return;
+        }
+  if (const auto *MD = dyn_cast<CXXMethodDecl>(FD))
+    for (const CXXMethodDecl *Base : MD->overridden_methods())
+      if (!Same(MD, Base))
+        ban(S, FD->getLocation(),
+            "an override that borrows from other parameters than the method "
+            "it overrides",
+            "a call through the base believes the base's "
+            "[[clang::lifetimebound]]; mark the same ones");
+}
+
 void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
                                  AnalysisDeclContext &AC) {
   if (isTrusted(S, D->getLocation()))
@@ -1887,6 +1964,12 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
   // __unsafe lifts the body's rules only: the signature is what callers are
   // checked against, so it is always checked.
   bool Unsafe = isSuppressed(D);
+  if (const auto *FD = dyn_cast<FunctionDecl>(D)) {
+    checkLifetimeBoundSignature(S, FD);
+    if (const auto *Ctor = dyn_cast<CXXConstructorDecl>(FD);
+        Ctor && lifetimes::isSafeCXXViewClass(Ctor->getParent()))
+      checkViewFieldsDistinct(S, Ctor);
+  }
   if (const auto *FD = dyn_cast<FunctionDecl>(D); FD && Unsafe) {
     QualType R = FD->getReturnType();
     bool Names = getImplicitObjectLifetimeBound(FD) ||
@@ -1998,6 +2081,14 @@ void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
     ban(S, RD->getLocation(), "a union", "use std::variant");
     return;
   }
+  // A view class's bases are view classes or empty: a base with fields could
+  // own what the view's borrows point into.
+  if (lifetimes::isSafeCXXViewClass(RD))
+    for (const CXXBaseSpecifier &B : RD->bases())
+      if (const auto *BR = B.getType()->getAsCXXRecordDecl();
+          BR && !lifetimes::isSafeCXXViewClass(BR) && !BR->isEmpty())
+        ban(S, B.getBeginLoc(), "a view class with a base that is not a view",
+            "make the base a view class, or hold it as a field");
   for (const FieldDecl *F : RD->fields()) {
     QualType T = F->getType();
     if (F->isMutable())
@@ -2006,6 +2097,12 @@ void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
     if (StringRef Bad = disallowedStdType(T); !Bad.empty())
       ban(S, F->getLocation(), ("std::" + Bad.str()).c_str(),
           "it is not on the Safe C++ library list yet");
+    // A view class holds a view by value: a reference to a view can be a
+    // reference to a temporary view.
+    if (lifetimes::isSafeCXXViewClass(RD) && T->isReferenceType() &&
+        containsBorrow(T.getNonReferenceType()))
+      ban(S, F->getLocation(), "a view class field that refers to a view",
+          "hold the view by value");
     // A view class holds borrows and plain values: an owning field would be
     // something its own borrows could point into, which a copy breaks.
     if (lifetimes::isSafeCXXViewClass(RD) && !containsBorrow(T) &&
