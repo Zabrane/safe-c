@@ -13,6 +13,7 @@ built from source. Nobody ships code with it yet, and we need people to try it o
 - **[Safety guarantees](#safety-guarantees)**: what is promised, the keywords that say it, and what is refused.
 - **[Comparison](#comparison)**: Safe C and Safe C++ next to C, C++, Rust and Fil-C.
 - **[Adopting](#adopting)**: one file at a time, and the code still compiles with every other compiler.
+- **[Performance](#performance)**: run time and compile time, measured on real libraries.
 - **[Evidence](#evidence)**: real CVEs, NIST's Juliet suite, rounds of independent test programs, Lean proofs.
 - **[Playground](#playground)**: try Safe C and Safe C++ in the browser, nothing to install.
 - **[Report a hole](#report-a-hole)**: a program that gets past the compiler and still breaks memory.
@@ -150,7 +151,7 @@ literal or `c_str()` (so `memcpy`, `strlen(&c)`, `std::fill_n(v.data(), ...)`).
 | Data races | unchecked | unchecked | compile time (`Send`, `Sync`) | allowed on plain data, cannot break memory | compile time |
 | Escape hatch | | | `unsafe` | none | `__unsafe` |
 | Runtime | none | none | none | garbage collector, its own libc | none, stock libc |
-| Speed | 1x | 1x | about C's | up to about 4x slower | 0.67x to 0.97x of C (measured on C) |
+| Speed | 1x | 1x | about C's | up to about 4x slower | 0.67x to 1.00x of plain C, 0.97x of plain C++ ([performance](#performance)) |
 | Existing code | | | rewrite | compiles mostly unchanged | annotate (C), or keep to a subset (C++) |
 | Proof | none | none | RustBelt, of a model | | Lean, of a model of each rule |
 
@@ -243,6 +244,45 @@ standard C++ that every C++ compiler builds. The only additions are two attribut
 `-stdlib=libc++`).
 
 The order, the four levels a file goes through and the tooling: [adoption](safe-c-docs/adoption.md).
+
+## Performance
+
+Every number compares the same code built by the same compiler with and without `-fsafe-c` (or `-fsafe-cxx`), on
+macOS arm64, so it shows only what Safe C adds.
+
+**Run time.** Ownership, borrows, null and race rules are checked at compile time and cost nothing when the program
+runs. What costs is the bounds checks the compiler cannot prove away, mostly in loops that read one byte at a time.
+Checking a whole copy once instead of each byte (a slice) is how zlib's inflate and puff got back to full speed.
+
+| Code | Speed | Notes |
+|---|---|---|
+| zlib inflate | 0.96x to 0.99x | every access checked |
+| puff (zlib's reference inflate) | 1.00x | |
+| lz4 | 1.00x compress, 1.02x decompress | two audited inner loops in `__unsafe`; fully checked, 0.77x and 0.58x |
+| zstd decoder | 0.92x | port paused until it is within 3% |
+| zlib deflate | 0.77x to 0.80x | the match search, checked |
+| stb_image | 0.67x | 0.81x with its 7 hottest functions marked `__unsafe _No_bounds_checks` |
+| parson | about 0.67x parsing | |
+| json11 (C++) | 0.97x | parse and print a 4.7 MB file; checks are libc++'s hardening |
+
+**Compile time.** Building with Safe C takes 1.3x to 2.1x as long for C: the ownership checker works on a second
+form of each function (ClangIR), and the bounds checks give the optimizer more code. As a checker only, it adds tens of
+milliseconds per file. Safe C++ adds 3% to 10%, since its checks run on the syntax tree Clang already has.
+
+| File | Build (`-O2`) | Check only (`-fsyntax-only`) |
+|---|---|---|
+| cJSON | 2.1x (142 to 304 ms) | 2.5x (30 to 73 ms) |
+| parson | 2.1x (205 to 421 ms) | 2.5x (31 to 76 ms) |
+| stb_image | 1.5x (0.78 to 1.16 s) | 3.8x (39 to 149 ms) |
+| zlib inflate | 1.8x (167 to 295 ms) | 1.5x (25 to 37 ms) |
+| zlib deflate | 1.9x (154 to 291 ms) | 1.5x (27 to 42 ms) |
+| lz4 | 1.3x (540 to 697 ms) | 1.6x (26 to 40 ms) |
+| json11 (C++) | 1.08x (0.77 to 0.83 s) | 1.03x (0.44 to 0.46 s) |
+| argparse (C++) | 1.10x (1.85 to 2.04 s) | 1.06x (0.66 to 0.70 s) |
+
+zlib and lz4 are ported with ownership off, so their compile times leave out the ownership checker. Measured
+2026-12-02, mean of 5 runs, with a release build of the compiler that has assertions on. Run-time numbers and how each
+port got there: each port's `PORT.md` in [safe-c-notes/ports](safe-c-notes/ports).
 
 ## Evidence
 
