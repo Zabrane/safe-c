@@ -153,7 +153,12 @@ static bool elidedSourceMatches(const FunctionDecl *FD, QualType Source) {
   bool AnyMatch = llvm::any_of(FD->parameters(), [&](const ParmVarDecl *P) {
     return canCarryBorrow(P->getType()) && Matches(P->getType());
   });
-  return !AnyMatch || Matches(Source);
+  if (AnyMatch)
+    return Matches(Source);
+  // A view or iterator cannot point into a lone scalar (ranges::find(v, 1)).
+  if (R->isRecordType() && Source.getNonReferenceType()->isScalarType())
+    return false;
+  return true;
 }
 
 bool implicitObjectParamIsLifetimeBound(const FunctionDecl *FD) {

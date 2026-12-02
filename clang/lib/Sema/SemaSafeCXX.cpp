@@ -2081,6 +2081,41 @@ void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
     ban(S, RD->getLocation(), "a union", "use std::variant");
     return;
   }
+  // A view class is a plain bundle of borrows and scalars: no user code runs
+  // on it unseen (a destructor, a copy, an assignment, a virtual override),
+  // and no field hides a borrow or a plain value from the checker.
+  if (lifetimes::isSafeCXXViewClass(RD)) {
+    auto Plain = [&](SourceLocation Loc, StringRef What) {
+      ban(S, Loc, What,
+          "a view class is a plain bundle of references, views, iterators and "
+          "scalars");
+    };
+    if (const CXXDestructorDecl *D = RD->getDestructor();
+        D && D->isUserProvided())
+      Plain(D->getLocation(), "a destructor in a view class");
+    for (const CXXConstructorDecl *C : RD->ctors())
+      if (C->isCopyOrMoveConstructor() && C->isUserProvided())
+        Plain(C->getLocation(), "a copy or move constructor in a view class");
+    for (const CXXMethodDecl *M : RD->methods()) {
+      if (M->getOverloadedOperator() == OO_Equal && !M->isImplicit() &&
+          !M->isDefaulted())
+        Plain(M->getLocation(), "an assignment operator in a view class");
+      if (M->isVirtual())
+        Plain(M->getLocation(), "a virtual method in a view class");
+    }
+    if (RD->getNumBases() != 0)
+      Plain(RD->getLocation(), "a base class of a view class");
+    for (const FieldDecl *F : RD->fields()) {
+      QualType T = F->getType();
+      bool OK = T->isReferenceType() ||
+                (T->isPointerType() && !T->isFunctionPointerType()) ||
+                (lifetimes::isPointerLikeType(T) &&
+                 !lifetimes::isSafeCXXViewClass(T->getAsCXXRecordDecl())) ||
+                T->isScalarType();
+      if (!OK)
+        Plain(F->getLocation(), "a field of class type in a view class");
+    }
+  }
   // A view class's bases are view classes or empty: a base with fields could
   // own what the view's borrows point into.
   if (lifetimes::isSafeCXXViewClass(RD))
