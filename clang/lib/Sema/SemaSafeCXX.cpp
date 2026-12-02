@@ -135,6 +135,12 @@ static void ban(Sema &S, SourceLocation Loc, StringRef What, StringRef Fix) {
 
 // Library functions that call a by-reference lambda before they return.
 static bool callsArgumentSynchronously(const FunctionDecl *FD) {
+  // A wait's predicate runs inside the wait, with the lock held.
+  if (const auto *MD = dyn_cast_or_null<CXXMethodDecl>(FD);
+      MD && MD->getParent()->isInStdNamespace() &&
+      MD->getParent()->getIdentifier() &&
+      MD->getParent()->getName() == "condition_variable_any")
+    return true;
   if (!FD || !FD->isInStdNamespace() || !FD->getIdentifier())
     return false;
   static const llvm::StringSet<> Names = {
@@ -1063,6 +1069,9 @@ class BanVisitor : public RecursiveASTVisitor<BanVisitor> {
   Sema &S;
   ASTContext &Ctx;
   llvm::SmallPtrSet<const LambdaExpr *, 4> AllowedLambdas;
+  // A condition variable wait's predicate. Waits stand only at the start of
+  // a monitor method, where no borrow exists yet, so it may change this.
+  llvm::SmallPtrSet<const LambdaExpr *, 4> CVPredicates;
 
 public:
   BanVisitor(Sema &S) : S(S), Ctx(S.getASTContext()) {}
@@ -1275,7 +1284,7 @@ public:
       // invalidate a borrow the caller (or the algorithm running it) holds.
       // A scalar has no inside to invalidate.
       if (C.getCaptureKind() == LCK_This) {
-        if (!isInConstMethod(LE))
+        if (!isInConstMethod(LE) && !CVPredicates.contains(LE))
           ban(S, Loc, "capturing 'this' in a non-const method",
               "capture the members you need, or make the method const");
         continue;
@@ -1737,8 +1746,13 @@ public:
                                  ? FD->getParamDecl(I - Shift)
                                  : nullptr;
       if (const auto *LE = dyn_cast<LambdaExpr>(Arg->IgnoreImplicit()))
-        if (callsArgumentSynchronously(FD) || (P && P->hasAttr<NoEscapeAttr>()))
+        if (callsArgumentSynchronously(FD) || (P && P->hasAttr<NoEscapeAttr>())) {
           AllowedLambdas.insert(LE);
+          if (const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+              MD && MD->getParent()->getIdentifier() &&
+              MD->getParent()->getName() == "condition_variable_any")
+            CVPredicates.insert(LE);
+        }
     }
     if (isa<CXXDestructorDecl>(FD) &&
         isa_and_nonnull<CXXMemberCallExpr>(CurCall))
@@ -2766,11 +2780,55 @@ namespace {
 class MonitorAccessVisitor : public RecursiveASTVisitor<MonitorAccessVisitor> {
   Sema &S;
   bool Locked;
+  // Waits at the start of a locked method, before any borrow exists.
+  llvm::SmallPtrSet<const Expr *, 4> PrologueWaits;
+  llvm::SmallPtrSet<const Expr *, 4> MutexUses;
+
+  static bool isCVWait(const CXXMemberCallExpr *CE) {
+    const CXXMethodDecl *MD = CE->getMethodDecl();
+    return MD && stdRecordName(MD->getParent()) == "condition_variable_any" &&
+           MD->getIdentifier() && MD->getName().starts_with("wait");
+  }
+  static const CXXMemberCallExpr *asCVWait(const Stmt *St) {
+    if (const auto *CS = dyn_cast_or_null<CompoundStmt>(St))
+      St = CS->size() == 1 ? CS->body_front() : nullptr;
+    const auto *E = dyn_cast_or_null<Expr>(St);
+    const auto *CE =
+        E ? dyn_cast<CXXMemberCallExpr>(E->IgnoreImplicit()) : nullptr;
+    return CE && isCVWait(CE) ? CE : nullptr;
+  }
 
 public:
-  MonitorAccessVisitor(Sema &S, bool Locked) : S(S), Locked(Locked) {}
+  MonitorAccessVisitor(Sema &S, bool Locked, const Stmt *Body = nullptr)
+      : S(S), Locked(Locked) {
+    // lock; then cv.wait(l, pred); or while (cond) cv.wait(l);
+    const auto *CS = dyn_cast_or_null<CompoundStmt>(Body);
+    if (!Locked || !CS || CS->body_empty())
+      return;
+    for (const Stmt *St : llvm::drop_begin(CS->body())) {
+      const auto *W = dyn_cast<WhileStmt>(St);
+      const CXXMemberCallExpr *CE = asCVWait(W ? W->getBody() : St);
+      if (!CE)
+        break;
+      PrologueWaits.insert(CE);
+    }
+  }
+  bool VisitCXXConstructExpr(CXXConstructExpr *CE) {
+    StringRef L = stdRecordName(CE->getType());
+    if (L == "scoped_lock" || L == "lock_guard" || L == "unique_lock")
+      for (const Expr *A : CE->arguments())
+        MutexUses.insert(A->IgnoreParenImpCasts());
+    return true;
+  }
   bool VisitMemberExpr(MemberExpr *E) {
     const auto *F = dyn_cast<FieldDecl>(E->getMemberDecl());
+    // The mutex goes only to a lock and a wait: a helper given it could
+    // unlock it, or wait on it, with borrows held.
+    if (F && stdRecordName(F->getType()) == "mutex" &&
+        isMonitorClass(dyn_cast<CXXRecordDecl>(F->getParent())) &&
+        !MutexUses.contains(E))
+      ban(S, E->getMemberLoc(), "using a monitor's mutex other than to lock it",
+          "lock it with std::scoped_lock at the start of the method");
     if (F && isMonitorClass(dyn_cast<CXXRecordDecl>(F->getParent())) &&
         !isa<CXXThisExpr>(E->getBase()->IgnoreParenImpCasts()))
       ban(S, E->getMemberLoc(), "a monitor field of another instance",
@@ -2778,6 +2836,14 @@ public:
     return true;
   }
   bool VisitCXXMemberCallExpr(CXXMemberCallExpr *CE) {
+    if (isCVWait(CE)) {
+      if (!PrologueWaits.contains(CE))
+        ban(S, CE->getExprLoc(), "a condition variable wait past the start of a method",
+            "waiting unlocks the monitor, so a borrow taken before it could "
+            "dangle; wait right after the lock: while (!ready_) cv_.wait(l);");
+      for (const Expr *A : CE->arguments())
+        MutexUses.insert(A->IgnoreParenImpCasts());
+    }
     const auto *MD = CE->getMethodDecl();
     const Expr *Obj = CE->getImplicitObjectArgument();
     if (Locked && MD && Obj && isMonitorClass(MD->getParent()) &&
@@ -2798,7 +2864,7 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
       bool Locked = MD && MD->isInstance() && !isa<CXXConstructorDecl>(MD) &&
                     !isa<CXXDestructorDecl>(MD) &&
                     isMonitorClass(MD->getParent());
-      MonitorAccessVisitor(S, Locked)
+      MonitorAccessVisitor(S, Locked, FD->getBody())
           .TraverseStmt(const_cast<Stmt *>(FD->getBody()));
       if (const auto *Ctor = dyn_cast<CXXConstructorDecl>(FD))
         for (const CXXCtorInitializer *I : Ctor->inits())

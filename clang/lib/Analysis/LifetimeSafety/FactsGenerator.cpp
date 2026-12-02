@@ -426,8 +426,14 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
   bool Library = isInStlNamespace(FD);
   llvm::SmallVector<SafeCXXCallFact::Arg, 4> Out;
   llvm::SmallVector<StringRef, 4> Names;
+  // condition_variable_any::wait(lock, pred): the predicate runs with the
+  // lock held, between the waits; it is no second name for the cv.
+  bool CVWait = MD && Library && MD->getParent()->getIdentifier() &&
+                MD->getParent()->getName() == "condition_variable_any";
   int Object = -1;
   for (unsigned I = 0; I < Args.size(); ++I) {
+    if (CVWait && isa<LambdaExpr>(Args[I]->IgnoreImplicit()))
+      continue;
     // A sink appends to its container: to the overlap check it is the
     // container passed by mutable reference.
     if (const Expr *T = sinkTarget(Args[I])) {
