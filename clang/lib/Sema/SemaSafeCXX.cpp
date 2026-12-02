@@ -1658,7 +1658,9 @@ public:
     const FunctionDecl *Pattern = FD->getTemplateInstantiationPattern();
     // vector<jthread>::emplace_back(f), make_unique<jthread>(f): the thread
     // is built inside the library, so its arguments are checked here.
-    if (Pattern && mentionsJThread(FD))
+    if (Pattern && mentionsJThread(FD) &&
+        llvm::any_of(Pattern->parameters(),
+                     [](const ParmVarDecl *P) { return P->isParameterPack(); }))
       for (unsigned I = Shift; I < Args.size(); ++I) {
         QualType T = Args[I]->getType().getNonReferenceType();
         if (!T->isFunctionType() && !isSendType(T.getUnqualifiedType()))
@@ -2757,8 +2759,53 @@ static bool isAllocationFunction(const FunctionDecl *FD) {
   }
 }
 
+// A monitor's fields are reached only through this, under its own lock: o->x_
+// on another instance would skip o's mutex. A locked method calling another
+// method on this would lock the std::mutex twice.
+namespace {
+class MonitorAccessVisitor : public RecursiveASTVisitor<MonitorAccessVisitor> {
+  Sema &S;
+  bool Locked;
+
+public:
+  MonitorAccessVisitor(Sema &S, bool Locked) : S(S), Locked(Locked) {}
+  bool VisitMemberExpr(MemberExpr *E) {
+    const auto *F = dyn_cast<FieldDecl>(E->getMemberDecl());
+    if (F && isMonitorClass(dyn_cast<CXXRecordDecl>(F->getParent())) &&
+        !isa<CXXThisExpr>(E->getBase()->IgnoreParenImpCasts()))
+      ban(S, E->getMemberLoc(), "a monitor field of another instance",
+          "call a method on it, so its own lock is taken");
+    return true;
+  }
+  bool VisitCXXMemberCallExpr(CXXMemberCallExpr *CE) {
+    const auto *MD = CE->getMethodDecl();
+    const Expr *Obj = CE->getImplicitObjectArgument();
+    if (Locked && MD && Obj && isMonitorClass(MD->getParent()) &&
+        isa<CXXThisExpr>(Obj->IgnoreParenImpCasts()))
+      ban(S, CE->getExprLoc(), "a monitor method calling another on this",
+          "the mutex is already held; move the shared code into a private "
+          "function that takes the fields it needs");
+    return true;
+  }
+};
+} // namespace
+
 void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
                                  AnalysisDeclContext &AC) {
+  if (!isTrusted(S, D->getLocation()))
+    if (const auto *FD = dyn_cast<FunctionDecl>(D); FD && FD->hasBody()) {
+      const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+      bool Locked = MD && MD->isInstance() && !isa<CXXConstructorDecl>(MD) &&
+                    !isa<CXXDestructorDecl>(MD) &&
+                    isMonitorClass(MD->getParent());
+      MonitorAccessVisitor(S, Locked)
+          .TraverseStmt(const_cast<Stmt *>(FD->getBody()));
+      if (const auto *Ctor = dyn_cast<CXXConstructorDecl>(FD))
+        for (const CXXCtorInitializer *I : Ctor->inits())
+          if (I->getInit())
+            MonitorAccessVisitor(S, false)
+                .TraverseStmt(const_cast<Expr *>(I->getInit()));
+    }
   if (isTrusted(S, D->getLocation()))
     return;
   // __unsafe lifts the body's rules only: the signature is what callers are
