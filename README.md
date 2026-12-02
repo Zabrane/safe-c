@@ -250,9 +250,9 @@ The order, the four levels a file goes through and the tooling: [adoption](safe-
 Every number compares the same code built by the same compiler with and without `-fsafe-c` (or `-fsafe-cxx`), on
 macOS arm64, so it shows only what Safe C adds.
 
-**Run time.** Ownership, borrows, null and race rules are checked at compile time and cost nothing when the program
-runs. What costs is the bounds checks the compiler cannot prove away, mostly in loops that read one byte at a time.
-Checking a whole copy once instead of each byte (a slice) is how zlib's inflate and puff got back to full speed.
+**Run time.** Zero overhead for ownership, borrows, use after free, double free, null and data races: all checked at
+compile time. The only run-time cost is bounds checks the compiler cannot prove away, from none to about a third below.
+They can be turned off per function with `__unsafe _No_bounds_checks`.
 
 | Code | Speed | Notes |
 |---|---|---|
