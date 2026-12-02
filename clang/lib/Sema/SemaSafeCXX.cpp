@@ -410,9 +410,17 @@ static const VarDecl *rangeEndOf(const Expr *E, StringRef &Name) {
 // Library iterators that do not check their bounds (tree, hash, list and
 // deque iterators): dereferencing end() or stepping past begin() is not
 // caught at run time.
+// An iterator that grows its container or writes to a stream: it cannot run
+// past an end.
+static bool isGrowingIterator(StringRef N) {
+  return N == "back_insert_iterator" || N == "front_insert_iterator" ||
+         N == "insert_iterator" || N == "ostream_iterator" ||
+         N == "ostreambuf_iterator";
+}
+
 static bool isUncheckedStdIterator(QualType T) {
   StringRef N = stdRecordName(T);
-  if (N.empty())
+  if (N.empty() || isGrowingIterator(N))
     return false;
   if (N == "reverse_iterator" || N == "move_iterator" ||
       N == "counted_iterator") {
@@ -768,8 +776,8 @@ static bool isAllowedLibraryFunctionName(StringRef N) {
       // what assert expands to
       "__builtin_expect", "__assert_rtn", "__assert_fail", "__assert",
       // streams
-      "endl", "flush", "setprecision", "setw", "setfill", "boolalpha", "fixed",
-      "hex", "dec"};
+      "back_inserter", "front_inserter", "inserter", "endl", "flush",
+      "setprecision", "setw", "setfill", "boolalpha", "fixed", "hex", "dec"};
   return Names.contains(N);
 }
 
@@ -1166,6 +1174,10 @@ public:
     // A lambda is held to the lambda rules instead.
     if (const auto *RD = T->getAsCXXRecordDecl(); RD && RD->isLambda())
       return;
+    // std::back_inserter(v) handed to an algorithm: making it already counts
+    // as changing v, and the temporary ends with the call.
+    if (isGrowingIterator(stdRecordName(T)))
+      return;
     if (HarmlessTemps.contains(E))
       return;
     if (E->isPRValue() && T->isRecordType() && containsBorrow(T) &&
@@ -1410,6 +1422,29 @@ public:
             "use the index form: s.insert(i, 1, c), s.erase(i, n), "
             "s.replace(i, n, t)");
     }
+    // Library algorithms write through a raw pointer taken from the output
+    // iterator, unchecked: only an iterator that grows its container (or
+    // writes to a stream) cannot run past the end.
+    if (inStd(FD))
+      for (unsigned I = Shift; I < Args.size(); ++I) {
+        if (I - Shift >= FD->getNumParams())
+          break;
+        const ParmVarDecl *P = FD->getParamDecl(I - Shift);
+        if (!P->getIdentifier() || !(P->getName().starts_with("__result") ||
+                                     P->getName().starts_with("__out") ||
+                                     P->getName().starts_with("__d_first")))
+          continue;
+        StringRef N = stdRecordName(Args[I]->getType());
+        if (!N.contains("iter") || N == "back_insert_iterator" ||
+            N == "front_insert_iterator" || N == "insert_iterator" ||
+            N == "ostream_iterator" || N == "ostreambuf_iterator")
+          continue;
+        ban(S, Args[I]->getBeginLoc(),
+            "an algorithm writing through a plain output iterator",
+            "nothing stops it at the end; write to std::back_inserter(out), "
+            "or use the container's assign");
+        break;
+      }
     // unique_ptr<B> deletes through B: B needs a virtual destructor to hold a
     // D (shared_ptr keeps the real deleter, so it is fine).
     if (const auto *MD = dyn_cast<CXXMethodDecl>(FD);
