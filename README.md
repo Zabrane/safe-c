@@ -128,7 +128,7 @@ macOS only for now: its bounds checks are libc++'s, which Linux's default librar
 It is experimental. The core borrow rules are proven in Lean ([safe-c-lean/SafeCxx](safe-c-lean/SafeCxx)); thirteen blind
 attack rounds and an API generator that builds about 4,800 programs per run have found and closed every hole so far, and the
 attacks continue until rounds come back clean. [json11](clang/utils/safe-cxx/ports/json11), a C++ JSON parser, ports with 4.3% of
-its lines changed and runs at the same speed. These are refused:
+its lines changed and passes its own tests. These are refused:
 
 | Refused | Use instead |
 |---|---|
