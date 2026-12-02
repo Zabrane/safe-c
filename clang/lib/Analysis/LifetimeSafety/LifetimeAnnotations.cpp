@@ -164,8 +164,12 @@ static bool elidedSourceMatches(const FunctionDecl *FD, QualType Source) {
 bool implicitObjectParamIsLifetimeBound(const FunctionDecl *FD) {
   if (getImplicitObjectParamLifetimeBoundAttr(FD))
     return true;
+  // A library function object (std::ranges::next, std::ranges::find) holds
+  // nothing: its result comes from the arguments, not from the object.
   if (const auto *MD = dyn_cast_or_null<CXXMethodDecl>(FD);
-      MD && MD->isInstance() && safeCXXElidedLifetimeBound(FD))
+      MD && MD->isInstance() && safeCXXElidedLifetimeBound(FD) &&
+      !(MD->getOverloadedOperator() == OO_Call &&
+        isInStlNamespace(MD->getParent())))
     return true;
   return isNormalAssignmentOperator(FD);
 }

@@ -477,6 +477,12 @@ static StringRef calledName(const FunctionDecl *FD) {
   const auto *MD = dyn_cast<CXXMethodDecl>(FD);
   if (!MD || MD->getOverloadedOperator() != OO_Call)
     return StringRef();
+  // std::ranges::advance is the object std::ranges::__advance itself.
+  if (const IdentifierInfo *RI = MD->getParent()->getIdentifier()) {
+    StringRef R = RI->getName();
+    if (R.consume_front("__") && !R.empty() && R != "fn")
+      return R;
+  }
   const auto *NS = dyn_cast<NamespaceDecl>(MD->getParent()->getParent());
   if (!NS || !NS->getIdentifier())
     return StringRef();
@@ -1409,10 +1415,16 @@ public:
     // Code given a string_view& or iterator& can make the caller's variable
     // borrow something else. In the library only swap, exchange and
     // iter_swap do that (algorithms take a range by R&& but never reassign it).
-    bool Reassigns = !inStd(FD) ||
-                     (FD->getIdentifier() &&
-                      (FD->getName() == "swap" || FD->getName() == "exchange" ||
-                       FD->getName() == "iter_swap"));
+    StringRef Called = calledName(FD);
+    bool Reassigns =
+        !inStd(FD) || Called == "swap" || Called == "exchange" ||
+        Called == "iter_swap" ||
+        // advance(it, bound) can leave it at the bound of
+        // another container; advance(it, n) only moves it.
+        (Called == "advance" &&
+         llvm::any_of(Args.drop_front(Shift + 1), [](const Expr *A) {
+           return stdRecordName(A->getType()).contains("iter");
+         }));
     if (Reassigns)
       for (unsigned I = Shift; I < Args.size(); ++I)
         if (I - Shift < FD->getNumParams() &&
@@ -1518,6 +1530,47 @@ public:
     if (const auto *MD = dyn_cast<CXXMethodDecl>(FD);
         MD && MD->getIdentifier()) {
       StringRef R = stdRecordName(MD->getParent()), M = MD->getName();
+      // libc++'s hardening checks erase's position but not insert's or
+      // emplace's, so one past end() writes past the elements. A position
+      // made here, from begin()/end() or ranges::next clamped to end(),
+      // cannot be.
+      if (R == "vector" && (M == "insert" || M == "emplace") &&
+          MD->getNumParams() >= 1 &&
+          stdRecordName(MD->getParamDecl(0)->getType()).contains("iter") &&
+          Shift < Args.size()) {
+        const Expr *P = Args[Shift];
+        while (true) {
+          P = P->IgnoreParenImpCasts();
+          if (const auto *M2 = dyn_cast<MaterializeTemporaryExpr>(P))
+            P = M2->getSubExpr();
+          else if (const auto *B = dyn_cast<CXXBindTemporaryExpr>(P))
+            P = B->getSubExpr();
+          else if (const auto *CE = dyn_cast<CXXConstructExpr>(P);
+                   CE && CE->getNumArgs() == 1)
+            P = CE->getArg(0);
+          else
+            break;
+        }
+        bool Made = false;
+        if (const auto *MC = dyn_cast<CXXMemberCallExpr>(P))
+          if (const auto *Callee = MC->getMethodDecl();
+              Callee && Callee->getIdentifier()) {
+            StringRef C = Callee->getName();
+            Made = C == "begin" || C == "end" || C == "cbegin" || C == "cend";
+          }
+        if (const auto *CE = dyn_cast<CallExpr>(P);
+            !Made && CE && CE->getDirectCallee() &&
+            inStd(CE->getDirectCallee()) &&
+            calledName(CE->getDirectCallee()) == "next" &&
+            CE->getNumArgs() == 3 + (isa<CXXOperatorCallExpr>(CE) ? 1 : 0))
+          Made = true;
+        if (!Made)
+          ban(S, Args[Shift]->getBeginLoc(),
+              "an insert or emplace position that is not begin(), end() or "
+              "a clamped std::ranges::next",
+              "the position is not checked; write "
+              "v.insert(std::ranges::next(v.begin(), i, v.end()), x)");
+      }
       if ((R == "vector" || R == "deque") && M == "insert" &&
           MD->getNumParams() == 3 &&
           MD->getParamDecl(1)->getType()->isIntegerType())
