@@ -1600,7 +1600,12 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
   // Safe C++: a call's result that borrows from an argument may point
   // anywhere inside it (an element, a buffer), so it holds interior loans.
   // An assignment operator returns the object itself.
-  bool InteriorCall = SafeCXX && !isNormalAssignmentOperator(FD);
+  // A view class refers to the whole of what its constructor is given, so
+  // building one borrows those objects, not their insides.
+  bool ViewCtor = false;
+  if (const auto *Ctor = dyn_cast<CXXConstructorDecl>(FD))
+    ViewCtor = isSafeCXXViewClass(Ctor->getParent());
+  bool InteriorCall = SafeCXX && !isNormalAssignmentOperator(FD) && !ViewCtor;
   // Through a view or iterator (*it, s[i], sv.substr) the result is in the
   // region the view already names, not one level further in.
   auto InteriorFrom = [&](const Expr *Arg) {
@@ -1666,10 +1671,16 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
                isPointerLikeType(Args[I]->getType()) &&
                ArgList->getLength() == CallList->getLength() + 1) {
       // Safe C++: a call on a view or iterator variable (sv.substr, it + 1,
-      // sp[3]) borrows what the view points into, not the variable.
+      // sp[3]) borrows what the view points into, not the variable. A view
+      // class's methods return something inside the whole objects it refers
+      // to.
+      const auto *ViewMD = dyn_cast<CXXMethodDecl>(FD);
+      bool InsideTarget = I == 0 && ViewMD && hasImplicitObjectArg(*ViewMD) &&
+                          isSafeCXXViewClass(ViewMD->getParent());
       CurrentBlockFacts.push_back(FactMgr.createFact<OriginFlowFact>(
           CallList->getOuterOriginID(),
-          ArgList->peelOuterOrigin()->getOuterOriginID(), KillSrc));
+          ArgList->peelOuterOrigin()->getOuterOriginID(), KillSrc,
+          InsideTarget));
       KillSrc = false;
     } else if (ShouldTrackArg) {
       // Lifetimebound on a non-GSL-ctor function means the returned

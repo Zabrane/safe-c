@@ -38,6 +38,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringSet.h"
+#include <variant>
 
 using namespace clang;
 
@@ -59,6 +60,7 @@ static const unsigned SafeCXXFindings[] = {
     diag::warn_lifetime_safety_dangling_global_in_main,
     diag::warn_lifetime_safety_capture_by_violation,
     diag::warn_lifetime_safety_noescape_escapes,
+    diag::warn_lifetime_safety_inapplicable_lifetimebound,
     diag::warn_lifetime_safety_field_origin_escape,
     diag::warn_lifetime_safety_destructor_use_after_scope,
     diag::warn_lifetime_safety_destructor_use_after_invalidation,
@@ -814,6 +816,8 @@ public:
   }
 
   bool VisitBinaryOperator(BinaryOperator *E) {
+    if (E->getOpcode() == BO_Assign)
+      checkViewFieldAssign(E->getLHS(), E->getOperatorLoc());
     switch (E->getOpcode()) {
     case BO_Add:
     case BO_Sub:
@@ -1031,6 +1035,16 @@ public:
 
   // p->m through a const unique_ptr: a const method or nothing.
   bool VisitMemberExpr(MemberExpr *ME) {
+    // A view class's borrow fields are read through its methods, which the
+    // checker ties to what it borrows; a field read from outside is not.
+    if (const auto *F = dyn_cast<FieldDecl>(ME->getMemberDecl());
+        F &&
+        lifetimes::isSafeCXXViewClass(
+            dyn_cast<CXXRecordDecl>(F->getParent())) &&
+        containsBorrow(F->getType()) &&
+        !isa<CXXThisExpr>(ME->getBase()->IgnoreParenImpCasts()))
+      ban(S, ME->getMemberLoc(), "reading a view class's borrow from outside",
+          "add a method that returns it");
     if (const auto *F = dyn_cast<FieldDecl>(ME->getMemberDecl());
         F && !containsBorrow(F->getType()))
       HarmlessTemps.insert(tempCore(ME->getBase()));
@@ -1047,6 +1061,10 @@ public:
     // A const method changes nothing.
     if (const auto *MD = dyn_cast<CXXMethodDecl>(ME->getMemberDecl());
         MD && MD->isConst())
+      return true;
+    // A scalar field has no inside for a write to invalidate.
+    if (const auto *F = dyn_cast<FieldDecl>(ME->getMemberDecl());
+        F && F->getType()->isScalarType())
       return true;
     if (Shared)
       checkSharedAccess(Written, ME->getBeginLoc());
@@ -1070,6 +1088,21 @@ public:
   }
 
   const Expr *CurCall = nullptr;
+  const FunctionDecl *Fn = nullptr;
+
+  // A view class's borrows are set by its constructor and nowhere else.
+  void checkViewFieldAssign(const Expr *LHS, SourceLocation Loc) {
+    const auto *ME = dyn_cast<MemberExpr>(LHS->IgnoreParenImpCasts());
+    const auto *F = ME ? dyn_cast<FieldDecl>(ME->getMemberDecl()) : nullptr;
+    // A reference field cannot be rebound: assigning one writes through it.
+    if (F &&
+        lifetimes::isSafeCXXViewClass(
+            dyn_cast<CXXRecordDecl>(F->getParent())) &&
+        !F->getType()->isReferenceType() && containsBorrow(F->getType()) &&
+        !isa_and_nonnull<CXXConstructorDecl>(Fn))
+      ban(S, Loc, "changing what a view class borrows",
+          "build a new one; its borrows are set by its constructor");
+  }
 
   // A member of an allowed type, an operator, or a listed function. The
   // type of the object (not the class that declares the member, which may be
@@ -1390,6 +1423,9 @@ public:
               dyn_cast<LambdaExpr>(OC->getArg(0)->IgnoreImplicit()))
         AllowedLambdas.insert(LE);
     checkBorrowTemporary(CE);
+    if (const auto *OC = dyn_cast<CXXOperatorCallExpr>(CE);
+        OC && OC->getOperator() == OO_Equal && OC->getNumArgs() == 2)
+      checkViewFieldAssign(OC->getArg(0), OC->getOperatorLoc());
     const FunctionDecl *FD = CE->getDirectCallee();
     if (!FD) {
       // A call through a function pointer or a member pointer is invisible
@@ -1435,6 +1471,227 @@ public:
     checkArgs(CE->getConstructor(), Args, 0, CE->getBeginLoc());
     CurCall = nullptr;
     return true;
+  }
+};
+
+// Null smart pointers and empty optionals, on local variables. A local
+// becomes possibly null only through something visible (default
+// construction, nullptr or nullopt, reset(), release()); a check (if (p),
+// if (!p) return;, p != nullptr, o.has_value()) makes it non-null again on
+// that path. Dereferencing one that may be null is an error. Everything else
+// (parameters, fields, what a function returns) is taken as non-null here:
+// the run-time null trap still stops those, so this check only moves the
+// obvious mistakes to compile time, at no run-time cost.
+class NullChecker {
+  Sema &S;
+  AnalysisDeclContext &AC;
+  llvm::DenseMap<const VarDecl *, unsigned> Index;
+  SmallVector<const VarDecl *, 8> Vars;
+  llvm::SmallPtrSet<const VarDecl *, 4> Reported;
+
+  static bool isNullableType(QualType T) {
+    StringRef N = stdRecordName(T);
+    return N == "unique_ptr" || N == "shared_ptr" || N == "optional";
+  }
+  std::optional<unsigned> var(const Expr *E) {
+    const auto *DRE =
+        dyn_cast_or_null<DeclRefExpr>(E ? E->IgnoreParenImpCasts() : nullptr);
+    const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+    if (!VD || !VD->isLocalVarDecl() || VD->getType()->isReferenceType() ||
+        !isNullableType(VD->getType()))
+      return std::nullopt;
+    auto [It, New] = Index.try_emplace(VD, Vars.size());
+    if (New)
+      Vars.push_back(VD);
+    return It->second;
+  }
+  // What a value assigned or used to initialize gives: true if it may be
+  // null, false if not, or the state of another tracked local.
+  std::variant<bool, unsigned> classify(const Expr *E,
+                                        const llvm::BitVector &St) {
+    if (!E)
+      return true;
+    E = E->IgnoreImplicit();
+    // reset() is reset(pointer = nullptr).
+    if (const auto *DA = dyn_cast<CXXDefaultArgExpr>(E))
+      return classify(DA->getExpr(), St);
+    if (const auto *CE = dyn_cast<CXXConstructExpr>(E)) {
+      if (CE->getNumArgs() == 0)
+        return true;
+      return classify(CE->getArg(0), St);
+    }
+    if (isa<CXXNullPtrLiteralExpr, GNUNullExpr>(E))
+      return true;
+    // pointer(): a value-initialized pointer is null.
+    if (isa<CXXScalarValueInitExpr, ImplicitValueInitExpr>(E) &&
+        E->getType()->isPointerType())
+      return true;
+    if (const auto *DRE = dyn_cast<DeclRefExpr>(E->IgnoreParenImpCasts())) {
+      if (DRE->getDecl()->getIdentifier() &&
+          DRE->getDecl()->getName() == "nullopt")
+        return true;
+      if (auto I = var(DRE))
+        return *I;
+    }
+    return false;
+  }
+  void set(llvm::BitVector &St, unsigned I, std::variant<bool, unsigned> V) {
+    if (const bool *B = std::get_if<bool>(&V))
+      St[I] = *B;
+    else
+      St[I] = St[std::get<unsigned>(V)];
+  }
+  void transfer(const CFGBlock &B, llvm::BitVector &St, bool Report) {
+    for (const CFGElement &E : B) {
+      auto CS = E.getAs<CFGStmt>();
+      if (!CS)
+        continue;
+      const Stmt *St0 = CS->getStmt();
+      if (const auto *DS = dyn_cast<DeclStmt>(St0)) {
+        for (const Decl *D : DS->decls())
+          if (const auto *VD = dyn_cast<VarDecl>(D);
+              VD && VD->isLocalVarDecl() && isNullableType(VD->getType())) {
+            auto [It, New] = Index.try_emplace(VD, Vars.size());
+            if (New) {
+              Vars.push_back(VD);
+              St.resize(Vars.size());
+            }
+            set(St, It->second, classify(VD->getInit(), St));
+          }
+        continue;
+      }
+      if (const auto *OC = dyn_cast<CXXOperatorCallExpr>(St0);
+          OC && OC->getNumArgs() > 0)
+        if (auto I = var(OC->getArg(0))) {
+          if (*I >= St.size())
+            St.resize(Vars.size());
+          if (OC->getOperator() == OO_Equal && OC->getNumArgs() == 2)
+            set(St, *I, classify(OC->getArg(1), St));
+          else if ((OC->getOperator() == OO_Star ||
+                    OC->getOperator() == OO_Arrow) &&
+                   St[*I] && Report && Reported.insert(Vars[*I]).second)
+            ban(S, OC->getBeginLoc(),
+                ("dereferencing '" + Vars[*I]->getName().str() +
+                 "', which may be null here")
+                    .c_str(),
+                "check it first (if (p)), or give it a value");
+        }
+      if (const auto *MC = dyn_cast<CXXMemberCallExpr>(St0))
+        if (auto I = var(MC->getImplicitObjectArgument()))
+          if (const CXXMethodDecl *MD = MC->getMethodDecl();
+              MD && MD->getIdentifier()) {
+            if (*I >= St.size())
+              St.resize(Vars.size());
+            StringRef N = MD->getName();
+            if (N == "release" ||
+                (N == "reset" && (MC->getNumArgs() == 0 ||
+                                  classify(MC->getArg(0), St) ==
+                                      std::variant<bool, unsigned>(true))))
+              St[*I] = true;
+            else if (N == "reset" || N == "emplace")
+              St[*I] = false;
+            else if (N == "swap")
+              St[*I] = false;
+          }
+    }
+  }
+  // The variable a branch condition tests, and whether its true branch means
+  // non-null.
+  std::optional<std::pair<unsigned, bool>> test(const Expr *C) {
+    if (!C)
+      return std::nullopt;
+    C = C->IgnoreParenImpCasts();
+    if (const auto *U = dyn_cast<UnaryOperator>(C);
+        U && U->getOpcode() == UO_LNot) {
+      if (auto T = test(U->getSubExpr()))
+        return std::make_pair(T->first, !T->second);
+      return std::nullopt;
+    }
+    if (const auto *MC = dyn_cast<CXXMemberCallExpr>(C)) {
+      const CXXMethodDecl *MD = MC->getMethodDecl();
+      if (MD && (isa<CXXConversionDecl>(MD) ||
+                 (MD->getIdentifier() && MD->getName() == "has_value")))
+        if (auto I = var(MC->getImplicitObjectArgument()))
+          return std::make_pair(*I, true);
+    }
+    if (const auto *OC = dyn_cast<CXXOperatorCallExpr>(C);
+        OC && OC->getNumArgs() == 2 &&
+        (OC->getOperator() == OO_EqualEqual ||
+         OC->getOperator() == OO_ExclaimEqual)) {
+      const Expr *A = OC->getArg(0), *B = OC->getArg(1);
+      if (!var(A))
+        std::swap(A, B);
+      auto I = var(A);
+      const Expr *BI = B->IgnoreImplicit();
+      bool IsNull = isa<CXXNullPtrLiteralExpr>(BI->IgnoreParenImpCasts());
+      if (const auto *D = dyn_cast<DeclRefExpr>(BI->IgnoreParenImpCasts());
+          D && D->getDecl()->getIdentifier() &&
+          D->getDecl()->getName() == "nullopt")
+        IsNull = true;
+      if (I && IsNull)
+        return std::make_pair(*I, OC->getOperator() == OO_ExclaimEqual);
+    }
+    return std::nullopt;
+  }
+
+public:
+  NullChecker(Sema &S, AnalysisDeclContext &AC) : S(S), AC(AC) {}
+  void run() {
+    CFG *Cfg = AC.getCFG();
+    if (!Cfg)
+      return;
+    // Collect the tracked locals first so every state has their size.
+    for (const CFGBlock *B : *Cfg)
+      for (const CFGElement &E : *B)
+        if (auto CS = E.getAs<CFGStmt>())
+          if (const auto *DS = dyn_cast<DeclStmt>(CS->getStmt()))
+            for (const Decl *D : DS->decls())
+              if (const auto *VD = dyn_cast<VarDecl>(D);
+                  VD && VD->isLocalVarDecl() && isNullableType(VD->getType()))
+                Index.try_emplace(VD, Vars.size()).second ? Vars.push_back(VD)
+                                                          : void();
+    if (Vars.empty())
+      return;
+    unsigned N = Vars.size();
+    std::vector<llvm::BitVector> Out(Cfg->getNumBlockIDs(), llvm::BitVector(N));
+    std::vector<bool> Seen(Cfg->getNumBlockIDs(), false);
+    auto In = [&](const CFGBlock &B) {
+      llvm::BitVector St(N);
+      for (CFGBlock::const_pred_iterator P = B.pred_begin(); P != B.pred_end();
+           ++P) {
+        const CFGBlock *PB = *P;
+        if (!PB || !Seen[PB->getBlockID()])
+          continue;
+        llvm::BitVector From = Out[PB->getBlockID()];
+        // A tested variable is non-null on the branch that says so.
+        if (auto T = test(dyn_cast_or_null<Expr>(PB->getTerminatorCondition()));
+            T && PB->succ_size() == 2 && T->first < N) {
+          bool TrueEdge = *PB->succ_begin() == &B;
+          bool FalseEdge = *(PB->succ_begin() + 1) == &B;
+          if (TrueEdge != FalseEdge)
+            From[T->first] = TrueEdge ? !T->second : T->second;
+        }
+        St |= From;
+      }
+      return St;
+    };
+    ForwardDataflowWorklist WL(*Cfg, AC);
+    for (const CFGBlock *B : *Cfg)
+      WL.enqueueBlock(B);
+    while (const CFGBlock *B = WL.dequeue()) {
+      llvm::BitVector St = In(*B);
+      transfer(*B, St, /*Report=*/false);
+      St.resize(N);
+      if (!Seen[B->getBlockID()] || St != Out[B->getBlockID()]) {
+        Seen[B->getBlockID()] = true;
+        Out[B->getBlockID()] = St;
+        WL.enqueueSuccessors(B);
+      }
+    }
+    for (const CFGBlock *B : *Cfg) {
+      llvm::BitVector St = In(*B);
+      transfer(*B, St, /*Report=*/true);
+    }
   }
 };
 
@@ -1597,8 +1854,12 @@ static void checkInitUsesOnlyBuiltMembers(Sema &S, const FieldDecl *Field,
             "members after this one are not built yet; compute the value "
             "with a static function");
       else if (const auto *F = dyn_cast<FieldDecl>(ME->getMemberDecl());
-               F && (!Field || F->getParent() != Field->getParent() ||
-                     F->getFieldIndex() >= Field->getFieldIndex()))
+               F && Field &&
+               !(F->getParent() != Field->getParent() &&
+                 cast<CXXRecordDecl>(Field->getParent())
+                     ->isDerivedFrom(cast<CXXRecordDecl>(F->getParent()))) &&
+               (F->getParent() != Field->getParent() ||
+                F->getFieldIndex() >= Field->getFieldIndex()))
         ban(S, ME->getMemberLoc(), "reading a member that is not built yet",
             "a member initializer may read only members declared before it");
       return true;
@@ -1614,10 +1875,37 @@ static void checkInitUsesOnlyBuiltMembers(Sema &S, const FieldDecl *Field,
   F.TraverseStmt(const_cast<Expr *>(Init));
 }
 
+static bool getImplicitObjectLifetimeBound(const FunctionDecl *FD) {
+  return lifetimes::implicitObjectParamIsLifetimeBound(FD) &&
+         !lifetimes::safeCXXElidedLifetimeBound(FD);
+}
+
 void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
                                  AnalysisDeclContext &AC) {
-  if (isTrusted(S, D->getLocation()) || isSuppressed(D))
+  if (isTrusted(S, D->getLocation()))
     return;
+  // __unsafe lifts the body's rules only: the signature is what callers are
+  // checked against, so it is always checked.
+  bool Unsafe = isSuppressed(D);
+  if (const auto *FD = dyn_cast<FunctionDecl>(D); FD && Unsafe) {
+    QualType R = FD->getReturnType();
+    bool Names = getImplicitObjectLifetimeBound(FD) ||
+                 llvm::any_of(FD->parameters(), [](const ParmVarDecl *P) {
+                   return P->hasAttr<LifetimeBoundAttr>();
+                 });
+    if ((R->isReferenceType() || R->isPointerType() ||
+         lifetimes::isPointerLikeType(R)) &&
+        !Names)
+      ban(S, FD->getLocation(),
+          "an __unsafe function that returns a reference, pointer or view "
+          "without saying what it borrows from",
+          "its body is not checked, so mark the parameters (or this) it "
+          "borrows from with [[clang::lifetimebound]]");
+    if (const auto *Ctor = dyn_cast<CXXConstructorDecl>(FD);
+        Ctor && lifetimes::isSafeCXXViewClass(Ctor->getParent()))
+      ban(S, FD->getLocation(), "an __unsafe constructor of a view class",
+          "the constructor says what the view borrows, so it is checked");
+  }
   if (const auto *FD = dyn_cast<FunctionDecl>(D)) {
     if (FD->isVariadic())
       ban(S, FD->getLocation(), "a C variadic function",
@@ -1671,15 +1959,26 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
           "iterator",
           "return the reference, view or iterator itself, or an owning value");
   }
+  if (Unsafe)
+    return;
   BanVisitor V(S);
+  V.Fn = dyn_cast<FunctionDecl>(D);
   V.TraverseStmt(const_cast<Stmt *>(D->getBody()));
   if (const auto *Ctor = dyn_cast<CXXConstructorDecl>(D))
     for (const CXXCtorInitializer *I : Ctor->inits())
       if (I->isWritten()) {
         V.TraverseStmt(I->getInit());
         checkInitUsesOnlyBuiltMembers(S, I->getMember(), I->getInit());
+        // A view class's initializers (base and delegating ones too) may not
+        // make a temporary: the view would borrow it past the constructor.
+        if (lifetimes::isSafeCXXViewClass(Ctor->getParent()) &&
+            makesTemporary(I->getInit()))
+          ban(S, I->getSourceLocation(),
+              "a view class initializer that makes a temporary",
+              "the view would outlive it; take what it borrows as a parameter");
       }
   MoveChecker(S, AC).run();
+  NullChecker(S, AC).run();
 }
 
 void clang::SafeCXXCheckFieldInit(Sema &S, const FieldDecl *Field,
@@ -1707,6 +2006,12 @@ void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
     if (StringRef Bad = disallowedStdType(T); !Bad.empty())
       ban(S, F->getLocation(), ("std::" + Bad.str()).c_str(),
           "it is not on the Safe C++ library list yet");
+    // A view class holds borrows and plain values: an owning field would be
+    // something its own borrows could point into, which a copy breaks.
+    if (lifetimes::isSafeCXXViewClass(RD) && !containsBorrow(T) &&
+        T.isDestructedType())
+      ban(S, F->getLocation(), "an owning field in a view class",
+          "a view class holds only borrows and plain values");
     if (containsBorrow(T) && !lifetimes::isSafeCXXViewClass(RD))
       // A borrow stored in an object outlives anything the analysis can
       // follow. Owning types and indices can be stored.
