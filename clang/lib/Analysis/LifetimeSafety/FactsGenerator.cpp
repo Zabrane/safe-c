@@ -308,6 +308,44 @@ static bool isSafeCXXElementStep(const FunctionDecl *FD,
              FD->getName());
 }
 
+// The name of a library algorithm (std::sort, or std::ranges::__sort's
+// operator()).
+static StringRef libraryAlgorithmName(const FunctionDecl *FD) {
+  if (!isInStlNamespace(FD))
+    return {};
+  if (const auto *MD = dyn_cast<CXXMethodDecl>(FD)) {
+    if (MD->getOverloadedOperator() != OO_Call ||
+        !MD->getParent()->getIdentifier())
+      return {};
+    StringRef N = MD->getParent()->getName();
+    return N.consume_front("__") ? N : StringRef();
+  }
+  return FD->getIdentifier() ? FD->getName() : StringRef();
+}
+
+// Library algorithms that change the elements of their input range in place.
+// Every other algorithm only reads its inputs and writes only through its
+// output iterator (__result).
+static bool algorithmWritesInputs(StringRef N) {
+  static const llvm::StringSet<> Names = {
+      "sort",          "stable_sort", "partial_sort",     "nth_element",
+      "reverse",       "rotate",      "shuffle",          "fill",
+      "fill_n",        "generate",    "generate_n",       "for_each",
+      "for_each_n",    "replace",     "replace_if",       "remove",
+      "remove_if",     "unique",      "partition",        "stable_partition",
+      "swap_ranges",   "iota",        "next_permutation", "prev_permutation",
+      "make_heap",     "push_heap",   "pop_heap",         "sort_heap",
+      "inplace_merge", "iter_swap",   "transform"};
+  return Names.contains(N);
+}
+
+static bool isOutputParam(const ParmVarDecl *P) {
+  return P && P->getIdentifier() &&
+         (P->getName().starts_with("__result") ||
+          P->getName().starts_with("__out") ||
+          P->getName().starts_with("__d_first"));
+}
+
 static bool isStdIteratorType(QualType T) {
   const auto *RD = T.getNonReferenceType()->getAsCXXRecordDecl();
   return RD && RD->getIdentifier() && isInStlNamespace(RD) &&
@@ -408,9 +446,15 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
               dyn_cast<DeclRefExpr>(Out[Object].E->IgnoreParenImpCasts()))
         SameVar =
             rangeBaseVar(Args[I]) && rangeBaseVar(Args[I]) == ODRE->getDecl();
+    // An algorithm writes through an output iterator, and through its input
+    // iterators only if it changes elements in place.
+    StringRef Alg = libraryAlgorithmName(FD);
+    bool Output = isOutputParam(P);
     bool Writes = (Kind == K::Other || Kind == K::Position) &&
-                  !viewIsConst(Args[I]->getType());
-    Out.push_back({L->getOuterOriginID(), Args[I], Kind, -1, SameVar, Writes});
+                  !viewIsConst(Args[I]->getType()) &&
+                  (Alg.empty() || Output || algorithmWritesInputs(Alg));
+    Out.push_back(
+        {L->getOuterOriginID(), Args[I], Kind, -1, SameVar, Writes, Output});
     Names.push_back(P && P->getIdentifier() ? P->getName() : StringRef());
   }
   // libc++ names the ends of each input range __first[N] and __last[N].
@@ -1403,7 +1447,10 @@ void FactsGenerator::handleInvalidatingCall(const Expr *Call,
       QualType Target = T->isReferenceType() ? T.getNonReferenceType() : T;
       if ((isPointerLikeType(Target) || isStdIteratorType(Target)) &&
           !viewIsConst(Target)) {
-        if (mayWriteThroughViews(FD))
+        StringRef Alg = libraryAlgorithmName(FD);
+        bool Reads =
+            !Alg.empty() && !isOutputParam(PVD) && !algorithmWritesInputs(Alg);
+        if (mayWriteThroughViews(FD) && !Reads)
           InvalidateTarget(Args[I]);
       } else if ((T->isReferenceType() || T->isPointerType()) &&
                  !T->getPointeeType().isConstQualified())

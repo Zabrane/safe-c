@@ -703,7 +703,12 @@ static bool isAllowedLibraryFunctionName(StringRef N) {
       "accumulate", "reduce", "iota", "min_element", "max_element",
       "minmax_element", "lower_bound", "upper_bound", "equal_range",
       "binary_search", "is_sorted", "erase", "erase_if", "equal", "mismatch",
-      "contains", "fold_left", "shuffle",
+      "contains", "fold_left",
+      // read their input, write only through the output iterator
+      "rotate_copy", "reverse_copy", "remove_copy", "remove_copy_if",
+      "replace_copy", "replace_copy_if", "unique_copy", "copy_backward",
+      "move_backward", "merge", "set_union", "set_intersection",
+      "set_difference", "lexicographical_compare", "includes", "shuffle",
       // <cmath>, <cstdlib>, <cctype>
       "abs", "labs", "llabs", "fabs", "sqrt", "cbrt", "pow", "exp", "exp2",
       "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan",
@@ -946,6 +951,23 @@ public:
   }
 
   bool VisitVarDecl(VarDecl *VD) {
+    // std::string s(s), string_view r = r: the object is read before it is
+    // built.
+    if (const Expr *Init = VD->getInit(); Init && !isa<ParmVarDecl>(VD)) {
+      struct Self : RecursiveASTVisitor<Self> {
+        const VarDecl *VD;
+        bool Found = false;
+        bool VisitDeclRefExpr(DeclRefExpr *E) {
+          Found |= E->getDecl() == VD;
+          return true;
+        }
+      } F;
+      F.VD = VD;
+      F.TraverseStmt(const_cast<Expr *>(Init));
+      if (F.Found)
+        ban(S, VD->getLocation(), "a variable named in its own initializer",
+            "it is read before it is built");
+    }
     if (isa<ParmVarDecl>(VD) || !VD->isLocalVarDecl() || VD->isImplicit())
       return true;
     if (const auto *DD = dyn_cast<DecompositionDecl>(VD);
@@ -1850,7 +1872,13 @@ static void checkInitUsesOnlyBuiltMembers(Sema &S, const FieldDecl *Field,
     Sema &S;
     const FieldDecl *Field;
     Finder(Sema &S, const FieldDecl *F) : S(S), Field(F) {}
-    bool TraverseLambdaExpr(LambdaExpr *) { return true; }
+    // A lambda's body runs later, but its init-captures run here.
+    bool TraverseLambdaExpr(LambdaExpr *LE) {
+      for (Expr *Init : LE->capture_inits())
+        if (Init)
+          TraverseStmt(Init);
+      return true;
+    }
     bool VisitMemberExpr(MemberExpr *ME) {
       if (!isa<CXXThisExpr>(ME->getBase()->IgnoreParenImpCasts()))
         return true;
@@ -1859,12 +1887,13 @@ static void checkInitUsesOnlyBuiltMembers(Sema &S, const FieldDecl *Field,
             "members after this one are not built yet; compute the value "
             "with a static function");
       else if (const auto *F = dyn_cast<FieldDecl>(ME->getMemberDecl());
-               F && Field &&
-               !(F->getParent() != Field->getParent() &&
-                 cast<CXXRecordDecl>(Field->getParent())
-                     ->isDerivedFrom(cast<CXXRecordDecl>(F->getParent()))) &&
-               (F->getParent() != Field->getParent() ||
-                F->getFieldIndex() >= Field->getFieldIndex()))
+               F &&
+               (!Field ||
+                (!(F->getParent() != Field->getParent() &&
+                   cast<CXXRecordDecl>(Field->getParent())
+                       ->isDerivedFrom(cast<CXXRecordDecl>(F->getParent()))) &&
+                 (F->getParent() != Field->getParent() ||
+                  F->getFieldIndex() >= Field->getFieldIndex()))))
         ban(S, ME->getMemberLoc(), "reading a member that is not built yet",
             "a member initializer may read only members declared before it");
       return true;

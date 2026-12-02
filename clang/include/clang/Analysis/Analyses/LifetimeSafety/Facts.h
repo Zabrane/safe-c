@@ -438,6 +438,7 @@ public:
     int Partner;  // for RangeEnd: index of the range's first iterator
     bool SameVar; // syntactically X.begin() / X.end() on the partner's X
     bool Writes;  // an iterator through which a library algorithm may write
+    bool Output;  // an algorithm's output iterator (__result)
   };
 
 private:

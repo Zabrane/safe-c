@@ -433,6 +433,13 @@ public:
         if ((!IsMut(I) && !IsMut(J)) || Partners(I, J) ||
             Args[I].K == K::Position || Args[J].K == K::Position)
           continue;
+        // Positions into one range given together (first, middle, last) are
+        // the normal form; only an output iterator must not overlap them.
+        auto IsIter = [&](unsigned X) {
+          return Args[X].K == K::Other || Args[X].K == K::RangeEnd;
+        };
+        if (IsIter(I) && IsIter(J) && !Args[I].Output && !Args[J].Output)
+          continue;
         for (LoanID A : Loans(I))
           for (LoanID B : Loans(J))
             if (safeCXXMayOverlap(PathOf(A), PathOf(B))) {
