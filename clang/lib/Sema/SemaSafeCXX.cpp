@@ -416,6 +416,9 @@ static const VarDecl *rangeEndOf(const Expr *E, StringRef &Name) {
 // T&, auto& and auto&& (a forwarding reference binds an lvalue as T&).
 static bool isWritableRefParam(const ParmVarDecl *P) {
   QualType T = P->getType();
+  // auto&... xs: judge the pattern each element of the pack gets.
+  if (const auto *PE = T->getAs<PackExpansionType>())
+    T = PE->getPattern();
   return T->isReferenceType() && !T.getNonReferenceType().isConstQualified();
 }
 
@@ -434,6 +437,35 @@ static void callOperators(const CXXRecordDecl *RD,
         MD && MD->getOverloadedOperator() == OO_Call)
       Out.push_back(MD);
   }
+}
+
+// A user callable that may be handed one object twice yet writes through
+// two of its parameters (or a pack of them).
+static bool isAliasUnsafeCallable(const CXXRecordDecl *RD) {
+  llvm::SmallVector<const FunctionDecl *, 2> Ops;
+  callOperators(RD, Ops);
+  return llvm::any_of(Ops, [](const FunctionDecl *Op) {
+    bool Many = Op->getNumParams() >= 2 ||
+                llvm::any_of(Op->parameters(), [](const ParmVarDecl *P) {
+                  return P->isParameterPack();
+                });
+    return Many && llvm::any_of(Op->parameters(), isWritableRefParam);
+  });
+}
+
+// std::priority_queue<T, V, Cmp>, std::set<T, Cmp>: a comparator given as a
+// template argument is called by the library like one passed to sort.
+static bool hasAliasUnsafeCallableArg(QualType T) {
+  const auto *CTSD = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+      T.getNonReferenceType()->getAsCXXRecordDecl());
+  if (!CTSD || !inStd(CTSD))
+    return false;
+  for (const TemplateArgument &A : CTSD->getTemplateArgs().asArray())
+    if (A.getKind() == TemplateArgument::Type)
+      if (const auto *RD = A.getAsType()->getAsCXXRecordDecl();
+          RD && !inStd(RD) && isAliasUnsafeCallable(RD))
+        return true;
+  return false;
 }
 
 static bool isGrowingIterator(StringRef N) {
@@ -1025,6 +1057,12 @@ public:
   }
 
   bool VisitVarDecl(VarDecl *VD) {
+    if (hasAliasUnsafeCallableArg(VD->getType()))
+      ban(S, VD->getLocation(),
+          "a comparator of writable reference parameters as a template "
+          "argument",
+          "the library may pass the same object twice; take parameters by "
+          "value or const reference");
     // A sink is written in place as a call's argument, so the call's overlap
     // check sees the container it appends to next to the other arguments.
     if (isGrowingIterator(stdRecordName(VD->getType().getNonReferenceType())))
@@ -1477,7 +1515,7 @@ public:
           for (QualType PT : FPT->param_types())
             Bad |= PT->isReferenceType() &&
                    !PT.getNonReferenceType().isConstQualified();
-          if (Bad && (Proj || FPT->getNumParams() >= 2))
+          if (Bad && (Proj || FPT->getNumParams() >= 2 || FPT->isVariadic()))
             ban(S, Args[I]->getBeginLoc(),
                 "a function taking writable references handed to a library "
                 "function",
@@ -1486,7 +1524,11 @@ public:
           continue;
         }
         for (const FunctionDecl *Op : Ops)
-          if ((Proj || Op->getNumParams() >= 2) &&
+          if ((Proj || Op->getNumParams() >= 2 ||
+               llvm::any_of(Op->parameters(),
+                            [](const ParmVarDecl *P) {
+                              return P->isParameterPack();
+                            })) &&
               llvm::any_of(Op->parameters(), isWritableRefParam)) {
             ban(S, Args[I]->getBeginLoc(),
                 Proj ? "a projection taking a writable reference"
@@ -2250,12 +2292,22 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
     // (swap_ranges of a range with itself): code it calls that way cannot
     // assume two parameters are different objects.
     if (const auto *MD = dyn_cast<CXXMethodDecl>(FD);
-        MD &&
-        (MD->isCopyAssignmentOperator() || MD->isMoveAssignmentOperator()) &&
-        MD->isUserProvided())
+        MD && MD->isUserProvided() &&
+        (MD->isCopyAssignmentOperator() || MD->isMoveAssignmentOperator() ||
+         (MD->getOverloadedOperator() == OO_Equal &&
+          (MD->isTemplated() || MD->getPrimaryTemplate()))))
       ban(S, FD->getLocation(), "a hand-written copy or move assignment",
           "the library assigns an object to itself; write = default and "
           "let each member assign itself");
+    // A destructor that throws leaves containers holding a destroyed element
+    // (libc++'s deque counts it as live), and every scope exit becomes an
+    // exception edge.
+    if (const auto *DD = dyn_cast<CXXDestructorDecl>(FD))
+      if (const auto *Proto = DD->getType()->getAs<FunctionProtoType>();
+          Proto && Proto->getExceptionSpecType() == EST_NoexceptFalse)
+        ban(S, FD->getLocation(), "a destructor that can throw",
+            "a throwing destructor leaves a container holding a destroyed "
+            "element; report the error another way");
     if (FD->getIdentifier() &&
         (FD->getName() == "swap" || FD->getName() == "iter_swap" ||
          FD->getName() == "iter_move"))
@@ -2489,6 +2541,12 @@ void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
             "make the base a view class, or hold it as a field");
   for (const FieldDecl *F : RD->fields()) {
     QualType T = F->getType();
+    if (hasAliasUnsafeCallableArg(T))
+      ban(S, F->getLocation(),
+          "a comparator of writable reference parameters as a template "
+          "argument",
+          "the library may pass the same object twice; take parameters by "
+          "value or const reference");
     // A heap object is not zeroed, and inherited, defaulted and out-of-line
     // constructors leave fields unset: every scalar field says its value.
     if (isIndeterminateByDefault(T) && !F->hasInClassInitializer())

@@ -5029,12 +5029,36 @@ CFGBlock *CFGBuilder::VisitCXXBindTemporaryExpr(CXXBindTemporaryExpr *E,
   return Visit(E->getSubExpr(), asc);
 }
 
+// With exception edges asked for, a constructor that may throw ends its
+// block like a call that may throw does.
+static bool ConstructorCanThrow(const CXXConstructExpr *C) {
+  const CXXConstructorDecl *D = C->getConstructor();
+  if (!D || D->isTrivial())
+    return false;
+  const auto *Proto = D->getType()->getAs<FunctionProtoType>();
+  return !Proto || isUnresolvedExceptionSpec(Proto->getExceptionSpecType()) ||
+         !Proto->isNothrow();
+}
+
 CFGBlock *CFGBuilder::VisitCXXConstructExpr(CXXConstructExpr *C,
                                             AddStmtChoice asc) {
   // If the constructor takes objects as arguments by value, we need to properly
   // construct these objects. Construction contexts we find here aren't for the
   // constructor C, they're for its arguments only.
   findConstructionContextsForArguments(C);
+  if (BuildOpts.AddEHEdges && ConstructorCanThrow(C) &&
+      !C->getConstructor()->isNoReturn()) {
+    if (Block) {
+      Succ = Block;
+      if (badCFG)
+        return nullptr;
+    }
+    Block = createBlock();
+    appendConstructor(C);
+    addSuccessor(Block,
+                 TryTerminatedBlock ? TryTerminatedBlock : &cfg->getExit());
+    return VisitChildren(C);
+  }
   appendConstructor(C);
 
   return VisitChildren(C);
@@ -5099,6 +5123,19 @@ CFGBlock *CFGBuilder::VisitCXXTemporaryObjectExpr(CXXTemporaryObjectExpr *E,
   // construct these objects. Construction contexts we find here aren't for the
   // constructor C, they're for its arguments only.
   findConstructionContextsForArguments(E);
+  if (BuildOpts.AddEHEdges && ConstructorCanThrow(E) &&
+      !E->getConstructor()->isNoReturn()) {
+    if (Block) {
+      Succ = Block;
+      if (badCFG)
+        return nullptr;
+    }
+    Block = createBlock();
+    appendConstructor(E);
+    addSuccessor(Block,
+                 TryTerminatedBlock ? TryTerminatedBlock : &cfg->getExit());
+    return VisitChildren(E);
+  }
   appendConstructor(E);
 
   return VisitChildren(E);
