@@ -67,11 +67,9 @@ static const unsigned SafeCXXFindings[] = {
     diag::warn_lifetime_safety_cross_tu_param_suggestion,
     diag::warn_lifetime_safety_intra_tu_this_suggestion,
     diag::warn_lifetime_safety_cross_tu_this_suggestion,
-    // The older statement-level checks catch some cases first.
-    diag::warn_ret_stack_addr_ref,
-    diag::warn_ret_local_temp_addr_ref,
-    diag::warn_dangling_variable,
-    diag::warn_dangling_member,
+    // Not the older statement-level return checks: they take a view
+    // parameter's target for the parameter itself; the lifetime analysis
+    // checks returns soundly.
 };
 
 bool clang::isSafeCXXDiag(unsigned ID) {
@@ -229,10 +227,11 @@ containsBorrow(QualType T, unsigned Depth = 0,
       (N.ends_with("_view") && N != "owning_view" && N != "iota_view" &&
        N != "empty_view" && N != "single_view" && N != "repeat_view"))
     return true;
-  if (!N.empty() && (N == "any" || N == "reference_wrapper" ||
-                     N == "function" || N == "move_only_function" ||
-                     N == "function_ref" || N.contains("reference") ||
-                     N.contains("__bit_iterator") || N.contains("iter")))
+  if (!N.empty() &&
+      (N == "any" || N == "reference_wrapper" || N == "initializer_list" ||
+       N == "function" || N == "move_only_function" || N == "function_ref" ||
+       N.contains("reference") || N.contains("__bit_iterator") ||
+       N.contains("iter")))
     return true;
   if (const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD))
     for (const TemplateArgument &A : CTSD->getTemplateArgs().asArray()) {
@@ -277,6 +276,24 @@ static bool containsAnyPointer(QualType T, unsigned Depth = 0) {
     if (containsAnyPointer(B.getType(), Depth + 1))
       return true;
   return false;
+}
+
+// Whether a view or iterator only reads: span<const T>, string_view,
+// const_iterator, const T*.
+static bool viewPointsAtConst(QualType T) {
+  T = T.getNonReferenceType();
+  if (T->isPointerType())
+    return T->getPointeeType().isConstQualified();
+  if (stdRecordName(T) == "basic_string_view")
+    return true;
+  const auto *CTSD = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+      T->getAsCXXRecordDecl());
+  if (!CTSD || CTSD->getTemplateArgs().size() == 0 ||
+      CTSD->getTemplateArgs()[0].getKind() != TemplateArgument::Type)
+    return false;
+  QualType A = CTSD->getTemplateArgs()[0].getAsType();
+  return A->isPointerType() ? A->getPointeeType().isConstQualified()
+                            : A.isConstQualified();
 }
 
 // A non-const reference to something holding a borrow (string_view&,
@@ -884,6 +901,17 @@ public:
               "capture the members you need, or make the method const");
         continue;
       }
+      // A view or iterator that can write, captured even as const, writes
+      // through itself.
+      if (C.capturesVariable()) {
+        QualType VT = C.getCapturedVar()->getType().getNonReferenceType();
+        if (lifetimes::isPointerLikeType(VT.getUnqualifiedType()) &&
+            !viewPointsAtConst(VT)) {
+          ban(S, Loc, "capturing a view or iterator that can write",
+              "capture a view of const elements (span<const T>)");
+          continue;
+        }
+      }
       if (C.getCaptureKind() == LCK_ByRef && C.capturesVariable()) {
         QualType T = C.getCapturedVar()->getType().getNonReferenceType();
         if (!T.isConstQualified() && !T->isScalarType())
@@ -1049,12 +1077,16 @@ public:
       StringRef N = stdRecordName(Obj.isNull() ? QualType() : Obj);
       if (Obj.isNull() || N.empty())
         N = stdRecordName(MD->getParent());
-      // std::ranges algorithms are objects: std::ranges::__sort::__fn.
-      if (N == "__fn" && MD->getParent()->getEnclosingNamespaceContext())
-        if (const auto *NS = dyn_cast<NamespaceDecl>(
-                MD->getParent()->getEnclosingNamespaceContext());
-            NS && NS->getIdentifier() && NS->getName().starts_with("__"))
-          return isAllowedLibraryFunctionName(NS->getName().drop_front(2));
+      // std::ranges algorithms are objects (libc++: std::ranges::__sort with
+      // an operator()); the algorithm's name decides.
+      if (MD->getOverloadedOperator() == OO_Call)
+        for (const DeclContext *DC = MD->getParent()->getParent(); DC;
+             DC = DC->getParent())
+          if (const auto *NS = dyn_cast<NamespaceDecl>(DC);
+              NS && NS->getIdentifier() && NS->getName() == "ranges") {
+            StringRef Alg = stdRecordName(MD->getParent());
+            return Alg.consume_front("__") && isAllowedLibraryFunctionName(Alg);
+          }
       return N.empty() || isAllowedStdType(N);
     }
     return FD->getIdentifier() && isAllowedLibraryFunctionName(FD->getName());

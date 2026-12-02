@@ -14,6 +14,8 @@
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/OperationKinds.h"
+#include "clang/AST/ParentMap.h"
+#include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/Analysis/Analyses/LifetimeSafety/Facts.h"
 #include "clang/Analysis/Analyses/LifetimeSafety/FactsGenerator.h"
 #include "clang/Analysis/Analyses/LifetimeSafety/LifetimeAnnotations.h"
@@ -139,6 +141,26 @@ void FactsGenerator::run() {
     CurrentBlockFacts.clear();
     EscapesInCurrentBlock.clear();
     CurrentBlock = Block;
+    // Safe C++: an exception leaves the try block without its scope ends, so
+    // entering a handler ends everything declared inside the try block.
+    if (AC.getASTContext().getLangOpts().SafeCXX)
+      if (const auto *Catch = dyn_cast_or_null<CXXCatchStmt>(Block->getLabel()))
+        if (const auto *Try = dyn_cast_or_null<CXXTryStmt>(
+                AC.getParentMap().getParent(Catch))) {
+          struct Locals : RecursiveASTVisitor<Locals> {
+            llvm::SmallVector<const VarDecl *, 8> Vars;
+            bool TraverseLambdaExpr(LambdaExpr *) { return true; }
+            bool VisitVarDecl(VarDecl *VD) {
+              if (VD->isLocalVarDecl() || VD->isExceptionVariable())
+                Vars.push_back(VD);
+              return true;
+            }
+          } L;
+          L.TraverseStmt(const_cast<CompoundStmt *>(Try->getTryBlock()));
+          for (const VarDecl *VD : L.Vars)
+            CurrentBlockFacts.push_back(FactMgr.createFact<ExpireFact>(
+                AccessPath(VD), Catch->getBeginLoc(), std::nullopt));
+        }
     if (Block == &Cfg.getEntry())
       CurrentBlockFacts.append(PlaceholderLoanFacts.begin(),
                                PlaceholderLoanFacts.end());
@@ -233,6 +255,21 @@ static bool viewIsConst(QualType T) {
                             : A.isConstQualified();
 }
 
+// Whether a callee may write through a view or iterator it is given. Library
+// operators and members (it != end, std::next) only read or move them; the
+// library's algorithms (free, or the std::ranges objects) and code of our own
+// may write.
+static bool mayWriteThroughViews(const FunctionDecl *FD) {
+  if (!isInStlNamespace(FD))
+    return true;
+  // A call operator is an algorithm object (std::ranges::sort, or what a
+  // library algorithm forwards to); other members and operators only read
+  // or move the iterators they are given.
+  if (const auto *MD = dyn_cast<CXXMethodDecl>(FD))
+    return MD->getOverloadedOperator() == OO_Call;
+  return !FD->isOverloadedOperator();
+}
+
 static bool isStdIteratorType(QualType T) {
   const auto *RD = T.getNonReferenceType()->getAsCXXRecordDecl();
   return RD && RD->getIdentifier() && isInStlNamespace(RD) &&
@@ -293,7 +330,14 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
       Object = Out.size();
     } else {
       QualType T = P->getType();
-      if (T->isReferenceType() || T->isPointerType()) {
+      if (T->isReferenceType() && isPointerLikeType(T.getNonReferenceType())) {
+        // const span<T>& still writes through: judge by what it points at.
+        Kind = viewIsConst(T.getNonReferenceType()) || !mayWriteThroughViews(FD)
+                   ? K::Shared
+                   : K::Mutable;
+        if (Args[I]->isGLValue() && L->peelOuterOrigin())
+          L = L->peelOuterOrigin();
+      } else if (T->isReferenceType() || T->isPointerType()) {
         Kind = T->getPointeeType().isConstQualified() ? K::Shared : K::Mutable;
       } else if (isStdIteratorType(T)) {
         if (!Library)
@@ -303,7 +347,8 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
       } else if (isPointerLikeType(T)) {
         // A view or iterator by value can write through itself unless what it
         // points at is const (span<const T>, string_view, const_iterator).
-        Kind = viewIsConst(T) ? K::Shared : K::Mutable;
+        Kind = viewIsConst(T) || !mayWriteThroughViews(FD) ? K::Shared
+                                                           : K::Mutable;
       } else if (const auto *RD = T->getAsCXXRecordDecl();
                  RD && RD->isLambda()) {
         // A lambda's captures are borrows the callee may read while it
@@ -1279,19 +1324,31 @@ void FactsGenerator::handleInvalidatingCall(const Expr *Call,
     if (MD && hasImplicitObjectArg(*MD) && !Args.empty() && !MD->isConst() &&
         !isSafeCXXElementAccessor(*MD))
       Invalidate(Args[0]);
+    // A view or iterator that can write (span<T>, iterator), passed by value
+    // or by any reference, lets the callee change what it points into, and
+    // that can free what is inside the elements (vv[0][0] after a callee or
+    // algorithm assigns vv[0]). const on the view itself does not stop it.
+    auto InvalidateTarget = [&](const Expr *Arg) {
+      if (OriginList *L = getOriginsList(*Arg)) {
+        if (Arg->isGLValue() && isPointerLikeType(Arg->getType()))
+          L = L->peelOuterOrigin();
+        if (L)
+          CurrentBlockFacts.push_back(FactMgr.createFact<InvalidateOriginFact>(
+              L->getOuterOriginID(), Call, /*InteriorOnly=*/true));
+      }
+    };
     for (unsigned I = 0; I < Args.size(); ++I) {
       const ParmVarDecl *PVD = getParamForArg(*FD, I);
       if (!PVD)
         continue;
       QualType T = PVD->getType();
-      if ((T->isReferenceType() || T->isPointerType()) &&
-          !T->getPointeeType().isConstQualified())
-        Invalidate(Args[I]);
-      // A library algorithm may assign elements through a non-const
-      // iterator, which can free what is inside them (vv[0][0] after
-      // for_each(vv.begin(), ...) assigns vv[0]).
-      else if (!MD && isInStlNamespace(FD) && isStdIteratorType(T) &&
-               !viewIsConst(T))
+      QualType Target = T->isReferenceType() ? T.getNonReferenceType() : T;
+      if ((isPointerLikeType(Target) || isStdIteratorType(Target)) &&
+          !viewIsConst(Target)) {
+        if (mayWriteThroughViews(FD))
+          InvalidateTarget(Args[I]);
+      } else if ((T->isReferenceType() || T->isPointerType()) &&
+                 !T->getPointeeType().isConstQualified())
         Invalidate(Args[I]);
     }
     return;
