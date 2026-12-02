@@ -116,12 +116,19 @@ The reason and the replacement for each are in [library functions](safe-c-docs/l
 
 [All 109 errors, with their messages](safe-c-docs/rules.md#lists).
 
-### Safe C++ (in progress)
+### Safe C++ (experimental)
 
-A C++ mode, `-fsafe-cxx`, is being built on the [`safe-cxx` branch](https://github.com/safe-c-project/safe-c/tree/safe-cxx). It checks borrows into
-containers (a reference into a `std::vector` used after `push_back`, an iterator after `erase`), use after `std::move` and argument
-aliasing at compile time, and bounds at run time with hardened libc++. It is early: the first blind attack round found 34 holes,
-all now closed, and the attacks continue. These are refused:
+`safec++` (`clang++ -fsafe-cxx`) is the same promise for C++, as an opinionated subset: an allowlist of statements, library
+types and library functions, a borrow checker over references, views and iterators, and bounds checked at run time by libc++'s
+hardening. Ownership needs no new keywords in C++: `std::unique_ptr` and containers own, references, views and iterators
+borrow, `std::move` moves. It checks borrows into containers (a reference into a `std::vector` used after `push_back`, an
+iterator after `erase`), use after `std::move`, overlapping arguments, null smart pointers, initialization order and more.
+macOS only for now: its bounds checks are libc++'s, which Linux's default library does not have.
+
+It is experimental. The core borrow rules are proven in Lean ([safe-c-lean/SafeCxx](safe-c-lean/SafeCxx)); thirteen blind
+attack rounds and an API generator that builds about 4,800 programs per run have found and closed every hole so far, and the
+attacks continue until rounds come back clean. [json11](clang/utils/safe-cxx/ports/json11), a C++ JSON parser, ports with 4.3% of
+its lines changed and runs at the same speed. These are refused:
 
 | Refused | Use instead |
 |---|---|
