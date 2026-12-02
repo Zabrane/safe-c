@@ -2,14 +2,14 @@
 
 **C and C++ with memory safety guarantees as strong as Rust.**
 
-**Goal:** if `safecc` or `safec++` compiles it, it has no use after free, double free, out-of-bounds access, null
-dereference or data race. It runs, or it stops with a panic message before memory goes wrong.
+**Goal:** if `safecc` or `safec++` compiles it, it is as safe as safe Rust: no use after free, double free,
+out-of-bounds access, null dereference or data race. It runs, or it stops with a panic message before memory goes wrong.
 
 **Status:** ready for testing. Safe C's language is frozen and ships in release packages; Safe C++ is experimental and
 built from source. Nobody ships code with it yet, and we need people to try it on real code
 ([status](safe-c-docs/status.md)).
 
-- **[Motivation](#motivation)**: make the C and C++ you already have safe, in place, instead of rewriting it.
+- **[Motivation](#motivation)**: Rust's safety without the cost and risk of a rewrite, and a codebase ready to port.
 - **[Safety guarantees](#safety-guarantees)**: what is promised, the keywords that say it, and what is refused.
 - **[Comparison](#comparison)**: Safe C and Safe C++ next to C, C++, Rust and Fil-C.
 - **[Adopting](#adopting)**: one file at a time, and the code still compiles with every other compiler.
@@ -20,13 +20,14 @@ built from source. Nobody ships code with it yet, and we need people to try it o
 
 ## Motivation
 
-Most C and C++ is not going to be rewritten soon, or cannot be: an embedded target with no Rust toolchain, a codebase
-too large to port at once, a team that knows C or C++. Safe C checks that code in place, a file at a time, and the file
-stays C (or C++).
-
-- **Migrating to Rust**: the annotations are the facts a port needs (who frees this, how long is this buffer), checked
-  now and written where the Rust port will read them.
-- **Documenting a binary interface**: `_Owned`, `__counted_by` and `_Nullable` on a header say what a C ABI actually
+- **Avoid the cost and risk of a rewrite.** Rewriting working C or C++ in Rust takes years and brings new bugs.
+  Safe C gives the same guarantees to the code you have, a file at a time, and the file stays C (or C++). That
+  includes code that cannot move: an embedded target with no Rust toolchain, a codebase too large to port at once,
+  a team that knows C.
+- **Prepare for a move to Rust.** What a port has to work out (who frees this, how long is this buffer, can this
+  be null, which lock guards this) is written in the code as annotations and checked now, so the gap left for the
+  port is small.
+- **Document a binary interface.** `_Owned`, `__counted_by` and `_Nullable` on a header say what a C ABI actually
   promises, and the compiler holds both sides to it. A Rust or Zig binding of a Safe C header has its ownership and
   sizes already written down.
 
