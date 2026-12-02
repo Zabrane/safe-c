@@ -1798,7 +1798,7 @@ void Preprocessor::HandleDigitDirective(Token &DigitTok) {
     // Safe C exempts system headers from its checks; a line marker in a user
     // file must not be able to claim that status. The file's own kind comes
     // from header search, recorded at the start of its FileID.
-    if (LangOpts.SafeC && SrcMgr::isSystem(FileKind) &&
+    if ((LangOpts.SafeC || LangOpts.SafeCXX) && SrcMgr::isSystem(FileKind) &&
         !SourceMgr.isInPredefinedFile(DigitTok.getLocation()) &&
         !SrcMgr::isSystem(
             SourceMgr.getFileCharacteristic(SourceMgr.getLocForStartOfFile(

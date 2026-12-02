@@ -58,12 +58,22 @@ void FactManager::computePersistentOrigins(const CFG &Cfg) {
         // it spans blocks and must participate in joins.
         CheckOrigin(F->getAs<OriginEscapesFact>()->getEscapedOriginID());
         break;
-      // `Expire` and `InvalidateOrigin` only ever clear an origin, so
-      // misclassifying one is harmless: the clear becomes a no-op.
+      // An invalidation reads the loans its origin holds. The origin is
+      // often an argument evaluated in an earlier block (f(v, c ? a : b), or
+      // a constructor that may throw ends the block), so it must keep its
+      // loans across the block boundary.
+      case Fact::Kind::InvalidateOrigin:
+        CheckOrigin(F->getAs<InvalidateOriginFact>()->getInvalidatedOrigin());
+        break;
+      // `Expire` only clears an origin, so misclassifying one is harmless.
+      case Fact::Kind::SafeCXXCall:
+        for (const SafeCXXCallFact::Arg &A :
+             F->getAs<SafeCXXCallFact>()->getArgs())
+          CheckOrigin(A.OID);
+        break;
       case Fact::Kind::MovedOrigin:
       case Fact::Kind::Expire:
       case Fact::Kind::TestPoint:
-      case Fact::Kind::InvalidateOrigin:
         break;
       }
     }

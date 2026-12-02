@@ -1,0 +1,49 @@
+//===--- SemaSafeCXX.h - Safe C++ (-fsafe-cxx) checks -----------*- C++ -*-===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
+// Safe C++ rejects the C++ constructs that can break memory safety and the
+// borrow errors the lifetime analysis finds. Bounds are checked at run time by
+// hardened libc++ (set up by the driver).
+//
+//===----------------------------------------------------------------------===//
+
+#ifndef LLVM_CLANG_LIB_SEMA_SEMASAFECXX_H
+#define LLVM_CLANG_LIB_SEMA_SEMASAFECXX_H
+
+namespace clang {
+class AnalysisDeclContext;
+class CXXRecordDecl;
+class Decl;
+class Expr;
+class FieldDecl;
+class Sema;
+class VarDecl;
+
+/// A Safe C++ error. These leave the AST valid, so the analyses keep running
+/// after one and the first build shows every error.
+bool isSafeCXXDiag(unsigned DiagID);
+/// A function marked __unsafe ([[clang::suppress("safe-cxx")]]): its body is
+/// not checked; its callers are, against its signature.
+bool SafeCXXIsUnsafeFunction(const Decl *D);
+/// Makes every lifetime-safety finding a hard error.
+void SafeCXXInitialize(Sema &S);
+/// Checks every std::any and std::function the translation unit built.
+void SafeCXXCheckErasedStores(Sema &S);
+/// Bans and the use-after-move check for one function body.
+void SafeCXXCheckFunction(Sema &S, const Decl *D, AnalysisDeclContext &AC);
+/// Unions, raw pointer, reference, view and mutable fields.
+void SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD);
+/// A default member initializer, which runs in every constructor.
+void SafeCXXCheckFieldInit(Sema &S, const FieldDecl *Field, const Expr *Init);
+/// A global whose initializer is not constant (after clang has decided).
+void SafeCXXCheckGlobalInit(Sema &S, const VarDecl *VD);
+/// Mutable globals and statics.
+void SafeCXXCheckVar(Sema &S, const VarDecl *VD);
+} // namespace clang
+
+#endif

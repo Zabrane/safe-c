@@ -10,6 +10,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "SemaSafeCXX.h"
 #include "TypeLocBuilder.h"
 #include "clang/AST/ASTConsumer.h"
 #include "clang/AST/ASTContext.h"
@@ -4328,6 +4329,9 @@ void Sema::ActOnFinishCXXInClassMemberInitializer(Decl *D,
   }
 
   FD->setInClassInitializer(InitExpr.get());
+  // Parsed after the class is complete, so checked here rather than with it.
+  if (getLangOpts().SafeCXX && InitExpr.get())
+    SafeCXXCheckFieldInit(*this, FD, InitExpr.get());
 
   // Warn when a _Nonnull field is initialized with null.
   if (getLangOpts().NullabilitySafety && FD->getType()->isPointerType()) {
@@ -7149,6 +7153,9 @@ ReportOverrides(Sema &S, unsigned DiagID, const CXXMethodDecl *MD,
 void Sema::CheckCompletedCXXClass(Scope *S, CXXRecordDecl *Record) {
   if (!Record)
     return;
+
+  if (getLangOpts().SafeCXX && !Record->isDependentContext())
+    SafeCXXCheckRecord(*this, Record);
 
   if (Record->isAbstract() && !Record->isInvalidDecl()) {
     AbstractUsageInfo Info(*this, Record);

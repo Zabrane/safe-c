@@ -1,0 +1,18 @@
+#include <cstdio>
+#include <string>
+#include <string_view>
+#include <vector>
+#ifndef __SAFE_CXX__
+#define __unsafe
+#endif
+#define L "hello world long string past sso buffer"
+__unsafe std::vector<int> &pool() {
+  static std::vector<int> p{1};
+  return p;
+}
+int main() {
+  int &r = pool().front();
+  for (int i = 0; i < 100; i++)
+    pool().push_back(i);
+  std::printf("%d\n", r);
+}

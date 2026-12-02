@@ -13,6 +13,7 @@
 
 #include "SafeCState.h"
 #include "SemaAPINotesInternal.h"
+#include "SemaSafeCXX.h"
 #include "UsedDeclVisitor.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/ASTDiagnostic.h"
@@ -585,6 +586,8 @@ void Sema::addImplicitTypedef(StringRef Name, QualType T) {
 }
 
 void Sema::Initialize() {
+  if (getLangOpts().SafeCXX)
+    SafeCXXInitialize(*this);
   // Create BuiltinVaListDecl *before* ExternalSemaSource::InitializeSema(this)
   // because during initialization ASTReader can emit globals that require
   // name mangling. And the name mangling uses BuiltinVaListDecl.
@@ -1616,6 +1619,9 @@ void Sema::ActOnEndOfTranslationUnitFragment(TUFragmentKind Kind) {
     PerformPendingInstantiations();
   }
 
+  if (getLangOpts().SafeCXX)
+    SafeCXXCheckErasedStores(*this);
+
   emitDeferredDiags();
 
   assert(LateParsedInstantiations.empty() &&
@@ -2262,7 +2268,7 @@ bool Sema::hasUncompilableErrorOccurred() const {
   // AST valid. When they are the only errors, analyses keep running, so the
   // first Safe C error does not hide the rest.
   if (getDiagnostics().hasUncompilableErrorOccurred() &&
-      !(getLangOpts().SafeC &&
+      !((getLangOpts().SafeC || getLangOpts().SafeCXX) &&
         getDiagnostics().getNumErrors() == NumSafeCSafetyErrors))
     return true;
   auto *FD = dyn_cast<FunctionDecl>(CurContext);

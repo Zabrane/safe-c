@@ -1,0 +1,123 @@
+# Safe C++: a guide for testers
+
+`safec++` (`clang++ -fsafe-cxx`) accepts a subset of C++20 in which use after free, out-of-bounds access, use after
+move, overlapping mutable arguments and data races cannot happen. We want people to try it on real
+files and tell us two things: code it accepts that is not safe (a hole), and safe code it refuses for no good reason (a
+false positive).
+
+## Trying it
+
+```sh
+safec++ -fsyntax-only foo.cpp      # check only; works on any platform
+safec++ foo.cpp -o foo             # build; bounds checks need libc++ (the macOS default, or -stdlib=libc++)
+```
+
+Safe C++ works file by file. A Safe C++ file can include ordinary headers and link with ordinary C++; only the file
+compiled with `-fsafe-cxx` is held to the rules. Headers marked as system headers are trusted, the way Rust trusts its
+standard library.
+
+## The model
+
+Ownership needs no new syntax:
+
+- **Owners**: values, `std::unique_ptr`, containers, `std::string`, `std::optional`, `std::variant`, `std::function`,
+  `std::any`.
+- **Borrows**: references, raw pointers, `std::string_view`, `std::span`, iterators, and classes marked
+  `[[gsl::Pointer]]` (view classes).
+- **Moves**: `std::move`. A moved-from local cannot be used until it is assigned again.
+
+The borrow checker follows every borrow to its owner:
+
+- A borrow may not outlive its owner.
+- A borrow into a container ends when anything changes that container. This includes `push_back`, `erase`, assignment,
+  and any call that takes the container by non-const reference.
+- Two arguments to one call may not overlap if either can be written. `f(v, v[0])` with `v` taken by non-const reference is
+  refused.
+
+Bounds are checked at run time by hardened libc++, and a failed check stops the program at once. Integer overflow wraps.
+
+## What is refused, and what to write instead
+
+| Refused | Write instead |
+|---|---|
+| `new`, `delete`, raw memory functions | `std::make_unique`, `std::make_shared`, a container |
+| `reinterpret_cast`, `const_cast`, C casts, `static_cast` down a hierarchy | `dynamic_cast`, `std::bit_cast` on plain data |
+| Pointer arithmetic, `&x`, indexing a raw pointer or C array | references, `std::array`, `std::vector`, `std::span` |
+| Unions, `mutable` | `std::variant`; const methods that change nothing |
+| A field or container element that holds a borrow (`vector<string_view>`, `optional<int&>`) | an owning type, or a view class |
+| A lambda that captures by reference and can outlive the call | capture by value, pass it to a standard algorithm, or keep it in a local that is only called |
+| Changing an object through `std::shared_ptr<T>` | `std::shared_ptr<const T>`, or a single owner |
+| Stepping a map, set, list or deque iterator by hand | `at()`, `contains()`, range-for, a standard algorithm |
+| An iterator range other than `X.begin(), X.end()` | the `std::ranges` form with the whole container, or `std::span(v).subspan(i, n)` |
+| Mutable globals, C varargs, coroutines, `std::exit` | a parameter, a variadic template, returning from `main` or `std::_Exit` |
+| A `std::function` or `std::any` holding a borrow | capture or store by value |
+
+Each error message gives the replacement, so most fixes follow from the message alone.
+
+### Lambdas
+
+- A lambda passed straight to a standard algorithm or `std::ranges` algorithm may capture by reference, but it may only
+  read what it captures (scalars excepted).
+- A lambda kept in a local variable may capture locals by reference and change them, as long as the variable is only
+  called or handed to an algorithm. The checker treats each call as a write through every capture. Such a lambda may
+  also capture `this` in a const method and const reference parameters, which it can only read.
+
+### View classes
+
+A class marked `[[gsl::Pointer]]` may hold references, views and iterators. The checker tracks it the way it tracks a
+`string_view`: the view may not outlive what it refers to, and changing that object ends the view. A view class has no
+destructor and no assignment operator.
+
+### Threads
+
+Threads are `std::jthread`. A thread receives only what it owns. To share data between threads, use one of these:
+
+- `std::shared_ptr<const T>`.
+- An atomic scalar.
+- A **monitor class**:
+  - It has a `std::mutex` field, and all its other fields are private.
+  - Every method that touches a field starts with `std::scoped_lock` (or `lock_guard` or `unique_lock`) on that mutex.
+  - It reaches fields only through `this`.
+  - A condition variable wait may appear only at the start of a locked method.
+
+## Escape hatch
+
+Put `__unsafe` before a function to stop checking its body. Its signature is still checked: callers see the same rules,
+and a returned reference, pointer or view must name its source with `[[clang::lifetimebound]]`. Use it for what the
+rules cannot express, and keep these functions small. The two ports below needed 4 each.
+
+## Evidence so far
+
+| | json11 | argparse |
+|---|---|---|
+| Size | about 1,000 lines | about 2,700 lines |
+| Lines changed | 4.3% | 25% |
+| `__unsafe` functions | 4 | 4 |
+| Behaviour | its own tests pass | identical output on 43 command lines |
+| Port notes | [PORT.md](../clang/utils/safe-cxx/ports/json11/PORT.md) | [PORT.md](../clang/utils/safe-cxx/ports/argparse/PORT.md) |
+
+The argparse port turned up 172 real hazards in upstream argparse. Examples:
+
+- `store_into` keeps a reference to the caller's variable.
+- Mutually exclusive groups are returned by reference into a vector that the next group reallocates.
+- Views dangle after `set_prefix_chars`.
+
+Its false positives are being fixed one class at a time.
+
+How it is tested:
+
+- **The spike gate** (`clang/utils/safe-cxx/spike/run.sh`): more than 900 programs that must be refused, accepted, or
+  stopped at run time. The ports must also keep compiling.
+- **An API generator** (`clang/utils/safe-cxx/gen`): about 4,800 programs per run, covering the library.
+- **A Lean model** of the core borrow rules ([safe-c-lean/SafeCxx](../safe-c-lean/SafeCxx)).
+- **Blind attack rounds**: each round writes programs meant to get a memory error or race past the checker, judged
+  against ASan and TSan (`clang/utils/safe-cxx/holes/judge.sh`, `race-judge.sh`). Every hole found has been closed. Most
+  new holes come from rules recently relaxed to cut false positives, so each relaxation gets its own round.
+
+## Reporting
+
+For a hole: the smallest program that the checker accepts and that ASan, UBSan or TSan reports when built with plain
+`clang++`. Running `judge.sh hole.cpp` checks both halves.
+
+For a false positive: the smallest program, the error text, and why it is safe. Say what you had to write instead. A
+false positive with an easy rewrite counts as a style cost; one that forces `__unsafe` matters most.

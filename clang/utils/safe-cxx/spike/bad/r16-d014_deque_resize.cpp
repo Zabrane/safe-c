@@ -1,0 +1,29 @@
+#include <cstdio>
+#include <cstdlib>
+#include <deque>
+#include <list>
+#include <map>
+#include <optional>
+#include <string>
+#include <variant>
+struct E {
+  std::string s;
+  int t = 0;
+  E() : s(100, (char)97) {}
+  ~E() noexcept(false) {
+    if (t != 0)
+      throw 1;
+  }
+};
+int main() {
+  std::deque<E> q(3);
+  q.back().t = 1;
+  try {
+    q.resize(2);
+  } catch (int) {
+    printf("c\n");
+  }
+  std::string f(100, (char)90);
+  printf("%zu %c\n", q.size(), q.back().s[5]);
+  std::exit(0);
+}

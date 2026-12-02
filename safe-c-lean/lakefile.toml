@@ -1,5 +1,8 @@
 name = "safe-c-lean"
-defaultTargets = ["SafeC"]
+defaultTargets = ["SafeC", "SafeCxx"]
 
 [[lean_lib]]
 name = "SafeC"
+
+[[lean_lib]]
+name = "SafeCxx"

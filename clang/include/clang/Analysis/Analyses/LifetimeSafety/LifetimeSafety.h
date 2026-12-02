@@ -118,6 +118,13 @@ public:
   reportUseAfterInvalidation(const ParmVarDecl *PVD, const UseSite &Use,
                              const Expr *InvalidationExpr,
                              llvm::ArrayRef<const Expr *> ExprChain) {}
+  // Safe C++: a call's arguments break a rule. Which: 0, an argument overlaps
+  // a mutable reference argument; 1, an iterator may not come from the
+  // container the call is on; 2, the ends of an iterator range may come from
+  // different containers; 3, a call invalidates a borrow of this object
+  // that is used later.
+  virtual void reportSafeCXXCall(const Expr *Arg, unsigned Which) {}
+
   virtual void reportInvalidatedField(const Expr *IssueExpr,
                                       const FieldDecl *Field,
                                       const Expr *InvalidationExpr,

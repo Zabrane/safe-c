@@ -158,6 +158,22 @@ bool isUniquePtrRelease(const CXXMethodDecl &MD);
 // https://en.cppreference.com/w/cpp/container#Iterator_invalidation
 bool isInvalidationMethod(const CXXMethodDecl &MD);
 
+// Safe C++: returns true for a non-const method of a standard library type that
+// hands out an element or iterator without changing the container's structure
+// (operator[], at, front, begin, data, find, ...). Every other non-const call
+// invalidates borrows into the object.
+bool isSafeCXXElementAccessor(const CXXMethodDecl &MD);
+
+// Safe C++: returns true if \p FD returns a borrow but names no lifetimebound
+// parameter, so the result is treated as borrowing from every reference,
+// pointer and view parameter and from 'this' (like Rust's lifetime elision,
+// but never guessing a narrower source). The body is checked against it.
+bool safeCXXElidedLifetimeBound(const FunctionDecl *FD);
+
+// Safe C++: a class of our own marked [[gsl::Pointer]], which may hold
+// references and views and is tracked like a string_view.
+bool isSafeCXXViewClass(const CXXRecordDecl *RD);
+
 // Returns true if the function destroys its first argument
 // (e.g., destructors via implicit 'this', std::destroy_at).
 bool destructsFirstArg(const FunctionDecl &FD);

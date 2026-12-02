@@ -140,6 +140,8 @@ private:
 
   // Detect methods that invalidate iterators/references/pointees.
   // For instance methods, Args[0] is the implicit 'this' pointer.
+  void handleSafeCXXCallArgs(const Expr *Call, const FunctionDecl *FD,
+                             ArrayRef<const Expr *> Args);
   void handleInvalidatingCall(const Expr *Call, const FunctionDecl *FD,
                               ArrayRef<const Expr *> Args);
 

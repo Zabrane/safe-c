@@ -11,8 +11,9 @@
 //===----------------------------------------------------------------------===//
 
 #include "DynamicCountPointerAssignmentAnalysis.h"
-#include "TreeTransform.h"
 #include "SafeCState.h"
+#include "SemaSafeCXX.h"
+#include "TreeTransform.h"
 #include "TypeLocBuilder.h"
 #include "clang/AST/ASTConsumer.h"
 #include "clang/AST/ASTContext.h"
@@ -29,8 +30,8 @@
 #include "clang/AST/ExprObjC.h"
 #include "clang/AST/MangleNumberingContext.h"
 #include "clang/AST/NonTrivialTypeVisitor.h"
-#include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/Randstruct.h"
+#include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/SafeCTypes.h"
 #include "clang/AST/StmtCXX.h"
 #include "clang/AST/Type.h"
@@ -16541,6 +16542,9 @@ void Sema::addLifetimeBoundToImplicitThis(CXXMethodDecl *MD) {
 void Sema::CheckCompleteVariableDeclaration(VarDecl *var) {
   if (var->isInvalidDecl()) return;
 
+  if (getLangOpts().SafeCXX && !var->isTemplated())
+    SafeCXXCheckVar(*this, var);
+
   CUDA().MaybeAddConstantAttr(var);
 
   if (getLangOpts().OpenCL) {
@@ -17005,6 +17009,9 @@ static bool lockInitialized(Sema &S, const Expr *E, unsigned Depth = 0) {
 }
 
 void Sema::FinalizeDeclaration(Decl *ThisDecl) {
+  if (getLangOpts().SafeCXX)
+    if (const auto *VD = dyn_cast_or_null<VarDecl>(ThisDecl))
+      SafeCXXCheckGlobalInit(*this, VD);
   if (getLangOpts().SafeC && ThisDecl && isa<VarDecl>(ThisDecl)) {
     // Locals are checked with their function body.
     auto *VD = cast<VarDecl>(ThisDecl);

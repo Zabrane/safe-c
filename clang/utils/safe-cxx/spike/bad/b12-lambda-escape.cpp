@@ -1,0 +1,12 @@
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+std::function<int()> f() {
+  int a = 1;
+  return [&a] { return a; };
+}

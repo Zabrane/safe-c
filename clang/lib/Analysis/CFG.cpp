@@ -801,7 +801,20 @@ private:
   // there's no need to do this manually in every Visit... function.
   void cleanupConstructionContext(Expr *E);
 
-  void autoCreateBlock() { if (!Block) Block = createBlock(); }
+  void autoCreateBlock() {
+    if (!Block) {
+      Block = createBlock();
+      return;
+    }
+    // Start a new block before this element, with an edge to the handlers:
+    // the code built so far runs after it.
+    if (BuildOpts.EveryElementInTryThrows && TryTerminatedBlock &&
+        !Block->empty() && !badCFG) {
+      Succ = Block;
+      Block = createBlock();
+      addSuccessor(Block, TryTerminatedBlock);
+    }
+  }
 
   CFGBlock *createBlock(bool add_successor = true);
   CFGBlock *createNoReturnBlock(bool AnalyzerOnly = false);
@@ -4812,7 +4825,14 @@ CFGBlock *CFGBuilder::VisitCXXTryStmt(CXXTryStmt *Terminator) {
 
   assert(Terminator->getTryBlock() && "try must contain a non-NULL body");
   Block = nullptr;
-  return addStmt(Terminator->getTryBlock());
+  CFGBlock *Body = addStmt(Terminator->getTryBlock());
+  if (!BuildOpts.EveryElementInTryThrows || badCFG)
+    return Body;
+  // The handlers can be entered before anything in the try block has run.
+  Succ = Body ? Body : TrySuccessor;
+  Block = createBlock();
+  addSuccessor(Block, TryTerminatedBlock);
+  return Block;
 }
 
 CFGBlock *CFGBuilder::VisitCXXCatchStmt(CXXCatchStmt *CS) {
@@ -4908,20 +4928,22 @@ CFGBlock *CFGBuilder::VisitCXXForRangeStmt(CXXForRangeStmt *S) {
   CFGBlock *ConditionBlock = createBlock(false);
   ConditionBlock->setTerminator(S);
 
-  // Now add the actual condition to the condition block.
+  // Now add the actual condition to the condition block. With exception
+  // edges a call in the condition (operator!=) ends a block, so the condition
+  // can start in an earlier block, as in a for statement.
+  CFGBlock *EntryConditionBlock = ConditionBlock;
   if (Expr *C = S->getCond()) {
     Block = ConditionBlock;
-    CFGBlock *BeginConditionBlock = addStmt(C);
+    EntryConditionBlock = addStmt(C);
     if (badCFG)
       return nullptr;
-    assert(BeginConditionBlock == ConditionBlock &&
+    assert((EntryConditionBlock == ConditionBlock || BuildOpts.AddEHEdges) &&
            "condition block in for-range was unexpectedly complex");
-    (void)BeginConditionBlock;
   }
 
-  // The condition block is the implicit successor for the loop body as well as
-  // any code above the loop.
-  Succ = ConditionBlock;
+  // The condition is the implicit successor for the loop body as well as any
+  // code above the loop.
+  Succ = EntryConditionBlock;
 
   // See if this is a known constant.
   TryResult KnownVal(true);
@@ -5027,12 +5049,36 @@ CFGBlock *CFGBuilder::VisitCXXBindTemporaryExpr(CXXBindTemporaryExpr *E,
   return Visit(E->getSubExpr(), asc);
 }
 
+// With exception edges asked for, a constructor that may throw ends its
+// block like a call that may throw does.
+static bool ConstructorCanThrow(const CXXConstructExpr *C) {
+  const CXXConstructorDecl *D = C->getConstructor();
+  if (!D || D->isTrivial())
+    return false;
+  const auto *Proto = D->getType()->getAs<FunctionProtoType>();
+  return !Proto || isUnresolvedExceptionSpec(Proto->getExceptionSpecType()) ||
+         !Proto->isNothrow();
+}
+
 CFGBlock *CFGBuilder::VisitCXXConstructExpr(CXXConstructExpr *C,
                                             AddStmtChoice asc) {
   // If the constructor takes objects as arguments by value, we need to properly
   // construct these objects. Construction contexts we find here aren't for the
   // constructor C, they're for its arguments only.
   findConstructionContextsForArguments(C);
+  if (BuildOpts.AddEHEdges && TryTerminatedBlock && ConstructorCanThrow(C) &&
+      !C->getConstructor()->isNoReturn()) {
+    if (Block) {
+      Succ = Block;
+      if (badCFG)
+        return nullptr;
+    }
+    Block = createBlock();
+    appendConstructor(C);
+    addSuccessor(Block,
+                 TryTerminatedBlock ? TryTerminatedBlock : &cfg->getExit());
+    return VisitChildren(C);
+  }
   appendConstructor(C);
 
   return VisitChildren(C);
@@ -5097,6 +5143,19 @@ CFGBlock *CFGBuilder::VisitCXXTemporaryObjectExpr(CXXTemporaryObjectExpr *E,
   // construct these objects. Construction contexts we find here aren't for the
   // constructor C, they're for its arguments only.
   findConstructionContextsForArguments(E);
+  if (BuildOpts.AddEHEdges && TryTerminatedBlock && ConstructorCanThrow(E) &&
+      !E->getConstructor()->isNoReturn()) {
+    if (Block) {
+      Succ = Block;
+      if (badCFG)
+        return nullptr;
+    }
+    Block = createBlock();
+    appendConstructor(E);
+    addSuccessor(Block,
+                 TryTerminatedBlock ? TryTerminatedBlock : &cfg->getExit());
+    return VisitChildren(E);
+  }
   appendConstructor(E);
 
   return VisitChildren(E);
