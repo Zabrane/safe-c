@@ -6,7 +6,7 @@
 
 | Part | Status | Get it |
 |---|---|---|
-| Safe C (`safecc`, `-fsafe-c`) | usable: the language is frozen, every gate runs on each change, release packages for macOS arm64 and Linux x86_64 | release package or Homebrew ([building](building.md)) |
+| Safe C (`safecc`, `-fsafe-c`) | ready to try, not yet used in production: the language is frozen, every gate runs on each change, release packages for macOS arm64 and Linux x86_64 | release package or Homebrew ([building](building.md)) |
 | Safe C++ (`safec++`, `-fsafe-cxx`) | experimental: blind attack rounds continue until they come back clean, so holes may remain | build this repository; not in a release yet |
 | Annotations header (`safec.h`) | stable: one file, no dependencies, works with any C compiler | ships with Safe C, or copy [`safec.h`](../clang/lib/Headers/safec.h) |
 
