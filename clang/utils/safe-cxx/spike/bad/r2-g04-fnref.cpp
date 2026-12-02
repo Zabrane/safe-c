@@ -1,0 +1,11 @@
+#include <vector>
+int &first(std::vector<int> &v) { return v[0]; }
+int main() {
+  std::vector<int> v{1, 2, 3};
+  int &(&fr)(std::vector<int> &) = first;
+  int &r = fr(v);
+  v.clear();
+  v.shrink_to_fit();
+  r = 1;
+  return 0;
+}

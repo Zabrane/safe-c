@@ -4908,20 +4908,22 @@ CFGBlock *CFGBuilder::VisitCXXForRangeStmt(CXXForRangeStmt *S) {
   CFGBlock *ConditionBlock = createBlock(false);
   ConditionBlock->setTerminator(S);
 
-  // Now add the actual condition to the condition block.
+  // Now add the actual condition to the condition block. With exception
+  // edges a call in the condition (operator!=) ends a block, so the condition
+  // can start in an earlier block, as in a for statement.
+  CFGBlock *EntryConditionBlock = ConditionBlock;
   if (Expr *C = S->getCond()) {
     Block = ConditionBlock;
-    CFGBlock *BeginConditionBlock = addStmt(C);
+    EntryConditionBlock = addStmt(C);
     if (badCFG)
       return nullptr;
-    assert(BeginConditionBlock == ConditionBlock &&
+    assert((EntryConditionBlock == ConditionBlock || BuildOpts.AddEHEdges) &&
            "condition block in for-range was unexpectedly complex");
-    (void)BeginConditionBlock;
   }
 
-  // The condition block is the implicit successor for the loop body as well as
-  // any code above the loop.
-  Succ = ConditionBlock;
+  // The condition is the implicit successor for the loop body as well as any
+  // code above the loop.
+  Succ = EntryConditionBlock;
 
   // See if this is a known constant.
   TryResult KnownVal(true);

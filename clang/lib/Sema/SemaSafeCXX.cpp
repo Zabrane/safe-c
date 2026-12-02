@@ -182,7 +182,9 @@ static bool isTrackedBorrow(QualType T) {
 // vector<string_view>, a proxy like vector<bool>::reference). Standard
 // library internals are trusted to own what they point to, so a std type
 // counts only through its template arguments or by being a known borrower.
-static bool containsBorrow(QualType T, unsigned Depth = 0) {
+static bool
+containsBorrow(QualType T, unsigned Depth = 0,
+               llvm::SmallPtrSetImpl<const CXXRecordDecl *> *Seen = nullptr) {
   if (Depth > 8)
     return true;
   T = T.getCanonicalType();
@@ -191,13 +193,28 @@ static bool containsBorrow(QualType T, unsigned Depth = 0) {
   if (T->isPointerType())
     return !T->isFunctionPointerType();
   if (const auto *AT = dyn_cast<ArrayType>(T.getTypePtr()))
-    return containsBorrow(AT->getElementType(), Depth + 1);
+    return containsBorrow(AT->getElementType(), Depth + 1, Seen);
   const auto *RD = T->getAsCXXRecordDecl();
   if (!RD)
+    return false;
+  // A type that contains itself through a template argument (CRTP) is
+  // looked at once.
+  llvm::SmallPtrSet<const CXXRecordDecl *, 8> Local;
+  if (!Seen)
+    Seen = &Local;
+  if (!Seen->insert(RD->getCanonicalDecl()).second)
     return false;
   if (lifetimes::isGslPointerType(T))
     return true;
   StringRef N = stdRecordName(T);
+  // A node handle owns the node it holds.
+  if (N.contains("node_handle"))
+    return false;
+  // Range views (take_view, ref_view, subrange, ...) refer to their range.
+  if (N == "subrange" || N == "ref_view" ||
+      (N.ends_with("_view") && N != "owning_view" && N != "iota_view" &&
+       N != "empty_view" && N != "single_view" && N != "repeat_view"))
+    return true;
   if (!N.empty() && (N == "any" || N == "reference_wrapper" ||
                      N == "function" || N == "move_only_function" ||
                      N == "function_ref" || N.contains("reference") ||
@@ -206,20 +223,20 @@ static bool containsBorrow(QualType T, unsigned Depth = 0) {
   if (const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD))
     for (const TemplateArgument &A : CTSD->getTemplateArgs().asArray()) {
       if (A.getKind() == TemplateArgument::Type &&
-          containsBorrow(A.getAsType(), Depth + 1))
+          containsBorrow(A.getAsType(), Depth + 1, Seen))
         return true;
       if (A.getKind() == TemplateArgument::Pack)
         for (const TemplateArgument &P : A.pack_elements())
           if (P.getKind() == TemplateArgument::Type &&
-              containsBorrow(P.getAsType(), Depth + 1))
+              containsBorrow(P.getAsType(), Depth + 1, Seen))
             return true;
     }
   if (N.empty() && RD->hasDefinition()) {
     for (const FieldDecl *F : RD->fields())
-      if (containsBorrow(F->getType(), Depth + 1))
+      if (containsBorrow(F->getType(), Depth + 1, Seen))
         return true;
     for (const CXXBaseSpecifier &B : RD->bases())
-      if (containsBorrow(B.getType(), Depth + 1))
+      if (containsBorrow(B.getType(), Depth + 1, Seen))
         return true;
   }
   return false;
@@ -474,7 +491,9 @@ public:
     if (isa<ParmVarDecl>(VD) || !VD->isLocalVarDecl() || VD->isImplicit())
       return true;
     QualType T = VD->getType();
-    if (containsBorrow(T) && !isTrackedBorrow(T))
+    QualType Obj = T.getNonReferenceType();
+    if ((containsBorrow(T) && !isTrackedBorrow(T)) ||
+        (T->isReferenceType() && containsBorrow(Obj) && !isTrackedBorrow(Obj)))
       ban(S, VD->getLocation(),
           "a variable whose type holds a borrow inside a class",
           "keep the reference, view or iterator in a variable of its own");
@@ -517,6 +536,70 @@ public:
     if (!T.isConstQualified() && !T->isScalarType())
       ban(S, Loc, "changing an object shared through std::shared_ptr",
           "use std::shared_ptr<const T>, or give the object one owner");
+  }
+
+  // A const unique_ptr still hands out a non-const object; Safe C++ makes
+  // const reach through it, as Rust's &Box<T> does.
+  void checkConstOwnerAccess(QualType UP, SourceLocation Loc) {
+    const auto *CTSD = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+        UP.getNonReferenceType()->getAsCXXRecordDecl());
+    if (!CTSD || CTSD->getTemplateArgs().size() == 0 ||
+        CTSD->getTemplateArgs()[0].getKind() != TemplateArgument::Type)
+      return;
+    QualType T = CTSD->getTemplateArgs()[0].getAsType();
+    if (!T.isConstQualified() && !T->isScalarType())
+      ban(S, Loc, "reaching a non-const object through a const std::unique_ptr",
+          "use std::unique_ptr<const T>, or a non-const unique_ptr");
+  }
+
+  // Temporaries that cannot carry a borrow anywhere: a result thrown away
+  // (m.insert(x);) or one a plain field is read from (m.insert(x).second).
+  llvm::SmallPtrSet<const Expr *, 8> HarmlessTemps;
+  static const Expr *tempCore(const Expr *E) {
+    E = E->IgnoreImplicit();
+    if (const auto *EWC = dyn_cast<ExprWithCleanups>(E))
+      E = EWC->getSubExpr()->IgnoreImplicit();
+    return E;
+  }
+  bool VisitCompoundStmt(CompoundStmt *CS) {
+    for (const Stmt *St : CS->body())
+      if (const auto *E = dyn_cast<Expr>(St))
+        HarmlessTemps.insert(tempCore(E));
+    return true;
+  }
+
+  // p->m through a const unique_ptr: a const method or nothing.
+  bool VisitMemberExpr(MemberExpr *ME) {
+    if (const auto *F = dyn_cast<FieldDecl>(ME->getMemberDecl());
+        F && !containsBorrow(F->getType()))
+      HarmlessTemps.insert(tempCore(ME->getBase()));
+    const auto *OC =
+        dyn_cast<CXXOperatorCallExpr>(ME->getBase()->IgnoreParenImpCasts());
+    if (!ME->isArrow() || !OC || OC->getOperator() != OO_Arrow ||
+        OC->getNumArgs() == 0)
+      return true;
+    QualType Written = OC->getArg(0)->IgnoreParenImpCasts()->getType();
+    if (stdRecordName(Written) != "unique_ptr" || !Written.isConstQualified())
+      return true;
+    if (const auto *MD = dyn_cast<CXXMethodDecl>(ME->getMemberDecl());
+        MD && MD->isConst())
+      return true;
+    checkConstOwnerAccess(Written, ME->getBeginLoc());
+    return true;
+  }
+
+  void checkBorrowTemporary(const Expr *E) {
+    QualType T = E->getType();
+    // A lambda is held to the lambda rules instead.
+    if (const auto *RD = T->getAsCXXRecordDecl(); RD && RD->isLambda())
+      return;
+    if (HarmlessTemps.contains(E))
+      return;
+    if (E->isPRValue() && T->isRecordType() && containsBorrow(T) &&
+        !isTrackedBorrow(T))
+      ban(S, E->getBeginLoc(), "a temporary of a class that holds a borrow",
+          "the checker cannot follow the borrow inside it; pass the reference, "
+          "view or iterator itself");
   }
 
   const Expr *CurCall = nullptr;
@@ -562,16 +645,56 @@ public:
         ban(S, Loc, "a raw pointer from data(), begin() or end()",
             "index the container, or use std::span");
     }
-    // A view built from iterators trusts them to be a range of one container.
+    // A view built from iterators trusts them to be a range of one container;
+    // one built from an initializer_list outlives the list's array.
     if (isa<CXXConstructorDecl>(FD)) {
       StringRef N = stdRecordName(cast<CXXConstructorDecl>(FD)->getParent());
       if ((N == "span" || N == "basic_string_view") &&
           llvm::any_of(Args, [](const Expr *A) {
-            return !stdRecordName(A->getType()).empty() &&
-                   stdRecordName(A->getType()).contains("iter");
+            StringRef AN = stdRecordName(A->getType());
+            return AN.contains("iter") || AN == "initializer_list";
           }))
-        ban(S, Loc, "building a view from iterators",
-            "view the whole container, then take subspan() or substr()");
+        ban(S, Loc, "building a view from iterators or an initializer_list",
+            "view a container, then take subspan() or substr()");
+    }
+    // A reference_wrapper is a reference the checker cannot follow through
+    // std::invoke, std::bind or a container.
+    if (inStd(FD) && FD->getIdentifier() &&
+        (FD->getName() == "ref" || FD->getName() == "cref"))
+      ban(S, Loc, "std::ref and std::cref",
+          "pass the reference itself, or capture it in a lambda");
+    // These keep their argument in a type that does not show it.
+    if (inStd(FD) && FD->getIdentifier() &&
+        (FD->getName() == "make_exception_ptr" ||
+         FD->getName() == "throw_with_nested") &&
+        llvm::any_of(
+            Args, [](const Expr *A) { return containsBorrow(A->getType()); }))
+      ban(S, Loc,
+          "storing a reference, pointer, view or iterator in an exception",
+          "store a value that owns its data");
+    // A map, set, list or deque iterator is checked by nothing, so it may be
+    // compared, copied and assigned, but not handed to anything else (an
+    // end() given to erase, a reversed range given to an algorithm).
+    {
+      bool Compare = false;
+      if (FD->getOverloadedOperator() == OO_EqualEqual ||
+          FD->getOverloadedOperator() == OO_ExclaimEqual ||
+          FD->getOverloadedOperator() == OO_Equal)
+        Compare = true;
+      if (const auto *Ctor = dyn_cast<CXXConstructorDecl>(FD))
+        if (Ctor->isCopyOrMoveConstructor())
+          Compare = true;
+      if (!Compare)
+        for (unsigned I = 0; I < Args.size(); ++I)
+          if (isUncheckedStdIterator(Args[I]->getType()) &&
+              !(I == 0 && Shift == 1 &&
+                isa_and_nonnull<CXXOperatorCallExpr>(CurCall))) {
+            ban(S, Args[I]->getBeginLoc(),
+                "passing a map, set, list or deque iterator",
+                "its bounds are not checked; erase or look up by key, or use a "
+                "range-for loop or a std::ranges algorithm on the container");
+            break;
+          }
     }
     // Iterators that do not check bounds may not be dereferenced or moved by
     // hand; a range-for loop over the container is fine.
@@ -613,12 +736,23 @@ public:
       if (N == "shared_ptr" &&
           (OC->getOperator() == OO_Star || OC->getOperator() == OO_Arrow))
         checkSharedAccess(Obj, Loc);
+      // operator-> is checked where its member is used (VisitMemberExpr).
+      QualType Written = OC->getArg(0)->IgnoreParenImpCasts()->getType();
+      if (N == "unique_ptr" && Written.isConstQualified() &&
+          OC->getOperator() == OO_Star)
+        checkConstOwnerAccess(Written, Loc);
     }
     if (const auto *MC = dyn_cast_or_null<CXXMemberCallExpr>(CurCall))
       if (const CXXMethodDecl *MD = MC->getMethodDecl();
-          MD && MD->getIdentifier() && MD->getName() == "get" &&
-          stdRecordName(MC->getObjectType()) == "shared_ptr")
-        checkSharedAccess(MC->getObjectType(), Loc);
+          MD && MD->getIdentifier() && MD->getName() == "get") {
+        QualType Obj = MC->getObjectType();
+        if (stdRecordName(Obj) == "shared_ptr")
+          checkSharedAccess(Obj, Loc);
+        QualType Written =
+            MC->getImplicitObjectArgument()->IgnoreParenImpCasts()->getType();
+        if (stdRecordName(Obj) == "unique_ptr" && Written.isConstQualified())
+          checkConstOwnerAccess(Written, Loc);
+      }
     // An unchecked library function trusts a raw pointer to be as long as it
     // needs. Only pointers that carry their own end are let through.
     bool HasLength = llvm::any_of(FD->parameters(), [](const ParmVarDecl *P) {
@@ -646,9 +780,33 @@ public:
       if (const auto *LE =
               dyn_cast<LambdaExpr>(OC->getArg(0)->IgnoreImplicit()))
         AllowedLambdas.insert(LE);
+    checkBorrowTemporary(CE);
     const FunctionDecl *FD = CE->getDirectCallee();
-    if (!FD)
+    if (!FD) {
+      // A call through a function pointer or a member pointer is invisible
+      // to the borrow checker: it cannot see what the result borrows or what
+      // the call changes.
+      const FunctionProtoType *FPT = nullptr;
+      QualType CT = CE->getCallee()->getType();
+      if (const auto *PT = CT->getAs<PointerType>())
+        FPT = PT->getPointeeType()->getAs<FunctionProtoType>();
+      else if (const auto *RT = CT->getAs<ReferenceType>())
+        FPT = RT->getPointeeType()->getAs<FunctionProtoType>();
+      else
+        FPT = CT->getAs<FunctionProtoType>();
+      if (!FPT && isa<CXXMemberCallExpr>(CE))
+        ban(S, CE->getBeginLoc(), "a call through a member function pointer",
+            "call the method by name");
+      else if (FPT && (containsBorrow(FPT->getReturnType()) ||
+                       llvm::any_of(FPT->param_types(), [](QualType P) {
+                         return containsBorrow(P);
+                       })))
+        ban(S, CE->getBeginLoc(),
+            "a call through a function pointer that passes or returns a "
+            "borrow",
+            "call the function by name, or pass a lambda to a template");
       return true;
+    }
     unsigned Shift = 0;
     if (isa<CXXOperatorCallExpr>(CE))
       if (const auto *MD = dyn_cast<CXXMethodDecl>(FD);
@@ -661,6 +819,8 @@ public:
     return true;
   }
   bool VisitCXXConstructExpr(CXXConstructExpr *CE) {
+    if (!CE->getConstructor()->isCopyOrMoveConstructor())
+      checkBorrowTemporary(CE);
     SmallVector<const Expr *, 4> Args(CE->arguments());
     CurCall = CE;
     checkArgs(CE->getConstructor(), Args, 0, CE->getBeginLoc());
@@ -783,6 +943,21 @@ public:
 };
 } // namespace
 
+static bool makesTemporary(const Stmt *St) {
+  if (!St)
+    return false;
+  if (isa<MaterializeTemporaryExpr, CXXBindTemporaryExpr>(St))
+    return true;
+  if (const auto *CE = dyn_cast<CXXConstructExpr>(St);
+      CE && CE->getConstructor()->getParent()->isInStdNamespace() &&
+      stdRecordName(CE->getType()) == "basic_string")
+    return true;
+  for (const Stmt *C : St->children())
+    if (makesTemporary(C))
+      return true;
+  return false;
+}
+
 void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
                                  AnalysisDeclContext &AC) {
   if (isTrusted(S, D->getLocation()) || isSuppressed(D))
@@ -794,6 +969,19 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
     // The body of a defaulted or deleted function is compiler-generated.
     if (FD->isDefaulted())
       return;
+    if (isa<CXXConversionDecl>(FD) && containsBorrow(FD->getReturnType()))
+      ban(S, FD->getLocation(),
+          "a conversion operator to a reference, pointer or view",
+          "the borrow checker does not see implicit conversions; write a named "
+          "method");
+    for (const ParmVarDecl *P : FD->parameters())
+      if (P->hasDefaultArg() && !P->hasUnparsedDefaultArg() &&
+          !P->hasUninstantiatedDefaultArg() && containsBorrow(P->getType()) &&
+          makesTemporary(P->getDefaultArg()))
+        ban(S, P->getLocation(),
+            "a default argument that makes a temporary for a borrow",
+            "the temporary is gone when the call returns; take an owning "
+            "value, or default to a string literal");
     QualType R = FD->getReturnType();
     if (containsBorrow(R) && !isTrackedBorrow(R))
       ban(S, FD->getLocation(),

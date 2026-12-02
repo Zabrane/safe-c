@@ -4333,16 +4333,27 @@ void clang::sema::AnalysisBasedWarnings::IssueWarnings(
     }
   }
 
+  // Safe C++ checks borrows on a CFG of its own with the edges into catch
+  // handlers, so a change in a try block reaches a use in its handler. The
+  // other warnings keep the usual CFG (with these edges -Wreturn-type sees
+  // paths that do not exist).
+  std::optional<AnalysisDeclContext> SafeCXXAC;
+  if (S.getLangOpts().SafeCXX) {
+    SafeCXXAC.emplace(/*AnalysisDeclContextManager=*/nullptr, D);
+    SafeCXXAC->getCFGBuildOptions() = AC.getCFGBuildOptions();
+    SafeCXXAC->getCFGBuildOptions().AddEHEdges = true;
+  }
+  AnalysisDeclContext &BorrowAC = SafeCXXAC ? *SafeCXXAC : AC;
   if (EnableLifetimeSafetyAnalysis) {
-    if (AC.getCFG()) {
+    if (BorrowAC.getCFG()) {
       lifetimes::LifetimeSafetySemaHelperImpl LifetimeSafetySemaHelper(S);
       lifetimes::runLifetimeSafetyAnalysis(
-          AC, &LifetimeSafetySemaHelper, lifetimes::GetLifetimeSafetyOpts(S, D),
-          LSStats, S.CollectStats);
+          BorrowAC, &LifetimeSafetySemaHelper,
+          lifetimes::GetLifetimeSafetyOpts(S, D), LSStats, S.CollectStats);
     }
   }
   if (S.getLangOpts().SafeCXX)
-    SafeCXXCheckFunction(S, D, AC);
+    SafeCXXCheckFunction(S, D, BorrowAC);
   // Check for violations of "called once" parameter properties.
   if (S.getLangOpts().ObjC && !S.getLangOpts().CPlusPlus &&
       shouldAnalyzeCalledOnceParameters(Diags, D->getBeginLoc())) {

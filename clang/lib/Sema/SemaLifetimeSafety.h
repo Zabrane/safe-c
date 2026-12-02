@@ -219,7 +219,9 @@ public:
         {"an iterator that may not come from this container",
          "take the iterator from the same container, by name, in this call"},
         {"an iterator range whose ends may come from different containers",
-         "take both ends from the same container"}};
+         "take both ends from the same container"},
+        {"a call that may change memory a borrow still in use points into",
+         "take the borrow again after the call"}};
     S.Diag(Arg->getExprLoc(), diag::err_safe_cxx_banned)
         << What[Which][0] << What[Which][1];
   }

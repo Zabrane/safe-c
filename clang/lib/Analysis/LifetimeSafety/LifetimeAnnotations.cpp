@@ -141,9 +141,11 @@ static QualType borrowedType(QualType T) {
 static bool elidedFromThisOnly(const FunctionDecl *FD) {
   // A lambda's own state is its captures; its result may as well come from
   // its parameters, and it cannot be annotated, so it gets both.
+  // A callable object's operator() (a functor, or std::ranges::find) works
+  // on its arguments, so it is treated like a free function.
   const auto *MD = dyn_cast<CXXMethodDecl>(FD);
   return MD && MD->isImplicitObjectMemberFunction() &&
-         !MD->getParent()->isLambda();
+         !MD->getParent()->isLambda() && MD->getOverloadedOperator() != OO_Call;
 }
 static bool elidedSourceMatches(const FunctionDecl *FD, QualType Source) {
   QualType R = borrowedType(FD->getReturnType());

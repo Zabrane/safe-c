@@ -59,6 +59,71 @@ using AnnotationTarget =
     llvm::PointerUnion<const ParmVarDecl *, const CXXMethodDecl *>;
 using EscapingTarget = LifetimeSafetySemaHelper::EscapingTarget;
 
+// Safe C++: an access path with its base made comparable. Inside a method an
+// implicit member `v` borrows from a placeholder for the field, and `*this`
+// from a placeholder for `this`; both are written as `this` plus elements.
+struct SafeCXXPath {
+  const void *Base;
+  llvm::SmallVector<PathElement, 4> Elems;
+};
+static SafeCXXPath safeCXXPath(const AccessPath &P) {
+  static const char ThisKey = 0;
+  SafeCXXPath R;
+  if (const PlaceholderBase *PB = P.getAsPlaceholderBase()) {
+    if (const FieldDecl *FD = PB->getFieldDecl()) {
+      R.Base = &ThisKey;
+      R.Elems.push_back(PathElement::getField(*FD));
+    } else if (PB->getImplicitThisParent()) {
+      R.Base = &ThisKey;
+    } else {
+      R.Base = PB;
+    }
+  } else if (const ValueDecl *VD = P.getAsValueDecl()) {
+    R.Base = VD;
+  } else if (const Expr *E = P.getAsMaterializeTemporaryExpr()) {
+    R.Base = E;
+  } else {
+    R.Base = P.getAsAllocation();
+  }
+  R.Elems.append(P.getElements().begin(), P.getElements().end());
+  return R;
+}
+// Whether two paths may name overlapping memory: '*' may be any part.
+static bool safeCXXMayOverlap(const SafeCXXPath &A, const SafeCXXPath &B) {
+  if (A.Base != B.Base)
+    return false;
+  for (unsigned I = 0; I < std::min(A.Elems.size(), B.Elems.size()); ++I) {
+    if (A.Elems[I].isInterior() || B.Elems[I].isInterior())
+      return true;
+    if (A.Elems[I] != B.Elems[I])
+      return false;
+  }
+  return true;
+}
+static bool safeCXXIsPrefix(const SafeCXXPath &A, const SafeCXXPath &B,
+                            bool Strict) {
+  if (A.Base != B.Base || A.Elems.size() > B.Elems.size() ||
+      (Strict && A.Elems.size() == B.Elems.size()))
+    return false;
+  return std::equal(A.Elems.begin(), A.Elems.end(), B.Elems.begin());
+}
+// Whether a change to the object at P can invalidate a borrow at Q: Q may
+// overlap P and goes inside something ('*') past where they agree.
+static bool safeCXXInvalidates(const SafeCXXPath &P, const SafeCXXPath &Q,
+                               bool QSaturated) {
+  if (!safeCXXMayOverlap(P, Q))
+    return false;
+  if (QSaturated)
+    return true;
+  unsigned K = 0;
+  while (K < P.Elems.size() && K < Q.Elems.size() && P.Elems[K] == Q.Elems[K])
+    ++K;
+  for (unsigned I = K; I < Q.Elems.size(); ++I)
+    if (Q.Elems[I].isInterior())
+      return true;
+  return false;
+}
+
 class LifetimeChecker {
 private:
   llvm::DenseMap<LoanID, PendingWarning> FinalWarningsMap;
@@ -344,8 +409,11 @@ public:
     auto Loans = [&](unsigned I) {
       return LoanPropagation.getLoans(Args[I].OID, F);
     };
-    auto PathOf = [&](LoanID L) -> const AccessPath & {
-      return LM.getLoan(L)->getAccessPath();
+    auto PathOf = [&](LoanID L) {
+      return safeCXXPath(LM.getLoan(L)->getAccessPath());
+    };
+    auto Depth = [&](LoanID L) {
+      return LoanManager::interiorDepth(LM.getLoan(L)->getAccessPath());
     };
     auto IsBorrow = [](K Kind) {
       return Kind == K::Mutable || Kind == K::Shared;
@@ -358,8 +426,7 @@ public:
           continue;
         for (LoanID A : Loans(I))
           for (LoanID B : Loans(J))
-            if (PathOf(A).isPrefixOf(PathOf(B)) ||
-                PathOf(B).isPrefixOf(PathOf(A))) {
+            if (safeCXXMayOverlap(PathOf(A), PathOf(B))) {
               SemaHelper->reportSafeCXXCall(Args[J].E, 0);
               return;
             }
@@ -377,8 +444,8 @@ public:
         bool Inside = false;
         if (Obj >= 0)
           for (LoanID O : Loans(Obj))
-            if (PathOf(O).isStrictPrefixOf(PathOf(L)) &&
-                (LoanManager::interiorDepth(PathOf(O)) == 0 || Args[I].SameVar))
+            if (safeCXXIsPrefix(PathOf(O), PathOf(L), /*Strict=*/true) &&
+                (Depth(O) == 0 || Args[I].SameVar))
               Inside = true;
         OK &= Inside;
       }
@@ -393,8 +460,9 @@ public:
       for (LoanID L : Held) {
         bool Same = false;
         for (LoanID P : First)
-          if (PathOf(P) == PathOf(L) &&
-              (LoanManager::interiorDepth(PathOf(L)) <= 1 || Args[I].SameVar))
+          if (safeCXXIsPrefix(PathOf(P), PathOf(L), /*Strict=*/false) &&
+              safeCXXIsPrefix(PathOf(L), PathOf(P), /*Strict=*/false) &&
+              (Depth(L) <= 1 || Args[I].SameVar))
             Same = true;
         OK &= Same;
       }
@@ -413,14 +481,15 @@ public:
         const Loan *InvalidL = FactMgr.getLoanMgr().getLoan(InvalidID);
         const AccessPath &P = InvalidL->getAccessPath();
         const AccessPath &Q = L->getAccessPath();
-        if (!P.isPrefixOf(Q))
+        if (!IOF->isInteriorOnly()) {
+          if (P.isPrefixOf(Q))
+            return true;
           continue;
-        if (!IOF->isInteriorOnly())
-          return true;
-        // Only a borrow of something inside the object can dangle. A borrow
-        // at the depth cap may stand for a deeper one, so it always counts.
-        if (LoanManager::interiorDepth(Q) > LoanManager::interiorDepth(P) ||
-            LoanManager::isSaturated(Q))
+        }
+        // Safe C++: only a borrow of something inside the object can dangle.
+        // A borrow at the length cap may stand for a deeper one.
+        if (safeCXXInvalidates(safeCXXPath(P), safeCXXPath(Q),
+                               LoanManager::isSaturated(Q)))
           return true;
       }
       return false;
@@ -476,6 +545,10 @@ public:
             // Use-after-invalidation of a parameter.
             SemaHelper->reportUseAfterInvalidation(
                 InvalidatedPVD, Use, Warning.InvalidatedByExpr, ExprChain);
+          else
+            // Safe C++: a borrow of this object or one of its fields, which
+            // has neither an expression nor a parameter to name.
+            SemaHelper->reportSafeCXXCall(Warning.InvalidatedByExpr, 3);
 
         } else
           // Scope-based expiry (use-after-scope).

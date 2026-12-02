@@ -204,9 +204,33 @@ static const VarDecl *rangeBaseVar(const Expr *E) {
     Base = C->getArg(0);
   if (!Base)
     return nullptr;
+  // up->begin(), (*up).begin(): the object behind a smart pointer variable.
+  if (const auto *OC =
+          dyn_cast<CXXOperatorCallExpr>(Base->IgnoreParenImpCasts());
+      OC && OC->getNumArgs() == 1 &&
+      (OC->getOperator() == OO_Arrow || OC->getOperator() == OO_Star))
+    Base = OC->getArg(0);
   if (const auto *DRE = dyn_cast<DeclRefExpr>(Base->IgnoreParenImpCasts()))
     return dyn_cast<VarDecl>(DRE->getDecl());
   return nullptr;
+}
+
+static bool viewIsConst(QualType T) {
+  T = T.getNonReferenceType();
+  if (T->isPointerType())
+    return T->getPointeeType().isConstQualified();
+  const auto *RD = T->getAsCXXRecordDecl();
+  if (!RD)
+    return false;
+  if (RD->getIdentifier() && RD->getName() == "basic_string_view")
+    return true;
+  const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD);
+  if (!CTSD || CTSD->getTemplateArgs().size() == 0 ||
+      CTSD->getTemplateArgs()[0].getKind() != TemplateArgument::Type)
+    return false;
+  QualType A = CTSD->getTemplateArgs()[0].getAsType();
+  return A->isPointerType() ? A->getPointeeType().isConstQualified()
+                            : A.isConstQualified();
 }
 
 static bool isStdIteratorType(QualType T) {
@@ -263,7 +287,9 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
         Kind =
             isSafeCXXPositionArg(FD, I) && Object >= 0 ? K::Position : K::Other;
       } else if (isPointerLikeType(T)) {
-        Kind = K::Shared;
+        // A view or iterator by value can write through itself unless what it
+        // points at is const (span<const T>, string_view, const_iterator).
+        Kind = viewIsConst(T) ? K::Shared : K::Mutable;
       } else {
         continue;
       }
@@ -298,15 +324,40 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
 }
 
 void FactsGenerator::VisitDeclRefExpr(const DeclRefExpr *DRE) {
-  // Safe C++: a structured binding names part of a hidden variable; when that
-  // variable is a reference, using the binding uses what it refers to.
+  // Safe C++: a structured binding names a part of a hidden variable: a field
+  // of it, or (for a tuple-like type) what a hidden reference initialized
+  // from get<I> refers to. It borrows that part, like the expression it
+  // stands for.
   if (AC.getASTContext().getLangOpts().SafeCXX)
-    if (const auto *BD = dyn_cast<BindingDecl>(DRE->getDecl()))
-      if (const auto *Holder =
-              dyn_cast_or_null<VarDecl>(BD->getDecomposedDecl());
-          Holder && Holder->getType()->isReferenceType())
-        if (OriginList *L = FactMgr.getOriginMgr().getOrCreateList(Holder))
-          CurrentBlockFacts.push_back(FactMgr.createFact<UseFact>(*DRE, L));
+    if (const auto *BD = dyn_cast<BindingDecl>(DRE->getDecl())) {
+      OriginList *Dst = getOriginsList(*DRE);
+      if (!Dst)
+        return;
+      // A struct binding is a field; a tuple-like one (get<I>, whose hidden
+      // reference the CFG does not show) is some part of the holder.
+      const auto *Holder = dyn_cast_or_null<VarDecl>(BD->getDecomposedDecl());
+      const auto *ME = dyn_cast_or_null<MemberExpr>(BD->getBinding());
+      const auto *Field =
+          ME ? dyn_cast<FieldDecl>(ME->getMemberDecl()) : nullptr;
+      if (!Holder)
+        return;
+      // Naming the binding reads what it borrows, even for an int.
+      if (Holder->getType()->isReferenceType()) {
+        if (OriginList *Src = FactMgr.getOriginMgr().getOrCreateList(Holder))
+          CurrentBlockFacts.push_back(FactMgr.createFact<OriginFlowFact>(
+              Dst->getOuterOriginID(), Src->getOuterOriginID(), /*Kill=*/true,
+              /*Interior=*/!Field, Field));
+        CurrentBlockFacts.push_back(FactMgr.createFact<UseFact>(*DRE, Dst));
+        return;
+      }
+      const Loan *L = createLoan(FactMgr, *Holder, DRE);
+      LoanID Part = FactMgr.getLoanMgr().getExtendedLoan(
+          L->getID(),
+          Field ? PathElement::getField(*Field) : PathElement::getInterior());
+      CurrentBlockFacts.push_back(
+          FactMgr.createFact<IssueFact>(Part, Dst->getOuterOriginID()));
+      return;
+    }
   // Skip function references as their lifetimes are not interesting. Skip non
   // GLValues (like EnumConstants).
   if (DRE->getFoundDecl()->isFunctionOrFunctionTemplate() || !DRE->isGLValue())
