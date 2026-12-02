@@ -1,0 +1,49 @@
+# Status
+
+[Back to the README](../README.md)
+
+## Where each part stands
+
+| Part | Status | Get it |
+|---|---|---|
+| Safe C (`safecc`, `-fsafe-c`) | usable: the language is frozen, every gate runs on each change, release packages for macOS arm64 and Linux x86_64 | release package or Homebrew ([building](building.md)) |
+| Safe C++ (`safec++`, `-fsafe-cxx`) | experimental: blind attack rounds continue until they come back clean, so holes may remain | build this repository; not in a release yet |
+| Annotations header (`safec.h`) | stable: one file, no dependencies, works with any C compiler | ships with Safe C, or copy [`safec.h`](../clang/lib/Headers/safec.h) |
+
+## You do not have to build with it
+
+Safe C works as a checker. Run it in CI and keep building and shipping with the compiler you use today:
+
+```sh
+safecc -fsyntax-only src/*.c        # Safe C: checks, writes no object code
+safec++ -fsyntax-only src/*.cpp     # Safe C++: the same, on any platform
+```
+
+Everything decided at compile time is enforced this way: ownership, borrows, use after free, use after move,
+nullability, data races, the refused functions and patterns. What a checker-only setup gives up is the run-time
+part: the bounds checks that stop an out-of-range index which could not be proven in range, and the null and
+integer traps. Those exist only in code that Safe C itself compiled. A common path is checker first, then
+build the files that parse untrusted input with Safe C as well.
+
+With GCC, MSVC or a stock Clang, `safec.h` turns every annotation into nothing or into the plain attribute it stands
+for, so the annotated source still builds ([adoption](adoption.md#same-code-any-compiler)). `_Take` needs GNU C, so
+it does not build on MSVC.
+
+## Which annotations mean something without Safe C
+
+Some annotations are other compilers' own, and keep working without this project. The rest only mean something to
+the Safe C checker; elsewhere they compile to nothing and serve as documentation.
+
+| Annotation | From | Without Safe C |
+|---|---|---|
+| `_Nullable`, `_Nonnull` | Clang | Clang's nullability: `-Wnullability` warnings and the static analyzer's nullability checks, in any Clang including Xcode's |
+| `_Guarded_by`, `_Requires`, `_Acquires`, `_Releases`, `_Capability` | Clang's thread-safety attributes | Clang's `-Wthread-safety` checks locking in any Clang. Safe C adds the rule that shared data must be guarded at all |
+| `_Noescape` | Clang's `noescape` | the attribute is kept; Clang uses it for blocks and optimization, but does not check it |
+| `__counted_by`, `__sized_by`, `__ended_by`, `__null_terminated` | Apple's `-fbounds-safety` | the same spelling Apple uses, so code annotated for one is annotated for the other. If Apple's `<ptrcheck.h>` is present, `safec.h` uses its definitions. Elsewhere they compile to nothing |
+| `_Owned`, `_Take`, `_Static`, `_Unchecked`, `_Empties`, `struct _View`, `struct _Private`, `_Tagged_by`, `_When`, `_Send`, `_Until_next_call`, `_Slice`, `__unsafe`, `_No_bounds_checks` | Safe C | nothing: only the Safe C checker reads them. `_Take` still moves the value and leaves null, and `_Slice` still declares its pointer and count |
+
+Safe C++ adds no annotations of its own. It uses standard C++ (`std::unique_ptr`, references, `std::span`) plus two
+Clang attributes, `[[gsl::Pointer]]` and `[[clang::lifetimebound]]`, which stock Clang also reads for its lifetime
+warnings, and `__unsafe`.
+
+Every annotation, with examples: [annotations](annotations.md).

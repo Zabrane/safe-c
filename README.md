@@ -208,6 +208,7 @@ maintain: the mistakes are reported where you write them, with no collector or r
 
 ## More
 
+- [Status](safe-c-docs/status.md): what is usable today, checking without building, and which annotations other compilers also understand
 - [Overview](safe-c-docs/overview.md): what the code looks like, results on real CVEs and NIST's Juliet suite, the standard
   library, how to adopt it, and the limits
 - [Rules](safe-c-docs/rules.md),
