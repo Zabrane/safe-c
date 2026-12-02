@@ -159,4 +159,20 @@ base its own storage, so it says nothing about this program; whether the compile
 (for example by refusing non-const access through a shared pointer) is not modeled. -/
 theorem shared_accepted : check cap [bor 0 (pl a [.call, .own]), modify (pl b [.call]), use 0] = true := by decide +kernel
 
+
+/-! ## Named lambdas that capture by reference
+
+`auto f = [&v] { ... };` is a view that borrows `v` itself (`bor 1 (pl v)`), and a call `f()` is a write
+through it (`modify ⟨.held 1, []⟩`), whatever the body does. -/
+
+/-- `int& e = v[0]; auto f = [&v] { v.push_back(1); }; f(); e;` -/
+theorem named_lambda_call_ends_elem :
+    check cap [bor 0 (pl v [.own]), bor 1 (pl v), modify ⟨.held 1, []⟩, use 0] = false := by decide +kernel
+/-- `auto f = [&v] { ... }; f(); f();`: the lambda's own borrow of `v` survives its calls. -/
+theorem named_lambda_called_twice :
+    check cap [bor 1 (pl v), modify ⟨.held 1, []⟩, use 1, modify ⟨.held 1, []⟩, use 1] = true := by decide +kernel
+/-- A field captured by another lambda is untouched: `auto f = [&w] {...}; int& e = v[0]; f(); e;` -/
+theorem named_lambda_other_var :
+    check cap [bor 0 (pl v [.own]), bor 1 (pl w), modify ⟨.held 1, []⟩, use 0] = true := by decide +kernel
+
 end SafeCxx

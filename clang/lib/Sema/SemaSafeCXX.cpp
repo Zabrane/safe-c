@@ -1072,6 +1072,57 @@ class BanVisitor : public RecursiveASTVisitor<BanVisitor> {
   // A condition variable wait's predicate. Waits stand only at the start of
   // a monitor method, where no borrow exists yet, so it may change this.
   llvm::SmallPtrSet<const LambdaExpr *, 4> CVPredicates;
+  // auto f = [&x] { ... }; f();  A local lambda that captures by reference
+  // and is only ever called. The borrow checker treats it like a view class:
+  // it holds a borrow of each capture, and a call writes through them, so
+  // the call ends borrows into what it captured and its arguments may not
+  // overlap them. Captures it cannot follow that way are refused: this,
+  // references, views and iterators (it tracks one level of borrow).
+  llvm::SmallPtrSet<const LambdaExpr *, 4> NamedLambdas;
+  bool isNamedLambda(const VarDecl *VD) {
+    if (!VD->isLocalVarDecl() || VD->isStaticLocal() || !VD->getInit() ||
+        VD->getType()->isReferenceType())
+      return false;
+    const auto *LE = dyn_cast<LambdaExpr>(VD->getInit()->IgnoreImplicit());
+    if (!LE)
+      return false;
+    if (NamedLambdas.contains(LE))
+      return true;
+    bool ByRef = false;
+    for (const LambdaCapture &C : LE->captures()) {
+      if (!C.capturesVariable())
+        return false;
+      const auto *CV = dyn_cast<VarDecl>(C.getCapturedVar());
+      if (!CV || CV->isInitCapture() || CV->getType()->isReferenceType() ||
+          containsBorrow(CV->getType()))
+        return false;
+      ByRef |= C.getCaptureKind() == LCK_ByRef;
+    }
+    const auto *FD = dyn_cast<FunctionDecl>(VD->getDeclContext());
+    if (!ByRef || !FD || !FD->getBody())
+      return false;
+    struct V : RecursiveASTVisitor<V> {
+      const VarDecl *VD;
+      unsigned Uses = 0, Calls = 0;
+      bool VisitDeclRefExpr(DeclRefExpr *E) {
+        Uses += E->getDecl() == VD;
+        return true;
+      }
+      bool VisitCXXOperatorCallExpr(CXXOperatorCallExpr *E) {
+        if (E->getOperator() == OO_Call && E->getNumArgs() > 0)
+          if (const auto *D =
+                  dyn_cast<DeclRefExpr>(E->getArg(0)->IgnoreParenImpCasts()))
+            Calls += D->getDecl() == VD;
+        return true;
+      }
+    } Vis;
+    Vis.VD = VD;
+    Vis.TraverseStmt(const_cast<Stmt *>(FD->getBody()));
+    if (Vis.Uses != Vis.Calls)
+      return false;
+    NamedLambdas.insert(LE);
+    return true;
+  }
 
 public:
   BanVisitor(Sema &S) : S(S), Ctx(S.getASTContext()) {}
@@ -1263,6 +1314,8 @@ public:
   }
 
   bool VisitLambdaExpr(LambdaExpr *LE) {
+    if (NamedLambdas.contains(LE))
+      return true;
     bool Allowed = AllowedLambdas.contains(LE);
     for (const LambdaCapture &C : LE->captures()) {
       SourceLocation Loc =
@@ -1321,6 +1374,8 @@ public:
   }
 
   bool VisitVarDecl(VarDecl *VD) {
+    if (isNamedLambda(VD))
+      return true;
     if (hasAliasUnsafeCallableArg(VD->getType()))
       ban(S, VD->getLocation(),
           "a comparator of writable reference parameters as a template "
@@ -1412,11 +1467,64 @@ public:
     return true;
   }
 
+  // A local shared_ptr that std::make_shared filled and that is only ever
+  // used through -> and * is the one owner of its object: no other copy can
+  // hold a borrow a change through it would invalidate.
+  llvm::DenseMap<const VarDecl *, bool> SoleOwners;
+  bool isSoleOwner(const Expr *Ptr) {
+    const auto *DRE = dyn_cast<DeclRefExpr>(Ptr->IgnoreParenImpCasts());
+    const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+    if (!VD || !VD->isLocalVarDecl() || VD->isStaticLocal() ||
+        VD->getType()->isReferenceType() || !VD->getInit() ||
+        !isFreshMakeShared(VD->getInit()))
+      return false;
+    auto [It, New] = SoleOwners.try_emplace(VD, false);
+    if (!New)
+      return It->second;
+    const auto *FD = dyn_cast<FunctionDecl>(VD->getDeclContext());
+    const auto *CTSD = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+        VD->getType()->getAsCXXRecordDecl());
+    if (!FD || !FD->getBody() || !CTSD || !CTSD->getTemplateArgs().size() ||
+        CTSD->getTemplateArgs()[0].getKind() != TemplateArgument::Type)
+      return false;
+    // shared_from_this would make a second owner.
+    if (const auto *RD =
+            CTSD->getTemplateArgs()[0].getAsType()->getAsCXXRecordDecl())
+      if (RD->getDefinition() &&
+          RD->forallBases([](const CXXRecordDecl *B) {
+            return !(inStd(B) && B->getIdentifier() &&
+                     B->getName() == "enable_shared_from_this");
+          }) == false)
+        return false;
+    struct V : RecursiveASTVisitor<V> {
+      const VarDecl *VD;
+      unsigned Uses = 0, Derefs = 0;
+      bool VisitDeclRefExpr(DeclRefExpr *E) {
+        Uses += E->getDecl() == VD;
+        return true;
+      }
+      bool VisitCXXOperatorCallExpr(CXXOperatorCallExpr *E) {
+        if ((E->getOperator() == OO_Arrow || E->getOperator() == OO_Star) &&
+            E->getNumArgs() == 1)
+          if (const auto *D =
+                  dyn_cast<DeclRefExpr>(E->getArg(0)->IgnoreParenImpCasts()))
+            Derefs += D->getDecl() == VD;
+        return true;
+      }
+    } Vis;
+    Vis.VD = VD;
+    Vis.TraverseStmt(const_cast<Stmt *>(FD->getBody()));
+    return SoleOwners[VD] = Vis.Uses == Vis.Derefs;
+  }
+
   // Copies of a shared_ptr are separate names for one object, so a change
   // through one cannot invalidate borrows taken through another as far as
   // the checker can tell. Like Rust's Rc, a shared object is read-only unless
   // it has no inside to invalidate (a scalar).
-  void checkSharedAccess(QualType SP, SourceLocation Loc) {
+  void checkSharedAccess(QualType SP, SourceLocation Loc,
+                         const Expr *Ptr = nullptr) {
+    if (Ptr && isSoleOwner(Ptr))
+      return;
     const auto *CTSD = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
         SP.getNonReferenceType()->getAsCXXRecordDecl());
     if (!CTSD || CTSD->getTemplateArgs().size() == 0 ||
@@ -1514,7 +1622,7 @@ public:
         F && F->getType()->isScalarType())
       return true;
     if (Shared)
-      checkSharedAccess(Written, ME->getBeginLoc());
+      checkSharedAccess(Written, ME->getBeginLoc(), OC->getArg(0));
     else
       checkConstOwnerAccess(Written, ME->getBeginLoc());
     return true;
@@ -2161,7 +2269,7 @@ public:
         ban(S, Loc, "indexing a smart pointer to an array", "use std::vector");
       // operator-> is checked where its member is used (VisitMemberExpr).
       if (N == "shared_ptr" && OC->getOperator() == OO_Star)
-        checkSharedAccess(Obj, Loc);
+        checkSharedAccess(Obj, Loc, OC->getArg(0));
       // operator-> is checked where its member is used (VisitMemberExpr).
       QualType Written = OC->getArg(0)->IgnoreParenImpCasts()->getType();
       if (N == "unique_ptr" && Written.isConstQualified() &&
@@ -2773,6 +2881,47 @@ static bool isAllocationFunction(const FunctionDecl *FD) {
   }
 }
 
+// The method opens with a one-argument scoped_lock, lock_guard or unique_lock
+// on this monitor's mutex. More arguments (defer_lock, try_to_lock,
+// adopt_lock) would leave the mutex unlocked.
+static bool locksFirst(const CXXMethodDecl *MD) {
+  const auto *Body = dyn_cast_or_null<CompoundStmt>(MD->getBody());
+  if (!Body || Body->body_empty())
+    return false;
+  const auto *DS = dyn_cast<DeclStmt>(Body->body_front());
+  const auto *VD = DS && DS->isSingleDecl()
+                       ? dyn_cast<VarDecl>(DS->getSingleDecl())
+                       : nullptr;
+  if (!VD || !VD->getInit())
+    return false;
+  StringRef L = stdRecordName(VD->getType());
+  const auto *CE = dyn_cast<CXXConstructExpr>(VD->getInit()->IgnoreImplicit());
+  if (!CE || CE->getNumArgs() != 1 ||
+      !(L == "scoped_lock" || L == "lock_guard" || L == "unique_lock"))
+    return false;
+  const auto *ME = dyn_cast<MemberExpr>(CE->getArg(0)->IgnoreParenImpCasts());
+  return ME && isa<CXXThisExpr>(ME->getBase()->IgnoreParenImpCasts()) &&
+         isa<FieldDecl>(ME->getMemberDecl()) &&
+         stdRecordName(ME->getType()) == "mutex";
+}
+
+// The body (lambdas included) names a field of the method's own class.
+static bool namesOwnField(const CXXMethodDecl *MD) {
+  struct V : RecursiveASTVisitor<V> {
+    const CXXRecordDecl *RD;
+    bool Found = false;
+    bool VisitMemberExpr(MemberExpr *E) {
+      if (const auto *F = dyn_cast<FieldDecl>(E->getMemberDecl()))
+        Found |= F->getParent()->getCanonicalDecl() == RD->getCanonicalDecl();
+      return !Found;
+    }
+  } Vis;
+  Vis.RD = MD->getParent();
+  if (const Stmt *Body = MD->getBody())
+    Vis.TraverseStmt(const_cast<Stmt *>(Body));
+  return Vis.Found;
+}
+
 // A monitor's fields are reached only through this, under its own lock: o->x_
 // on another instance would skip o's mutex. A locked method calling another
 // method on this would lock the std::mutex twice.
@@ -2863,7 +3012,7 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
       const auto *MD = dyn_cast<CXXMethodDecl>(FD);
       bool Locked = MD && MD->isInstance() && !isa<CXXConstructorDecl>(MD) &&
                     !isa<CXXDestructorDecl>(MD) &&
-                    isMonitorClass(MD->getParent());
+                    isMonitorClass(MD->getParent()) && locksFirst(MD);
       MonitorAccessVisitor(S, Locked, FD->getBody())
           .TraverseStmt(const_cast<Stmt *>(FD->getBody()));
       if (const auto *Ctor = dyn_cast<CXXConstructorDecl>(FD))
@@ -2905,28 +3054,9 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
       ban(S, MD->getLocation(),
           "a monitor method that returns a borrow or a shared object",
           "the borrow would outlive the lock; return an owned copy");
-    bool Locks = false;
-    if (const auto *Body = dyn_cast_or_null<CompoundStmt>(MD->getBody());
-        Body && !Body->body_empty())
-      if (const auto *DS = dyn_cast<DeclStmt>(Body->body_front());
-          DS && DS->isSingleDecl())
-        if (const auto *VD = dyn_cast<VarDecl>(DS->getSingleDecl())) {
-          StringRef L = stdRecordName(VD->getType());
-          const Expr *Init = VD->getInit() ? VD->getInit()->IgnoreImplicit()
-                                           : nullptr;
-          if (const auto *CE = dyn_cast_or_null<CXXConstructExpr>(Init);
-              // One argument: defer_lock, try_to_lock and adopt_lock would
-              // leave the mutex unlocked.
-              CE && CE->getNumArgs() == 1 &&
-              (L == "scoped_lock" || L == "lock_guard" ||
-               L == "unique_lock"))
-            if (const auto *ME = dyn_cast<MemberExpr>(
-                    CE->getArg(0)->IgnoreParenImpCasts()))
-              Locks = isa<CXXThisExpr>(ME->getBase()->IgnoreParenImpCasts()) &&
-                      isa<FieldDecl>(ME->getMemberDecl()) &&
-                      stdRecordName(ME->getType()) == "mutex";
-        }
-    if (!Locks)
+    // A method that names no field (it only calls methods, which lock
+    // themselves, or computes from its parameters) needs no lock.
+    if (!locksFirst(MD) && namesOwnField(MD))
       ban(S, MD->getLocation(), "a monitor method that does not lock first",
           "begin it with std::scoped_lock g(m_); on the monitor's mutex");
   }

@@ -416,6 +416,15 @@ static bool isSafeCXXOwnerReplace(const FunctionDecl *FD) {
           (MD->getIdentifier() && MD->getName() == "reset"));
 }
 
+// A lambda that captures by reference: like a view class, a call (its
+// operator() is const) can write through every capture.
+static bool isSafeCXXBorrowingClosure(const CXXRecordDecl *RD) {
+  return RD && RD->isLambda() &&
+         llvm::any_of(RD->fields(), [](const FieldDecl *F) {
+           return F->getType()->isReferenceType();
+         });
+}
+
 void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
                                            const FunctionDecl *FD,
                                            ArrayRef<const Expr *> Args) {
@@ -455,7 +464,8 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
       Kind = MD->isConst() || isSafeCXXElementAccessor(*MD) ? K::Shared
                                                             : K::Mutable;
       // A view class's call writes through what it borrows: compare that.
-      if (isSafeCXXViewClass(MD->getParent())) {
+      if (isSafeCXXViewClass(MD->getParent()) ||
+          isSafeCXXBorrowingClosure(MD->getParent())) {
         Kind = K::Mutable;
         if (Args[I]->isGLValue() && L->peelOuterOrigin())
           L = L->peelOuterOrigin();
@@ -1494,6 +1504,8 @@ void FactsGenerator::handleInvalidatingCall(const Expr *Call,
       Invalidate(Args[0]);
     // A view class's methods, const or not, can write through the
     // references it holds.
+    bool Closure = MD && hasImplicitObjectArg(*MD) && !Args.empty() &&
+                   isSafeCXXBorrowingClosure(MD->getParent());
     bool ViewObject = MD && hasImplicitObjectArg(*MD) && !Args.empty() &&
                       isSafeCXXViewClass(MD->getParent());
     // A view or iterator that can write (span<T>, iterator), passed by value
@@ -1502,14 +1514,16 @@ void FactsGenerator::handleInvalidatingCall(const Expr *Call,
     // algorithm assigns vv[0]). const on the view itself does not stop it.
     auto InvalidateTarget = [&](const Expr *Arg) {
       if (OriginList *L = getOriginsList(*Arg)) {
-        if (Arg->isGLValue() && isPointerLikeType(Arg->getType()))
+        if (Arg->isGLValue() &&
+            (isPointerLikeType(Arg->getType()) ||
+             isSafeCXXBorrowingClosure(Arg->getType()->getAsCXXRecordDecl())))
           L = L->peelOuterOrigin();
         if (L)
           CurrentBlockFacts.push_back(FactMgr.createFact<InvalidateOriginFact>(
               L->getOuterOriginID(), Call, /*InteriorOnly=*/true));
       }
     };
-    if (ViewObject && !viewIsConst(Args[0]->getType()))
+    if ((ViewObject && !viewIsConst(Args[0]->getType())) || Closure)
       InvalidateTarget(Args[0]);
     for (unsigned I = 0; I < Args.size(); ++I) {
       const ParmVarDecl *PVD = getParamForArg(*FD, I);
