@@ -7790,6 +7790,37 @@ RValue CodeGenFunction::EmitCallExpr(const CallExpr *E,
       return RValue::get(Call);
     }
 
+  // Safe C: a <ctype.h> function's argument must be EOF or an unsigned char's
+  // value (C17 7.4p1); glibc's indexes a table with whatever it gets, so
+  // isalpha(10000000) reads far out of bounds (Apple's handles any value). The
+  // check is by name, so it holds for every libc.
+  if (getLangOpts().SafeC && E->getNumArgs() == 1)
+    if (const FunctionDecl *FD = E->getDirectCallee();
+        FD && FD->getIdentifier() && FD->isExternC() &&
+        FD->getNumParams() == 1 &&
+        FD->getParamDecl(0)->getType()->isSpecificBuiltinType(
+            BuiltinType::Int) &&
+        FD->getReturnType()->isSpecificBuiltinType(BuiltinType::Int) &&
+        llvm::is_contained({"isalnum", "isalpha", "isblank", "iscntrl",
+                            "isdigit", "isgraph", "islower", "isprint",
+                            "ispunct", "isspace", "isupper", "isxdigit",
+                            "tolower", "toupper"},
+                           FD->getName())) {
+      llvm::Value *C = EmitScalarExpr(E->getArg(0));
+      BoundsSafetyOptRemarkScope Scope(
+          this, GetBoundsSafetyOptRemarkForTrap(BNS_TRAP_GENERAL));
+      // -1 <= c <= 255: c + 1 as unsigned is at most 256.
+      llvm::Value *Ok = Builder.CreateICmpULE(
+          Builder.CreateAdd(C, llvm::ConstantInt::get(C->getType(), 1)),
+          llvm::ConstantInt::get(C->getType(), 256));
+      EmitBoundsSafetyTrapCheck(Ok, BNS_TRAP_GENERAL);
+      llvm::FunctionCallee Fn = CGM.CreateRuntimeFunction(
+          llvm::FunctionType::get(IntTy, {IntTy}, false), FD->getName());
+      llvm::CallInst *Call = EmitNounwindRuntimeCall(Fn, {C});
+      *CallOrInvoke = Call;
+      return RValue::get(Call);
+    }
+
   // Safe C: realloc(NULL, n) allocates like malloc(n), so it is zeroed the same
   // way; otherwise its bytes can be read before they are written, and hold what
   // an earlier allocation left there.
