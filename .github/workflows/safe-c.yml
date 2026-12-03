@@ -30,16 +30,18 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
+      # The checkout is the PR's merge commit, whose first parent is the base branch, so two commits are enough to see
+      # the change (HEAD^1..HEAD). fetch-depth: 0 pulled LLVM's whole history, minutes before the first check.
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 2
       - name: safec.h copies match
         run: cmp clang/lib/Headers/safec.h safe-c-std/safec.h
       - name: No whitespace errors in the change
-        run: git diff --check origin/${{ github.base_ref }}...HEAD
+        run: git diff --check HEAD^1 HEAD
       - name: Lean model (if changed)
         run: |
-          git diff --name-only origin/${{ github.base_ref }}...HEAD | grep -q '^safe-c-lean/' || { echo 'safe-c-lean unchanged'; exit 0; }
+          git diff --name-only HEAD^1 HEAD | grep -q '^safe-c-lean/' || { echo 'safe-c-lean unchanged'; exit 0; }
           curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
           export PATH=$HOME/.elan/bin:$PATH
           bash safe-c-lean/check.sh
