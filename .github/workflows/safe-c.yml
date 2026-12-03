@@ -143,9 +143,7 @@ jobs:
             { echo 'safecc did not reject a use after move'; exit 1; }
           # Linux too: glibc's headers differ from Apple's, and a printf("...", f())
           # that built on macOS was once an error there.
-          # safe-c-std is not yet proven static (prover gaps: safe-c-notes/static-bounds-gaps.c),
-          # so it builds with run-time bounds checks, as safe-c-std/tests/run.sh does.
-          $D/bin/safecc -fsafe-c-bounds=runtime clang/utils/safe-c/smoke/hello.c -o hello && [ "$(./hello)" = "hello, safe c" ] ||
+          $D/bin/safecc clang/utils/safe-c/smoke/hello.c -o hello && [ "$(./hello)" = "hello, safe c" ] ||
             { echo 'safecc did not build hello.c'; exit 1; }
           for f in use_after_free leak double_free; do
             ! $D/bin/safecc -fsyntax-only $D/try/$f.c 2>/dev/null || { echo "safecc accepted try/$f.c"; exit 1; }
