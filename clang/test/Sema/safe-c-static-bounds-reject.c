@@ -207,3 +207,25 @@ void shrink_cap(struct grow2 *v) {
   v->cap = cap; // expected-error {{Safe C cannot prove 'v->len <= cap' after this write to 'v->cap', as the invariant of 'struct grow2' requires}} \
                    expected-note {{}}
 }
+
+// A __single pointer made wide holds one element, not two.
+struct handle { int fd; };
+struct handle *_Nullable open_handle(void);
+int second_handle(int n) {
+  struct handle *_Nullable h = open_handle();
+  if (!h || n != 1)
+    return -1;
+  struct handle *q = h;
+  q += n;
+  return q->fd; // expected-error {{Safe C cannot prove 'q->fd' is in bounds}} expected-note {{}}
+}
+
+// calloc's n elements end before p[n].
+int past_calloc(size_t n) {
+  int *_Nullable p = calloc(n, sizeof(int));
+  if (!p)
+    return 0;
+  int x = p[n]; // expected-error {{Safe C cannot prove 'p[n]' is in bounds}} expected-note {{}}
+  free(p);
+  return x;
+}

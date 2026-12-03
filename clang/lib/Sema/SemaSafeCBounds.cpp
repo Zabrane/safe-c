@@ -2168,6 +2168,35 @@ private:
     return P;
   }
 
+  /// A __single pointer made wide: one element, the bounds CodeGen gives it
+  /// and what a __single pointer (or null) points to. Through casts between
+  /// __single pointers, the smallest element any of them names.
+  PtrVal singleVal(const Expr *E) {
+    PtrVal P;
+    int64_t Sz = 0;
+    while (true) {
+      QualType T = E->getType();
+      if (!T->isSinglePointerType() || T->isBoundsAttributedType())
+        return P;
+      int64_t S1 = pointeeSize(T);
+      if (!S1)
+        return P;
+      Sz = Sz ? std::min(Sz, S1) : S1;
+      const auto *CE = dyn_cast<CastExpr>(E->IgnoreParens());
+      if (!CE ||
+          (CE->getCastKind() != CK_BitCast && CE->getCastKind() != CK_NoOp &&
+           CE->getCastKind() != CK_BoundsSafetyPointerCast))
+        break;
+      E = CE->getSubExpr();
+    }
+    P.Known = true;
+    P.Off = Term::cst(0);
+    P.Cnt = Term::cst(Sz);
+    P.CountText = "1";
+    P.CountElem = Sz;
+    return P;
+  }
+
   PtrVal readPtrVar(const VarDecl *VD) {
     PtrVal P;
     auto It = St->Unit.find(VD);
@@ -2258,6 +2287,37 @@ private:
     return int64_t(Ctx.getFieldOffset(FD) / Ctx.getCharWidth());
   }
 
+  /// The size of what a C library allocator with alloc_size(n, m) returned
+  /// (calloc), when its bounds say 'n * m': the product as a number. Such a
+  /// function returns null when the product does not fit (C says so of
+  /// calloc), so a pointer that is not null has the whole product; the
+  /// product computed in size_t could wrap and prove nothing.
+  Term allocProduct(const Expr *Ptr, const Expr *CountE) {
+    const auto *CE = dyn_cast<CallExpr>(valueOf(Ptr));
+    const FunctionDecl *FD = CE ? CE->getDirectCallee() : nullptr;
+    const auto *AS = FD ? FD->getAttr<AllocSizeAttr>() : nullptr;
+    if (!AS || !AS->getNumElemsParam().isValid() ||
+        !isLibcDecl(Ctx.getSourceManager(), FD))
+      return {};
+    CountE = CountE->IgnoreParenImpCasts();
+    if (const auto *AE = dyn_cast<AssumptionExpr>(CountE))
+      CountE = AE->getWrappedExpr();
+    const auto *M = dyn_cast<BinaryOperator>(valueOf(CountE));
+    if (!M || M->getOpcode() != BO_Mul)
+      return {};
+    const Expr *A = CE->getArg(AS->getElemSizeParam().getASTIndex());
+    const Expr *B = CE->getArg(AS->getNumElemsParam().getASTIndex());
+    if (!((sameValue(M->getLHS(), A) && sameValue(M->getRHS(), B)) ||
+          (sameValue(M->getLHS(), B) && sameValue(M->getRHS(), A))))
+      return {};
+    Term TA = evalInt(A), TB = evalInt(B);
+    if (TA.isConst())
+      std::swap(TA, TB);
+    if (!TB.isConst() || TB.C < 0)
+      return {};
+    return TB.C == 0 ? Term::cst(0) : scaleTerm(TA, TB.C);
+  }
+
   PtrVal promotion(const BoundsSafetyPointerPromotionExpr *PPE) {
     PtrVal P;
     const Expr *Ptr = PPE->getPointer();
@@ -2297,7 +2357,9 @@ private:
     auto R = relPos(BO->getLHS(), Ptr);
     if (!Es || !R)
       return P;
-    Term N = evalInt(BO->getRHS());
+    Term N = allocProduct(Ptr, BO->getRHS());
+    if (!N.Known)
+      N = evalInt(BO->getRHS());
     if (!N.Known)
       return P;
     // A count is never negative: every assignment and call that sets one
@@ -2352,6 +2414,8 @@ private:
             isa<BoundsSafetyPointerPromotionExpr>(
                 CE->getSubExpr()->IgnoreParens()))
           return evalPtr(CE->getSubExpr());
+        if (CE->getCastKind() == CK_BoundsSafetyPointerCast)
+          return singleVal(CE->getSubExpr());
         return P;
       default:
         return P;

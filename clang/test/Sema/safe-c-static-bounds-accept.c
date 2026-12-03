@@ -199,3 +199,25 @@ void grow_cap(struct grow *v) {
   size_t cap = v->len * 2 + 8;
   v->cap = cap;
 }
+
+// A __single pointer made wide holds one element (G3).
+struct handle { int fd; };
+struct handle *_Nullable open_handle(void);
+int handle_fd(struct handle *h);
+int use_handle(void) {
+  struct handle *_Nullable h = open_handle();
+  if (!h)
+    return -1;
+  return handle_fd(h) + h[0].fd;
+}
+
+// calloc(n, size) returns null or n * size bytes: the product cannot wrap
+// (G6).
+int first_of(size_t n) {
+  int *_Nullable p = calloc(n, sizeof(int));
+  if (!p || n == 0)
+    return 0;
+  int x = p[0] + p[n - 1];
+  free(p);
+  return x;
+}
