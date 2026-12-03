@@ -9,11 +9,19 @@
 
 // expected-no-diagnostics
 
+#include <ptrcheck.h>
+
+// Elements that hold a __terminated_by array: past the initializers every
+// element is checked the same way, so only the first of them is walked.
+struct name { char s[8] __null_terminated; };
+static _Thread_local struct name t[0x7fffffff];
+static _Thread_local struct name u[0x7fffffff] = {{"a"}, {"b"}};
+
 static _Thread_local char g[0x7fffffff];
 
 int main(void) {
   double a[0x7fffffff];
   struct { int x; char s[16]; } b[0x7fffff];
-  (void)a; (void)b; (void)g;
+  (void)a; (void)b; (void)g; (void)t; (void)u;
   return 0;
 }
