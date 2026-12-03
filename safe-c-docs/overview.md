@@ -1,5 +1,7 @@
 # Overview
 
+> This page is about Safe C, for C. Safe C++ needs no annotations: see the [Safe C++ guide](safe-cxx.md).
+
 The long version of the README: what the code looks like, the results, the standard library, how to adopt it, and the limits.
 
 A fork of Clang with one flag, `-fsafe-c`, opted into one file at a time. What it cannot show is safe does not compile, or stops at

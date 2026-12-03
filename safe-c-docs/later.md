@@ -1,5 +1,7 @@
 # Later
 
+> This page is about Safe C, for C. Safe C++ needs no annotations: see the [Safe C++ guide](safe-cxx.md).
+
 Ideas that wait while the language is frozen ([rules.md](rules.md)). Each comes back only when a real program needs it.
 
 | Idea | Why it waits |

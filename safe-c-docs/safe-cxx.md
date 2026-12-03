@@ -7,6 +7,8 @@ false positive).
 
 ## Trying it
 
+`brew install safe-c-project/tap/safe-c` installs `safec++` beside `safecc` ([building](building.md)).
+
 ```sh
 safec++ -fsyntax-only foo.cpp      # check only; works on any platform
 safec++ foo.cpp -o foo             # build; bounds checks need libc++ (the macOS default, or -stdlib=libc++)

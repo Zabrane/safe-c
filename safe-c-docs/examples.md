@@ -1,5 +1,7 @@
 # Examples
 
+> This page is about Safe C, for C. Safe C++ needs no annotations: see the [Safe C++ guide](safe-cxx.md).
+
 [Back to the README](../README.md)
 
 Each error is copied from the compiler (line numbers left out). They share:

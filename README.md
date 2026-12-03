@@ -5,9 +5,20 @@
 **Goal:** if `safecc` or `safec++` compiles it, it is as safe as safe Rust: no use after free, double free,
 out-of-bounds access, null dereference or data race. It runs, or it stops with a panic message before memory goes wrong.
 
-**Status:** ready for testing. Safe C's language is frozen and ships in release packages; Safe C++ is
-built from source (no release package yet). Nobody ships code with it yet, and we need people to try it on real code
+**Status:** ready for testing. Both ship in the release packages and in Homebrew (`safecc` and `safec++`), and Safe
+C's language is frozen. Nobody ships code with them yet, and we need people to try it on real code
 ([status](safe-c-docs/status.md)).
+
+**Two compilers, one guarantee.** C has no notion of ownership, so Safe C adds it with annotations. C++ already has
+ownership (`std::unique_ptr`, containers, `std::move`), so Safe C++ adds none and makes C++ strict instead.
+
+| | Safe C (`safecc`, `-fsafe-c`) | Safe C++ (`safec++`, `-fsafe-cxx`) |
+|---|---|---|
+| Ownership | new annotations: `_Owned`, `_Take`, `struct _View`, ... | C++'s own: `std::unique_ptr`, containers, `std::move` |
+| What makes it strict | a borrow checker (on ClangIR) and null checks on `_Nullable` | an allowlist of language features and library calls, and Clang's lifetime analysis (from Google) in a strict mode |
+| Bounds | Apple's `-fbounds-safety`: proven at compile time, or checked at run time | libc++'s hardening, checked at run time |
+| What you change | add annotations | keep the file inside the allowed subset (no `new`, pointer arithmetic, unions, ...) |
+| Escape hatch | `__unsafe` | `__unsafe` |
 
 - **[Motivation](#motivation)**: Rust's safety without the cost and risk of a rewrite, and a codebase ready to port.
 - **[Safety guarantees](#safety-guarantees)**: what is promised, the keywords that say it, and what is refused.
@@ -34,8 +45,8 @@ built from source (no release package yet). Nobody ships code with it yet, and w
 
 ## Safety guarantees
 
-Safe C is a fork of Clang with one flag, `-fsafe-c` (`safecc`). Code it cannot prove safe does not compile, or stops at
-run time instead of corrupting memory. A program that gets past the compiler and still has one of the bugs above is a
+Safe C and Safe C++ are one fork of Clang with a flag each: `-fsafe-c` (`safecc`) and `-fsafe-cxx` (`safec++`). Code it
+cannot prove safe does not compile, or stops at run time instead of corrupting memory. A program that gets past the compiler and still has one of the bugs above is a
 bug in Safe C, not in the program. We call it a hole, and closing it is the top priority. That is the same promise
 safe Rust makes; Rust has had far more years and far more people trying to break it, and Safe C is new.
 
@@ -44,7 +55,7 @@ Code that calls a C library is only as safe as that library's contract: the type
 compiler believes them, the way Rust believes its `-sys` bindings. They are reviewed and tested like the compiler, but
 a wrong contract is a hole the compiler cannot see. How each class of bug is closed: [protection](safe-c-docs/protection.md).
 
-### What it adds
+### Safe C: what it adds
 
 C has no words for who frees a pointer, how long a borrow lasts or which lock guards data. Safe C adds them as keywords
 (macros for attributes, so the file is still C to any other compiler), and the compiler checks every use:
@@ -66,7 +77,7 @@ C has no words for who frees a pointer, how long a borrow lasts or which lock gu
 
 [Every annotation, with examples](safe-c-docs/annotations.md).
 
-### What it refuses
+### Safe C: what it refuses
 
 Some of C is refused outright, each with an error that says what to write instead.
 
@@ -264,8 +275,8 @@ The order, the four levels a file goes through and the tooling: [adoption](safe-
 
 ## Performance
 
-Safe C is mostly compile-time checks, which cost nothing at run time. The only run-time cost is bounds checks the
-compiler cannot prove away, and traps on a few kinds of undefined behavior.
+Safe C and Safe C++ are mostly compile-time checks, which cost nothing at run time. The only run-time cost is bounds
+checks the compiler cannot prove away (libc++'s hardening, in C++), and traps on a few kinds of undefined behavior.
 
 **Run time.**
 
@@ -330,7 +341,7 @@ Safe C++: the core borrow rules are proved in Lean ([safe-c-lean/SafeCxx](safe-c
 [Try Safe C and Safe C++ in the browser](https://safe-c-project.github.io/): the compiler runs in the page (WebAssembly), and
 each example compiles with `-fsafe-c` (or `-fsafe-cxx`) and as plain C (or C++) side by side, with the exact command shown. Safe C++ is checked only, not run.
 
-To install: `brew install safe-c-project/tap/safe-c`, then `safecc file.c`. Release packages for macOS arm64 and Linux
+To install: `brew install safe-c-project/tap/safe-c`, then `safecc file.c` or `safec++ file.cpp`. Release packages for macOS arm64 and Linux
 x86_64, and building from source: [building](safe-c-docs/building.md).
 
 ## Report a hole
@@ -341,13 +352,24 @@ thing anyone can do for the project.
 
 ## Docs
 
+Both:
+
 - [Status](safe-c-docs/status.md): what is usable today, why we need people to try it, checking without building, and which annotations other compilers also understand
+- [Building](safe-c-docs/building.md): the release packages, Homebrew, building from source, and what each flag turns on
+- Playground (C and C++): [safe-c-project.github.io](https://safe-c-project.github.io/)
+
+Safe C:
+
 - [Overview](safe-c-docs/overview.md): what the code looks like, results on real CVEs and NIST's Juliet suite, the standard
   library, how to adopt it, and the limits
-- [Rules](safe-c-docs/rules.md),
-  [annotations](safe-c-docs/annotations.md), [library types](safe-c-docs/types.md), [building](safe-c-docs/building.md)
+- [Rules](safe-c-docs/rules.md), [annotations](safe-c-docs/annotations.md), [library types](safe-c-docs/types.md),
+  [adoption](safe-c-docs/adoption.md), [examples](safe-c-docs/examples.md)
 - [FFmpeg demo](safe-c-notes/demos/ffmpeg): a video thumbnailer against stock, unmodified FFmpeg, and six common FFmpeg
   mistakes it stops (five at compile time, one at run time)
-- Playground: [safe-c-project.github.io](https://safe-c-project.github.io/)
+
+Safe C++:
+
+- [Safe C++ guide](safe-c-docs/safe-cxx.md): the model, what is refused and what to write instead, and how to report a hole
+- Ports: [json11](clang/utils/safe-cxx/ports/json11), [argparse](clang/utils/safe-cxx/ports/argparse)
 
 Apache License v2.0 with LLVM Exceptions, like LLVM.

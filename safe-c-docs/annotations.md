@@ -1,5 +1,7 @@
 # What you annotate
 
+> This page is about Safe C, for C. Safe C++ needs no annotations: see the [Safe C++ guide](safe-cxx.md).
+
 [Back to the README](../README.md)
 
 ## What you annotate

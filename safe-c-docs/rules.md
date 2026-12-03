@@ -1,5 +1,7 @@
 # The rules
 
+> This page is about Safe C, for C. Safe C++ needs no annotations: see the [Safe C++ guide](safe-cxx.md).
+
 **No new features since 2026-11-25.** The language below changes only to close a hole, and many have been closed since (const `argv`, types files, banned library calls, `alloc_size`). Everything else waits in
 [later.md](later.md) until a real program needs it.
 
