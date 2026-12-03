@@ -461,8 +461,10 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "callbacks' in adoption.md)"},
     {"void-param-holds-pointers", false,
      "%0 holds pointers, and passing it as 'void *' lets %1 write any bytes "
-     "into it, which can forge a pointer; pass a struct without pointers, or "
-     "give the parameter its real type"},
+     "into it, which can forge a pointer; pass a struct without pointers, "
+     "give the parameter its real type, or convert in a small function marked "
+     "'__unsafe' that does only the cast (see 'void * callbacks' in "
+     "adoption.md)"},
     {"partial-pointer", false,
      "%0 holds pointers, so it is copied or cleared only whole: the size must "
      "be 'n * sizeof' of it"},

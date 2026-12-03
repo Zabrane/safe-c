@@ -246,7 +246,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `vla-pointers` | a variable-length array is not zeroed, and %0 holds pointers, which would be garbage; use a fixed size, or 'calloc' |
 | `vla-type-name` | a run-time array length in a cast or compound literal's type is not checked; give the length to a local variable-length array, or use a pointer to the element |
 | `void-over-pointers` | %0 holds pointers, and as a 'void *' kept here its bytes could be overwritten (memcpy, memset, read), forging them; keep the pointer's own type, use 'const void *' if it is only read, or pass it directly in the call that needs 'void *' |
-| `void-param-holds-pointers` | %0 holds pointers, and passing it as 'void *' lets %1 write any bytes into it, which can forge a pointer; pass a struct without pointers, or give the parameter its real type |
+| `void-param-holds-pointers` | %0 holds pointers, and passing it as 'void *' lets %1 write any bytes into it, which can forge a pointer; pass a struct without pointers, give the parameter its real type, or convert in a small function marked '__unsafe' that does only the cast (see 'void * callbacks' in adoption.md) |
 | `when-duplicate` | tag value %0 is claimed by both %1 and %2; each value must name one live member |
 | `when-missing` | member %0 of a tagged union does not say when it is live; add '_When(VALUE)' with the tag values for which it holds data |
 | `wide-copy-unchecked` | %0 can write past the end of its destination, which nothing checks; use the size-bounded form, as in 'wcslcat(dst, src, N)' with N the destination's length in wide characters |
