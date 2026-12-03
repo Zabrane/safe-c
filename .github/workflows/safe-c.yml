@@ -70,8 +70,12 @@ jobs:
       - name: Configure
         # lld on Linux: clang is larger than an arm64 call can reach (128 MB), and GNU ld fails to add the
         # branch stubs ("relocation truncated to fit: R_AARCH64_CALL26"); lld does.
+        # CLANG_VENDOR puts the Safe C release first in --version ("Safe C 0.4.3 clang version 24.0.0git"); without it
+        # the only number shown is LLVM's, which says nothing about which Safe C this is.
         run: |
+          case "$GITHUB_REF_NAME" in safe-c-v*) SAFEC_VERSION=${GITHUB_REF_NAME#safe-c-v} ;; *) SAFEC_VERSION=dev ;; esac
           cmake -G Ninja -S llvm -B build \
+            -DCLANG_VENDOR="Safe C $SAFEC_VERSION" \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
