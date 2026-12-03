@@ -62,7 +62,8 @@ char g4_index(const char *__null_terminated a) {
   size_t n = __builtin_get_pointer_upper_bound(s) - s;
   return n > 0 ? s[0] : 0;
 }
-/* ... nor can a char array be passed as a string after snprintf wrote it. */
+/* ... nor can a char array be passed as a string after snprintf wrote it
+   (fixed 2026-12-03, a terminator while the result is at least 0). */
 FILE *_Nullable g4_array(const char *__null_terminated path) {
   char tmp[64];
   int n = snprintf(tmp, sizeof tmp, "%s.tmp", path);

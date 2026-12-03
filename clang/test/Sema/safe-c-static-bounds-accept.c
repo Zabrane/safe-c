@@ -306,3 +306,14 @@ struct str2 whole(const char *__null_terminated a) {
   struct str2 s = {__null_terminated_to_indexable(a), n};
   return s;
 }
+
+// snprintf ends what it writes with a terminator unless it fails; closing a
+// FILE cannot write a byte array.
+int remove_tmp(const char *__null_terminated path, FILE *f) {
+  char tmp[64];
+  int n = snprintf(tmp, sizeof tmp, "%s.tmp", path);
+  if (n < 0)
+    return -1;
+  fclose(f);
+  return remove(tmp);
+}

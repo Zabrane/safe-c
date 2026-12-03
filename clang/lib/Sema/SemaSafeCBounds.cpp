@@ -1640,16 +1640,47 @@ private:
         !isLibcDecl(Ctx.getSourceManager(), FD))
       return LibcWrites::Unknown;
     StringRef N = FD->getName();
-    if (llvm::is_contained(
-            {"strlen",   "strnlen",       "strcmp",  "strncmp", "memcmp",
-             "memchr",   "strchr",        "strrchr", "strstr",  "malloc",
-             "calloc",   "aligned_alloc", "free",    "abs",     "labs",
-             "llabs",    "fopen",         "rename",  "remove",  "isalnum",
-             "isalpha",  "isblank",       "iscntrl", "isdigit", "isgraph",
-             "islower",  "isprint",       "ispunct", "isspace", "isupper",
-             "isxdigit", "tolower",       "toupper"},
-            N))
+    if (llvm::is_contained({"strlen",
+                            "strnlen",
+                            "strcmp",
+                            "strncmp",
+                            "memcmp",
+                            "memchr",
+                            "strchr",
+                            "strrchr",
+                            "strstr",
+                            "malloc",
+                            "calloc",
+                            "aligned_alloc",
+                            "free",
+                            "abs",
+                            "labs",
+                            "llabs",
+                            "fopen",
+                            "rename",
+                            "remove",
+                            "isalnum",
+                            "isalpha",
+                            "isblank",
+                            "iscntrl",
+                            "isdigit",
+                            "isgraph",
+                            "islower",
+                            "isprint",
+                            "ispunct",
+                            "isspace",
+                            "isupper",
+                            "isxdigit",
+                            "tolower",
+                            "toupper",
+                            "__error",
+                            "__errno_location"},
+                           N))
       return LibcWrites::Nothing;
+    if (llvm::is_contained(
+            {"fwrite", "fread", "fclose", "fflush", "fputs", "fputc", "putc"},
+            N))
+      return LibcWrites::Args;
     if (llvm::is_contained({"memcpy", "memmove", "memset", "snprintf", "strtol",
                             "strtoul", "strtoll", "strtoull", "strtod",
                             "strtof", "strtold"},
@@ -3188,6 +3219,8 @@ private:
       St->kill(It->second);
       addRange(It->second, Ctx.getSizeType());
     }
+    if (auto It = ArrTerm.find(VD); It != ArrTerm.end())
+      St->kill(It->second);
   }
   void dropStrings() {
     St->NonTerm.clear();
@@ -3195,13 +3228,58 @@ private:
       St->kill(V);
       addRange(V, Ctx.getSizeType());
     }
+    for (auto &[VD, V] : ArrTerm)
+      St->kill(V);
+  }
+  /// A local char array snprintf wrote: it holds a terminator while this
+  /// variable, snprintf's result, is at least 0 (C11 7.21.6.5: with a
+  /// nonzero size, a null character ends what it writes; a negative result
+  /// is an error, after which nothing is promised).
+  llvm::DenseMap<const VarDecl *, VarId> ArrTerm;
+  /// The local array E is, decayed.
+  const VarDecl *arrayOf(const Expr *E) const {
+    E = asWritten(E);
+    if (const auto *CE = dyn_cast<CastExpr>(E);
+        CE && CE->getCastKind() == CK_ArrayToPointerDecay)
+      E = CE->getSubExpr()->IgnoreParens();
+    const auto *DRE = dyn_cast<DeclRefExpr>(E);
+    const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+    return VD && isLocal(VD) && Ctx.getAsConstantArrayType(VD->getType())
+               ? VD
+               : nullptr;
+  }
+  void snprintfAfter(const Stmt *S) {
+    const auto *CE = dyn_cast<CallExpr>(S);
+    const FunctionDecl *FD = CE ? CE->getDirectCallee() : nullptr;
+    if (!FD || !FD->getIdentifier() || FD->getName() != "snprintf" ||
+        CE->getNumArgs() < 3 || libcWrites(FD) != LibcWrites::Args ||
+        !CE->getType()->isSpecificBuiltinType(BuiltinType::Int))
+      return;
+    const VarDecl *VD = arrayOf(CE->getArg(0));
+    auto N = constant(CE->getArg(1));
+    if (!VD || !N || *N < 1 ||
+        *N > Ctx.getTypeSizeInChars(VD->getType()).getQuantity() ||
+        Ctx.getTypeSize(Ctx.getAsArrayType(VD->getType())->getElementType()) !=
+            Ctx.getCharWidth())
+      return;
+    auto [It, New] = CallResults.try_emplace(CE, 0);
+    if (New)
+      It->second = newVar(CE->getType());
+    St->kill(It->second);
+    addRange(It->second, CE->getType());
+    auto [GIt, GNew] = ArrTerm.try_emplace(VD, 0);
+    if (GNew)
+      GIt->second = newVar(CE->getType());
+    VarId G = GIt->second;
+    St->kill(G);
+    assertEq(G, Term::var(It->second));
   }
   /// After the CFG element E: a write to a local pointer forgets its
   /// element; a store anywhere else, or a call that may write, may write the
   /// element itself. Stores to scalar locals (and '.' fields of them) whose
   /// address is never taken cannot: a string never lies in their bytes.
   void nonTermAfter(const Stmt *S) {
-    if (St->NonTerm.empty() && StrLen.empty())
+    if (St->NonTerm.empty() && StrLen.empty() && ArrTerm.empty())
       return;
     if (const auto *DS = dyn_cast<DeclStmt>(S)) {
       for (const Decl *Dc : DS->decls())
@@ -3225,23 +3303,51 @@ private:
       dropStrings();
       return;
     }
-    // A call anywhere in the element, unless the C library function writes
-    // nothing.
-    std::function<bool(const Stmt *)> MayWrite = [&](const Stmt *X) {
-      if (!X)
-        return false;
-      if (const auto *CE = dyn_cast<CallExpr>(X)) {
-        const FunctionDecl *FD = CE->getDirectCallee();
-        if (!FD || FD->getBuiltinID() == Builtin::BI__builtin_safec_take ||
-            libcWrites(FD) != LibcWrites::Nothing)
-          return true;
-      }
-      if (isa<GCCAsmStmt, MSAsmStmt>(X))
-        return true;
-      return llvm::any_of(X->children(), MayWrite);
-    };
-    if (MayWrite(S))
-      dropStrings();
+    // A call (each is a CFG element of its own), unless the C library
+    // function writes nothing. One that writes only through its arguments
+    // leaves the local arrays no argument may point into: a pointer to a
+    // type holding pointers (a FILE) never points into an array of bytes,
+    // as Safe C refuses that cast.
+    if (isa<GCCAsmStmt, MSAsmStmt>(S))
+      return dropStrings();
+    const auto *CE = dyn_cast<CallExpr>(S);
+    if (!CE)
+      return;
+    const FunctionDecl *FD = CE->getDirectCallee();
+    LibcWrites W = FD && FD->getBuiltinID() != Builtin::BI__builtin_safec_take
+                       ? libcWrites(FD)
+                       : LibcWrites::Unknown;
+    if (W == LibcWrites::Nothing)
+      return;
+    bool Arrays = W == LibcWrites::Unknown;
+    for (const Expr *Arg : CE->arguments()) {
+      QualType T = asWritten(Arg)->getType();
+      if (!T->isPointerType() && !T->isArrayType())
+        continue;
+      QualType Pointee = T->isPointerType()
+                             ? T->getPointeeType()
+                             : QualType(T->getPointeeOrArrayElementType(), 0);
+      if (!Pointee.isConstQualified() && !holdsPointer(Pointee))
+        Arrays = true;
+    }
+    llvm::DenseMap<const VarDecl *, VarId> Keep;
+    if (!Arrays)
+      std::swap(Keep, ArrTerm);
+    dropStrings();
+    if (!Arrays)
+      std::swap(Keep, ArrTerm);
+  }
+  /// T is a complete struct with a pointer in it (directly or in a member).
+  bool holdsPointer(QualType T) const {
+    T = T.getCanonicalType();
+    if (const auto *AT = Ctx.getAsArrayType(T))
+      return holdsPointer(AT->getElementType());
+    const RecordDecl *RD = T->getAsRecordDecl();
+    RD = RD ? RD->getDefinition() : nullptr;
+    return RD && !RD->isUnion() &&
+           llvm::any_of(RD->fields(), [&](const FieldDecl *F) {
+             return F->getType()->isPointerType() || holdsPointer(F->getType());
+           });
   }
   void assumeNE(Term L, Term R) {
     if (!L.Known || !R.Known)
@@ -3807,7 +3913,7 @@ private:
   /// A string literal, from its start, holds its terminator: its last element
   /// is 0 and nothing can write it. Covers a literal passed where the header
   /// asks for a terminated string (printf's format on glibc and musl).
-  bool literalHoldsTerminator(const TerminatedByFromIndexableExpr *E) const {
+  bool literalHoldsTerminator(const TerminatedByFromIndexableExpr *E) {
     if (E->getPointerToTerminator())
       return false;
     const auto *VTT = E->getType()->getAs<ValueTerminatedType>();
@@ -3828,6 +3934,11 @@ private:
       else
         break;
     }
+    if (const VarDecl *VD = arrayOf(P))
+      if (auto It = ArrTerm.find(VD); It != ArrTerm.end())
+        return Ctx.getTypeSize(E->getType()->getPointeeType()) ==
+                   Ctx.getCharWidth() &&
+               proveLE(Term::cst(0), Term::var(It->second), 0);
     const auto *SL = dyn_cast<StringLiteral>(P);
     return SL && Ctx.hasSameUnqualifiedType(
                      SL->getType()->getAsArrayTypeUnsafe()->getElementType(),
@@ -3879,6 +3990,7 @@ private:
         transfer(Elt);
         armDone(Elt);
         nonTermAfter(Elt);
+        snprintfAfter(Elt);
       }
       dropTemps();
     }

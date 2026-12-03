@@ -297,6 +297,16 @@ The value domain gained, for the same programs:
   the fact above kill it, since only they could move p's terminator.
   `__indexable` locals use the ghosts of `__bidi_indexable` ones: an
   `__indexable` pointer is a bidi one whose lower bound is itself.
+- `snprintf(a, n, ...)` into a local byte array a, with a constant n from 1
+  to a's size, leaves a holding a terminator while its result is at least
+  0 (C11 7.21.6.5; a negative result promises nothing), so `a` may then be
+  passed as a string. The fact ends with any store into a (or anywhere, if
+  a pointer may reach a) and any call that may write a byte array: a call
+  that writes only through its arguments keeps it when each non-const
+  argument points to a type holding a pointer (a complete `FILE`), which
+  Safe C never lets point into a byte array. `fwrite`, `fread`, `fclose`,
+  `fflush`, `fputs`, `fputc` and `putc` write only through their arguments;
+  `__error` and `__errno_location` (errno) write nothing.
 
 ### Suggestions in errors
 

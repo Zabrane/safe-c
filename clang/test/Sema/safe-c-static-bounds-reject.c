@@ -329,3 +329,20 @@ struct str3 whole_after_call(const char *__null_terminated a) {
   struct str3 s = {__null_terminated_to_indexable(a), n}; // expected-error {{Safe C cannot prove}} expected-note {{}}
   return s;
 }
+
+// A failed snprintf promises nothing.
+int remove_unchecked(const char *__null_terminated path) {
+  char tmp[64];
+  (void)snprintf(tmp, sizeof tmp, "%s.tmp", path);
+  return remove(tmp); // expected-error {{Safe C cannot prove a terminator lies within the pointer's bounds}}
+}
+
+// A store to the array may overwrite the terminator.
+int remove_after_store(const char *__null_terminated path, size_t k) {
+  char tmp[64];
+  int n = snprintf(tmp, sizeof tmp, "%s.tmp", path);
+  if (n < 0 || k >= sizeof tmp)
+    return -1;
+  tmp[k] = 'x';
+  return remove(tmp); // expected-error {{Safe C cannot prove a terminator lies within the pointer's bounds}}
+}
