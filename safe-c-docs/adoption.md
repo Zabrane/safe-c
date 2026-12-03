@@ -28,6 +28,9 @@ includes it automatically.
 Nobody annotates a whole codebase at once. Safe C is adopted per file, and the code
 builds and ships at every step.
 
+- **Start as a checker.** `safecc -fsyntax-only file.c` checks a file and writes nothing, so it can run in CI
+  while the build keeps using your current compiler. Every compile-time rule is enforced this way; the run-time
+  bounds checks come only from building with `safecc` ([status](status.md#you-do-not-have-to-build-with-it)).
 - **The unit is a file.** `-fsafe-c` is a per-file flag. Safe files and plain C files link
   together unchanged: same ABI.
 - **Four levels per file:**

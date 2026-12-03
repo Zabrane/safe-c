@@ -20,6 +20,10 @@ ownership (`std::unique_ptr`, containers, `std::move`), so Safe C++ adds none an
 | What you change | add annotations | keep the file inside the allowed subset (no `new`, pointer arithmetic, unions, ...) |
 | Escape hatch | `__unsafe` | `__unsafe` |
 
+**You do not have to build with it.** `safecc -fsyntax-only file.c` and `safec++ -fsyntax-only file.cpp` check a file
+and write nothing: run them in CI and keep building with the compiler you use today. Every compile-time check runs
+this way; only the run-time bounds checks need a build with Safe C.
+
 - **[Motivation](#motivation)**: Rust's safety without the cost and risk of a rewrite, and a codebase ready to port.
 - **[Safety guarantees](#safety-guarantees)**: what is promised, the keywords that say it, and what is refused.
 - **[Comparison](#comparison)**: Safe C and Safe C++ next to C, C++, Rust and Fil-C.
