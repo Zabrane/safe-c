@@ -9580,7 +9580,7 @@ ACCEPT spatial/p/w2/b90.c
 REJECT spatial/p/w2/b91.c
 ACCEPT spatial/p/w2/b92.c
 ACCEPT spatial/p/w2/b93.c
-REJECT spatial/p/w2/b94.c
+ACCEPT spatial/p/w2/b94.c
 ACCEPT spatial/p/w2/b95.c
 ACCEPT spatial/p/w2/b96.c
 ACCEPT spatial/p/w2/b97.c
