@@ -455,6 +455,7 @@ const SafeCDiagInfo SafeCDiagTable[] = {
     {"attr-not-in-safe-c", false,
      "Safe C has no rules for the attribute '%0', which may change what the "
      "compiler believes; remove it"},
+    {"counted-by-here", true, "declare the length here"},
     {"void-cast-fix", true,
      "keep the typed pointer instead of 'void *', or convert in a small "
      "function marked '__unsafe' that does only the cast (see 'void * "
