@@ -13,6 +13,7 @@
 
 #include "CheckExprLifetime.h"
 #include "SafeCState.h"
+#include "SemaSafeCBounds.h"
 #include "clang/AST/APValue.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/ASTDiagnostic.h"
@@ -5453,6 +5454,7 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
       };
       if (!Dest->isIncompleteType() && !Whole(Size)) {
         S.SafeCDiag(Size->getExprLoc(), "partial-pointer") << Dest;
+        noteSafeCInvariantBytes(S, Size->getExprLoc(), Dest);
         continue;
       }
     }
@@ -5467,6 +5469,7 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
              diag::warn_safe_c_byte_write)
           << Kind << Dest << (Src.isNull() ? S.Context.VoidTy : Src)
           << TheCall->getArg(I)->getSourceRange();
+      noteSafeCInvariantBytes(S, TheCall->getArg(SrcArg)->getExprLoc(), Dest);
       continue;
     }
     if (Kind == Fill) {
@@ -5476,14 +5479,17 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
           (TheCall->getNumArgs() > 1 &&
            TheCall->getArg(Name == "memset_s" ? 2 : 1)
                ->EvaluateAsInt(R, S.Context) &&
-           R.Val.getInt().isZero()))
+           R.Val.getInt().isZero())) {
+        checkSafeCInvariantZero(S, TheCall->getArg(I)->getExprLoc(), Dest);
         continue;
+      }
     }
     if (Kind == Copy)
       Kind = Read; // the destination is not the first argument
     S.Diag(TheCall->getArg(I)->getExprLoc(), diag::warn_safe_c_byte_write)
         << Kind << Dest << S.Context.VoidTy
         << TheCall->getArg(I)->getSourceRange();
+    noteSafeCInvariantBytes(S, TheCall->getArg(I)->getExprLoc(), Dest);
   }
 }
 

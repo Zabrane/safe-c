@@ -89,31 +89,162 @@ Each obligation kind has its own wording (subscript, dereference, conversion to
 a single pointer, passing to a `__counted_by` parameter, count assignment,
 ctype argument range, libc size argument).
 
-## Contracts (phase 1, after the core prover)
+## Contracts
 
-Three annotations, macros in safec.h that expand to a clang attribute under
-`-fsafe-c` and to nothing for other compilers (names follow C++26 contracts):
+Done 2026-12-03. Three annotations let one visible check cover the accesses
+below it. They are macros in safec.h that expand to GNU attributes
+(`safec_pre`, `safec_post`, `safec_invariant`) under `-fsafe-c` and to nothing
+for other compilers:
 
-- `_Pre(cond)` on a function declaration: each caller proves `cond` at the
-  call; the body starts with it as a fact.
-- `_Post(cond)`, where `return` names the result: the body proves it at each
-  return; callers get it as a fact after the call. safec.h uses it for library
-  return facts where sound (`read` returns at most its count).
-- `_Invariant(cond)` on a struct: each write to a field it names proves it
-  still holds; a function taking a pointer to the struct starts with it as a
-  fact. A call that can write the struct through a pointer gives it back only
-  if the callee proves it too.
+```c
+uint32_t rd32(const uint8_t *__counted_by(n) p, size_t n, size_t off)
+    _Pre(off + 4 <= n);
+size_t last_word(const char *__counted_by(n) s, size_t n)
+    _Pre(n > 0) _Post(return < n);
+struct ring { unsigned char buf[64]; size_t pos, len; }
+    _Invariant(pos < 64 && len <= 64);
+```
 
-Conditions: comparisons, `&&`, `+` and `-` of variables, parameters, fields
-and constants, and `return` in `_Post`; anything else is an error. Error notes
-for an index that is a parameter suggest an explicit `if` in the callee or
-`_Pre(i < n)`; for a struct field, `_Invariant`.
+`_Pre` and `_Post` go after the declarator, before the body on a definition
+(parsed in the prototype's scope, like `enable_if`); several of each may be
+written and all hold. `_Invariant` goes after the struct's closing brace, where
+the fields are still in scope (`typedef struct { ... } _Invariant(...) name;`
+works too).
+
+### Conditions
+
+Comparisons (`< <= > >= == !=`) joined by `&&`. Each side is a sum or
+difference of parameters (`_Pre`, `_Post`), `return` (`_Post`), fields of the
+struct (`_Invariant`), integer constants, enumerators and `sizeof`. Anything
+else is an error at the annotation (multiplication, casts, globals, calls,
+`||`, a bit-field, volatile or atomic field, a pointer). Each comparison is
+read as atoms `X - Y <= c` (two for `==`) or `X - Y != c`, where X and Y are
+leaves or nothing; one that relates more than two values, or a value twice
+with coefficient other than 1 after cancelling (`a + b < n`, `2 * n`), is an
+error, and so is one that names no parameter, `return` or field.
+
+Integers are mathematical: implicit conversions in the condition are ignored,
+constants are their own values, `+` and `-` do not wrap. `off + 4 <= n` with
+`size_t off` near `SIZE_MAX` is false, as it should be. A caller proves the
+atoms about the values its arguments have after conversion to the parameter
+types; the callee assumes exactly those atoms about its parameters. Both sides
+read the same atoms over the same values, so the fact assumed is the fact
+proven. The C test `if (off + 4 > n)` can wrap and proves nothing; the note
+suggests a form that cannot, `if (n < 4 || off > n - 4)`.
+
+### Rules
+
+- `_Pre`: each direct call proves it at the call (error at the call, a note
+  at the condition, a note with the check); the body starts with it. A
+  function with a `_Pre` is used only by direct calls: taking its address is
+  an error, since a call through the pointer proves nothing (as lock
+  annotations). `main` cannot have one.
+- `_Post`: each `return` proves it, with `return` the returned value after
+  conversion to the result type and each parameter its value at entry. A
+  parameter a `_Post` names may not be assigned, incremented or have its
+  address taken in the body, so that holds; reaching the end of the body
+  without a return is an error. After a call the result is a new value, and
+  the argument values are recorded as they were at the call (the call may
+  change what an argument expression reads); the atoms relate them, and the
+  variable the result is stored in carries them. A call through a pointer
+  gets nothing.
+- Redeclarations: contracts are read from the first declaration. A later one
+  repeats them exactly (same conditions in the same order) or has none;
+  anything else is an error at the end of the file, because a call checked
+  before the later declaration did not prove what it adds. safec.h is
+  included first, so a contract written there is on the first declaration.
+- `_Invariant`: see below.
+- Contracts are checked and used only by the static prover. Under
+  `-fsafe-c-bounds=runtime` nothing relies on them. Calls and writes inside
+  `__unsafe` are not checked: keeping a contract there is the programmer's
+  job, as is code compiled without Safe C calling a function with a `_Pre`
+  (the same trust as a `__counted_by` parameter).
+
+### Invariants: why they are sound
+
+Claim: outside `__unsafe` code, every object of a struct with an invariant
+satisfies it whenever no store to it is in progress. Every way its bytes can
+change keeps it:
+
+1. A store to a field the invariant names (`=`, compound assignment, `++`,
+   `--`) is proven to keep it, from the invariant before the store and the
+   value stored. Fields it does not name do not matter.
+2. A whole-struct store (assignment, argument, return) copies a value of the
+   type, which satisfies it by induction.
+3. Creation: an initializer list is proven (unlisted fields are zero); memory
+   that starts as zero bytes (globals, statics, implicit fills, `malloc` and
+   `calloc`, which Safe C zeroes, `memset(p, 0, ...)` of whole elements,
+   `alloc_size` functions) is checked to satisfy it as all zero; a local
+   without an initializer is an error. Memory that is not zeroed (`realloc`,
+   `aligned_alloc`, a VLA) is refused, as for a type that holds pointers. A
+   variable read in its own initializer is an error (the prover would
+   assume the invariant of its indeterminate value).
+4. Bytes: a struct with an invariant is not plain data
+   (`Sema::isSafeCPlainData`), so the rules that keep bytes from becoming
+   pointers keep them from becoming it: no cast from or to a pointer to it
+   (or to a type holding it) except to `void *` for the checked library
+   calls, no `void *` to it except fresh zeroed memory, `memcpy` and
+   `memmove` into it only from the same type in whole elements, `memset` only
+   with 0, no `read`, `fread` or `recv` into it. A union with more than one
+   member may not hold it at all, tagged or not: a write to another member
+   would change its fields unchecked.
+5. A named field's address is never taken, so no pointer writes it.
+
+The prover uses it lazily: reading a field of an object it tracks by path (a
+local or parameter, `p->` for a local pointer) adds the invariant over that
+object's field variables. Stores that may alias and calls drop field facts as
+before; the next read adds the invariant back and nothing more. A call can
+change the struct only through code held to rule 1, so the invariant (and
+only it) holds after the call.
+
+Not covered: fields reached through an array element (`a[i].pos`) get the
+invariant only for the write being checked, not as facts at reads.
+
+### Library facts
+
+C library results Safe C knows, as if declared with `_Post`, for a function
+declared in a system header (by name and parameter count, in the prover):
+`read`, `pread`, `recv`, `recvfrom` return at most their count and at least
+-1; `fread` and `fwrite` at most their element count; `strnlen` at most its
+limit. Each holds for glibc, musl, picolibc and Apple's libc (POSIX and C
+say so). `snprintf` gets nothing: it returns the length it would have
+written, which can exceed the buffer, and only "a negative value" on error.
+`strlen`'s result relates to nothing the prover tracks. They are in the
+prover rather than in safec.h because a redeclaration there would have to
+match each libc's prototype, bounds annotations included.
+
+### Prover changes that came with contracts
+
+- A `p->f = v`, `p->f += v` or `p->f++` store gives the path `p->f` its new
+  value (before, it only lost its facts); `p->f += c` keeps its facts,
+  shifted. Other paths of the same size still lose theirs.
+- `x != y` where `x <= y` is known gives `x < y` (the `if (i == n) return;`
+  idiom).
+- `x + y` and `x - y` (or `c - y`) of two variables, which a term cannot
+  hold, get a temp bounded relative to each operand by the other's bounds,
+  when the result provably does not wrap. The domain is still differences
+  of two values, so `x + y <= c` itself is not kept; heatshrink's `sink`
+  was rewritten to check room per byte for that reason.
+- A call wrapped in its arguments' bounds check (`f(p, n)` with
+  `__counted_by` parameters) is seen through, so its `_Post` reaches the
+  result.
+
+### Suggestions in errors
+
+An unproven index that is a parameter suggests `_Pre(i < n)` beside the `if`
+(when the count is a constant or a parameter), one that is a field suggests
+`_Invariant(pos < len)`, and one that is a call's result (directly or through
+the local it initialized) suggests a `_Post`.
 
 ## Phase 2
 
 - The same rule for Safe C++: container sizes, with libc++ hardening off.
 - The same rule for the other inserted traps: signed overflow, division by
   zero, shift range.
+- Null, signed overflow, division by zero, shift range, vla-bound sanitizer
+  traps are hidden checks too. A proven subscript still gets the null
+  sanitizer's check at -O0 (`icmp ne ptr %arrayidx, null`, then
+  `safec.panic`).
 
 ## Gates
 
@@ -128,20 +259,28 @@ Unproven sites per port in static mode (2026-12-03, `-fsyntax-only
 -ferror-limit=0 -mllvm -safe-c-ownership=false`, the port's library sources
 only: no tests, harnesses or benchmarks). The ports gate still builds them with
 `-fsafe-c-bounds=runtime`; a port moves to static mode when its count is 0.
+heatshrink's decoder is the first: the ports gate checks it in static mode and
+its run.sh builds it that way.
 
-| Port | Unproven | Other errors |
-|---|---|---|
-| cjson | 324 | 0 |
-| heatshrink | 22 | 0 |
-| inih | 41 | 0 |
-| jsmn | (header only, not counted) | |
-| lwrb | 17 | 6 (atomics, unchanged from runtime mode) |
-| lz4 | 13 | 0 |
-| minmea | 10 | 0 |
-| parson | 300 | 0 |
-| puff | 30 | 0 |
-| stb_image | 669 | 0 |
-| zlib | 1659 | 105 (not fully ported, unchanged from runtime mode) |
+| Port | Unproven before contracts | After contracts | Other errors |
+|---|---|---|---|
+| cjson | 324 | 325 | 0 |
+| heatshrink | 22 | 17 (decoder 0, static mode; encoder 17) | 0 |
+| inih | 41 | 41 | 0 |
+| jsmn | (header only, not counted) | | |
+| lwrb | 17 | 17 | 6 (atomics, unchanged from runtime mode) |
+| lz4 | 13 | 13 | 0 |
+| minmea | 10 | 10 | 0 |
+| parson | 300 | 299 | 0 |
+| puff | 30 | 28 | 0 |
+| stb_image | 669 | 668 | 0 |
+| zlib | 1659 | 1623 | 105 (not fully ported, unchanged from runtime mode) |
+
+"After" is 2026-12-03 with contracts and the prover changes above; only
+heatshrink's decoder uses contracts (see its PORT.md), the other drops come
+from the prover changes. cjson and parson measure 325 and 299 with those
+changes switched off as well, so their one-site differences predate them (the
+"before" column was counted earlier the same day).
 
 Libc gates: under static bounds a program that macOS now rejects must be
 rejected against glibc, musl and picolibc too. That exposed strftime, which

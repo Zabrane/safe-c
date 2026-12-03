@@ -133,11 +133,11 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 
 **Types** (14): `Builtin`, `Record`, `Enum`, `BitInt`, `Vector`, `ExtVector`, `FunctionNoProto`, `Complex`, `Pointer`, `Atomic`, `ConstantArray`, `IncompleteArray`, `VariableArray`, `FunctionProto`
 
-**Declaration attributes** (60): `Annotate`, `AnnotateType`, `Unused`, `Used`, `Retain`, `Deprecated`, `Unavailable`, `Availability`, `Format`, `NonNull`, `NoReturn`, `AnalyzerNoReturn`, `Pure`, `Const`, `WarnUnusedResult`, `Restrict`, `AllocSize`, `Ownership`, `LifetimeBound`, `NoEscape`, `Capability`, `ScopedLockable`, `GuardedBy`, `PtGuardedBy`, `AcquireCapability`, `ReleaseCapability`, `TryAcquireCapability`, `RequiresCapability`, `LocksExcluded`, `AcquiredBefore`, `AcquiredAfter`, `Cleanup`, `Aligned`, `Packed`, `Visibility`, `AlwaysInline`, `NoInline`, `Cold`, `Hot`, `GNUInline`, `Flatten`, `MinSize`, `Leaf`, `NoThrow`, `NoDebug`, `EnumExtensibility`, `FlagEnum`, `Overloadable`, `Suppress`, `NoSanitize`, `Uninitialized`, `FallThrough`, `VectorSize`, `ExtVectorType`, `Mode`, `CountedBy`, `CountedByOrNull`, `SizedBy`, `SizedByOrNull`, `CDecl`
+**Declaration attributes** (63): `Annotate`, `AnnotateType`, `Unused`, `Used`, `Retain`, `Deprecated`, `Unavailable`, `Availability`, `Format`, `NonNull`, `NoReturn`, `AnalyzerNoReturn`, `Pure`, `Const`, `WarnUnusedResult`, `Restrict`, `AllocSize`, `Ownership`, `LifetimeBound`, `NoEscape`, `Capability`, `ScopedLockable`, `GuardedBy`, `PtGuardedBy`, `AcquireCapability`, `ReleaseCapability`, `TryAcquireCapability`, `RequiresCapability`, `LocksExcluded`, `AcquiredBefore`, `AcquiredAfter`, `Cleanup`, `Aligned`, `Packed`, `Visibility`, `AlwaysInline`, `NoInline`, `Cold`, `Hot`, `GNUInline`, `Flatten`, `MinSize`, `Leaf`, `NoThrow`, `NoDebug`, `EnumExtensibility`, `FlagEnum`, `Overloadable`, `Suppress`, `NoSanitize`, `Uninitialized`, `FallThrough`, `VectorSize`, `ExtVectorType`, `Mode`, `CountedBy`, `CountedByOrNull`, `SizedBy`, `SizedByOrNull`, `CDecl`, `SafeCPre`, `SafeCPost`, `SafeCInvariant`
 
 **Type attributes** (24): `PtrBidiIndexable`, `PtrIndexable`, `PtrSingle`, `PtrUnsafeIndexable`, `PtrTerminatedBy`, `PtrEndedBy`, `CountedBy`, `CountedByOrNull`, `SizedBy`, `SizedByOrNull`, `TypeNonNull`, `TypeNullable`, `TypeNullableResult`, `TypeNullUnspecified`, `AnnotateType`, `LifetimeBound`, `NoEscape`, `VectorSize`, `ExtVectorType`, `NoReturn`, `MayAlias`, `Mode`, `CDecl`, `NoThrow`
 
-**Errors** (122; the bounds, null and lifetime errors of Clang itself are not listed):
+**Errors** (145; the bounds, null and lifetime errors of Clang itself are not listed):
 
 | Rule | Message |
 |---|---|
@@ -174,6 +174,21 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `compound-literal-store` | this compound literal's storage ends with the block it is written in, and the pointer assigned here may outlive it; declare it as a named variable in the block where the pointer is used (as in 'int vals[] = {1, 2};'), or initialize a new pointer with it |
 | `const-end` | %0 would set a pointer that can write to text that must not change; pass NULL for the end, and use 'str_int' (text.h) to know where a number ends |
 | `constructor-needs-unsafe` | a '%0' function runs before or after 'main', in an order the linker picks, so it can run before the program's startup checks (that every struct the files pass between them has one definition); mark it '__unsafe', or call it from 'main' |
+| `contract-big` | '%0' is too large for a contract |
+| `contract-cond` | '%0' cannot be in a %select{_Pre\|_Post\|_Invariant}1 condition, which compares %select{parameters\|parameters and 'return'\|fields of the struct}1, integer constants and 'sizeof', added and subtracted, joined by '&&' |
+| `contract-differs` | this %select{_Pre\|_Post}0 differs from the first declaration of %1; repeat it exactly, or leave it out |
+| `contract-field` | '%0' cannot be in an _Invariant: %select{it is a bit-field, which wraps when written\|it is volatile or atomic, so it can change between reads}1 |
+| `contract-main` | main is called by the system, which proves no _Pre |
+| `contract-post` | Safe C cannot prove '%0' at this return from %1 |
+| `contract-post-end` | %0 can reach the end of its body without a return, where its _Post is not proven |
+| `contract-post-param` | %0 is named in the _Post of %1, a promise about the value the caller passed, so the body may not %select{assign it\|take its address}2 |
+| `contract-pre` | Safe C cannot prove '%0' for this call to %1 |
+| `contract-pre-pointer` | %0 has a _Pre, which a call through a pointer would not prove; call it directly, or call it from a function without one |
+| `contract-redecl` | %0 gains a %select{_Pre\|_Post}1 its first declaration does not have; calls checked before here did not use it; put it on the first declaration |
+| `contract-return-type` | 'return' in a _Post names the result of %0, which is not an integer |
+| `contract-shape` | each comparison in a %select{_Pre\|_Post\|_Invariant}0 may relate at most two values, each used once, and constants (as in 'off + 4 <= n') |
+| `contract-type` | '%0' is not an integer: contracts compare integers |
+| `contract-unused` | this comparison names no %select{parameter\|parameter or 'return'\|field}0, so it says nothing about %select{a call\|a call\|the struct}0 |
 | `count-address` | %0 is the count of another field, and a write through its address would not be checked; use a local variable and assign '%0' from it |
 | `count-behind` | a count behind a pointer can be changed through another name; pass the count by value and return the new one |
 | `count-group-base` | a pointer and its count are set together, through a plain variable ('p->n', 's.n'); make a pointer to the element first |
@@ -191,6 +206,14 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `guarded-released` | %0 is guarded by a lock that %1 gives back, so %1 could use this pointer after unlocking; pass a copy of the value, or keep the lock in the caller |
 | `guarded-result` | %0 is guarded by a lock, and this call returns a pointer that may be into it, which could be used after the lock is given back; read what you need under the lock, or pass it to a function that returns a number |
 | `init-override` | this replaces part of a value given whole earlier in the same braces, and the rest may depend on it; assign it after the declaration |
+| `invariant-address` | the address of '%0' would let it change without the check its struct's invariant needs; copy it to a local |
+| `invariant-init` | Safe C cannot prove '%0' for this initializer of %1, as its invariant requires |
+| `invariant-init-unknown` | Safe C cannot read this initializer of %0 to prove its invariant; initialize each field by name |
+| `invariant-self-init` | '%0' is read in its own initializer, before it holds a value its invariant is true of |
+| `invariant-uninit` | '%0' holds %1, which has an invariant: give it an initializer that satisfies it |
+| `invariant-union` | %0 holds %1, which has an invariant, so it cannot be in a union: a write to another member would change its fields without the check |
+| `invariant-write` | Safe C cannot prove '%0' after this write to '%1', as the invariant of %2 requires |
+| `invariant-zero` | %0 starts as zero bytes here, which break its invariant '%1'; give it values that satisfy it |
 | `library-field` | the fields of %0 belong to the library; use its functions |
 | `library-global` | %0 is a variable of the C library that any thread may change, so two threads could race on it; use it only inside '__unsafe' while one thread runs (as 'getopt' and 'optind' are used before threads start) |
 | `library-unchecked` | nothing says how much memory %0 accesses or keeps, so this call cannot be checked; use a checked function ('snprintf', 'fread', 'strtol'), or write one wrapper for it that checks its sizes, with the call itself in '__unsafe' |

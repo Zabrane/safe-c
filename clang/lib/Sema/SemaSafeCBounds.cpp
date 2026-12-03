@@ -35,6 +35,7 @@
 #include "clang/Sema/Sema.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringMap.h"
@@ -42,6 +43,7 @@
 #include "llvm/Support/Path.h"
 #include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/raw_ostream.h"
+#include <functional>
 #include <optional>
 #include <set>
 
@@ -255,6 +257,325 @@ static void widen(State &New, const State &Old) {
     New.D.erase(K);
 }
 
+//===--- Contracts
+//----------------------------------------------------------===//
+//
+// A contract condition is comparisons joined by '&&'. Each comparison is read
+// over mathematical integers (no wrap-around: 'off + 4 <= n' means it with
+// off and n as plain numbers) into atoms 'X - Y <= C' or 'X - Y != C', each X
+// and Y a parameter, 'return', a field or nothing (0). A caller proves exactly
+// these atoms and the callee assumes exactly them.
+
+struct CLeaf {
+  enum Kind : uint8_t { None, Param, Field, Result } K = None;
+  unsigned Idx = 0;
+  const FieldDecl *FD = nullptr;
+  bool operator==(const CLeaf &O) const {
+    return K == O.K && Idx == O.Idx && FD == O.FD;
+  }
+};
+
+/// X - Y <= C, or X - Y != C.
+struct CAtom {
+  CLeaf X, Y;
+  int64_t C = 0;
+  bool NE = false;
+  bool operator==(const CAtom &O) const {
+    return X == O.X && Y == O.Y && C == O.C && NE == O.NE;
+  }
+  bool uses(const CLeaf &L) const { return X == L || Y == L; }
+};
+
+/// One comparison as written (null for a library fact) and what it says.
+struct CCmp {
+  const BinaryOperator *Src = nullptr;
+  llvm::SmallVector<CAtom, 2> Atoms;
+  bool uses(const CLeaf &L) const {
+    return llvm::any_of(Atoms, [&](const CAtom &A) { return A.uses(L); });
+  }
+};
+using CCond = llvm::SmallVector<CCmp, 2>;
+
+enum class CErr {
+  None,
+  Form,     // not allowed in a condition
+  Shape,    // more than two values, or one twice
+  Type,     // not an integer
+  BitField, // an invariant's field that is a bit-field
+  Volatile, // ... volatile or atomic
+  Foreign,  // a field of another struct, a parameter of another function
+  Big,      // a constant beyond what facts hold
+  Unused,   // a comparison with no parameter, 'return' or field
+};
+
+class CondReader {
+  const ASTContext &Ctx;
+  SafeCContractKind K;
+  const Decl *Owner;
+
+public:
+  const Expr *Bad = nullptr;
+  CErr Err = CErr::None;
+  CondReader(const ASTContext &Ctx, SafeCContractKind K, const Decl *Owner)
+      : Ctx(Ctx), K(K), Owner(Owner) {}
+
+  bool read(const Expr *E, CCond &Out) {
+    E = E->IgnoreParenImpCasts();
+    const auto *BO = dyn_cast<BinaryOperator>(E);
+    if (BO && BO->getOpcode() == BO_LAnd)
+      return read(BO->getLHS(), Out) && read(BO->getRHS(), Out);
+    if (!BO || !BO->isComparisonOp())
+      return fail(E, CErr::Form);
+    // A = LHS - RHS.
+    Lin A;
+    int64_t KA = 0;
+    if (!lin(BO->getLHS(), 1, A, KA) || !lin(BO->getRHS(), -1, A, KA))
+      return false;
+    if (A.empty())
+      return fail(BO, CErr::Unused);
+    CCmp C;
+    C.Src = BO;
+    // Sign * A <= Bound.
+    auto Make = [&](int64_t Sign, int64_t Bound, bool NE) {
+      llvm::SmallVector<std::pair<CLeaf, int64_t>, 4> Sum;
+      for (auto &[L, Co] : A) {
+        auto It = llvm::find_if(Sum, [&](auto &P) { return P.first == L; });
+        if (It == Sum.end())
+          Sum.push_back({L, Sign * Co});
+        else
+          It->second += Sign * Co;
+      }
+      CAtom At;
+      At.NE = NE;
+      for (auto &[L, Co] : Sum) {
+        if (Co == 0)
+          continue;
+        if (Co == 1 && At.X.K == CLeaf::None)
+          At.X = L;
+        else if (Co == -1 && At.Y.K == CLeaf::None)
+          At.Y = L;
+        else
+          return fail(BO, CErr::Shape);
+      }
+      if (At.X.K == CLeaf::None && At.Y.K == CLeaf::None)
+        return fail(BO, CErr::Unused);
+      if (addOv(Bound, -Sign * KA, At.C))
+        return fail(BO, CErr::Big);
+      C.Atoms.push_back(At);
+      return true;
+    };
+    bool Ok = true;
+    switch (BO->getOpcode()) {
+    case BO_LT:
+      Ok = Make(1, -1, false);
+      break;
+    case BO_LE:
+      Ok = Make(1, 0, false);
+      break;
+    case BO_GT:
+      Ok = Make(-1, -1, false);
+      break;
+    case BO_GE:
+      Ok = Make(-1, 0, false);
+      break;
+    case BO_EQ:
+      Ok = Make(1, 0, false) && Make(-1, 0, false);
+      break;
+    default:
+      Ok = Make(1, 0, true);
+      break;
+    }
+    if (Ok)
+      Out.push_back(std::move(C));
+    return Ok;
+  }
+
+  /// What E names, if it is a leaf.
+  std::optional<CLeaf> leaf(const Expr *E) {
+    const auto *DRE = dyn_cast<DeclRefExpr>(E->IgnoreParenImpCasts());
+    if (!DRE)
+      return std::nullopt;
+    const ValueDecl *VD = DRE->getDecl();
+    CLeaf L;
+    if (const auto *P = dyn_cast<ParmVarDecl>(VD)) {
+      const auto *FD = dyn_cast<FunctionDecl>(Owner);
+      if (K == SafeCContractKind::Invariant || !FD ||
+          P->getFunctionScopeIndex() >= FD->getNumParams() ||
+          FD->getParamDecl(P->getFunctionScopeIndex()) != P)
+        return failLeaf(E, CErr::Foreign);
+      L.K = CLeaf::Param;
+      L.Idx = P->getFunctionScopeIndex();
+    } else if (isResultDecl(VD)) {
+      if (K != SafeCContractKind::Post)
+        return failLeaf(E, CErr::Form);
+      L.K = CLeaf::Result;
+      return L;
+    } else if (const auto *F = dyn_cast<FieldDecl>(VD)) {
+      const auto *RD = dyn_cast<RecordDecl>(Owner);
+      if (K != SafeCContractKind::Invariant || !RD ||
+          F->getParent()->getCanonicalDecl() != RD->getCanonicalDecl())
+        return failLeaf(E, CErr::Foreign);
+      if (F->isBitField())
+        return failLeaf(E, CErr::BitField);
+      if (F->getType().isVolatileQualified() || F->getType()->isAtomicType())
+        return failLeaf(E, CErr::Volatile);
+      L.K = CLeaf::Field;
+      L.FD = F;
+    } else {
+      return failLeaf(E, CErr::Form);
+    }
+    if (!VD->getType()->isIntegralOrEnumerationType())
+      return failLeaf(E, CErr::Type);
+    return L;
+  }
+
+  static bool isResultDecl(const ValueDecl *VD) {
+    return VD->isImplicit() && isa<VarDecl>(VD) && VD->getIdentifier() &&
+           VD->getName() == "__safec_return";
+  }
+
+private:
+  using Lin = llvm::SmallVector<std::pair<CLeaf, int64_t>, 4>;
+
+  std::optional<CLeaf> failLeaf(const Expr *E, CErr R) {
+    fail(E, R);
+    return std::nullopt;
+  }
+  bool fail(const Expr *E, CErr R) {
+    if (Err == CErr::None) {
+      Bad = E;
+      Err = R;
+    }
+    return false;
+  }
+
+  bool lin(const Expr *E, int64_t Sign, Lin &L, int64_t &KA) {
+    E = E->IgnoreParens();
+    if (const auto *ICE = dyn_cast<ImplicitCastExpr>(E)) {
+      switch (ICE->getCastKind()) {
+      case CK_IntegralCast:
+      case CK_LValueToRValue:
+      case CK_NoOp:
+      case CK_IntegralToBoolean:
+        return lin(ICE->getSubExpr(), Sign, L, KA);
+      default:
+        return fail(E, CErr::Form);
+      }
+    }
+    if (const auto *BO = dyn_cast<BinaryOperator>(E);
+        BO && (BO->getOpcode() == BO_Add || BO->getOpcode() == BO_Sub))
+      return lin(BO->getLHS(), Sign, L, KA) &&
+             lin(BO->getRHS(), BO->getOpcode() == BO_Add ? Sign : -Sign, L, KA);
+    if (const auto *UO = dyn_cast<UnaryOperator>(E);
+        UO && (UO->getOpcode() == UO_Minus || UO->getOpcode() == UO_Plus))
+      return lin(UO->getSubExpr(), UO->getOpcode() == UO_Minus ? -Sign : Sign,
+                 L, KA);
+    const auto *DRE = dyn_cast<DeclRefExpr>(E);
+    if (isa<IntegerLiteral, CharacterLiteral, UnaryExprOrTypeTraitExpr>(E) ||
+        (DRE && isa<EnumConstantDecl>(DRE->getDecl()))) {
+      Expr::EvalResult R;
+      if (E->isValueDependent() || !E->EvaluateAsInt(R, Ctx))
+        return fail(E, CErr::Form);
+      llvm::APSInt V = R.Val.getInt();
+      if (V.isSigned() ? V.getSignificantBits() > 61 : V.getActiveBits() > 60)
+        return fail(E, CErr::Big);
+      if (addOv(KA, Sign * V.getExtValue(), KA))
+        return fail(E, CErr::Big);
+      return true;
+    }
+    if (auto Lf = leaf(E)) {
+      L.push_back({*Lf, Sign});
+      return true;
+    }
+    return fail(E, CErr::Form);
+  }
+};
+
+/// The conditions of the attributes of kind A on D, read; false if one does
+/// not read (it was reported where it was written).
+template <typename A>
+static bool readContracts(const ASTContext &Ctx, SafeCContractKind K,
+                          const Decl *D, CCond &Out) {
+  for (const auto *At : D->specific_attrs<A>()) {
+    CondReader R(Ctx, K, D);
+    if (!R.read(At->getCond(), Out))
+      return false;
+  }
+  return true;
+}
+
+/// What a function promises and requires, from its first declaration (Safe C
+/// requires later ones to repeat it or say nothing), or, for a C library
+/// function, what Safe C knows of its result.
+struct FnContracts {
+  CCond Pre, Post;
+};
+
+/// Results of C library functions, as if declared with _Post (static-bounds.md,
+/// "Library facts"); true for glibc, musl, picolibc and Apple's libc.
+static void libraryPost(const ASTContext &Ctx, const FunctionDecl *FD,
+                        FnContracts &C) {
+  if (!FD->getIdentifier() || !FD->isExternC() ||
+      !FD->getReturnType()->isIntegerType())
+    return;
+  struct Fact {
+    const char *Name;
+    unsigned NParams, Count;
+    bool MinusOne; // the result is -1 on error, never below
+  };
+  static const Fact Facts[] = {
+      {"read", 3, 2, true},     {"pread", 4, 2, true},  {"recv", 4, 2, true},
+      {"recvfrom", 6, 2, true}, {"fread", 4, 2, false}, {"fwrite", 4, 2, false},
+      {"strnlen", 2, 1, false},
+  };
+  for (const Fact &F : Facts) {
+    if (FD->getName() != F.Name || FD->getNumParams() != F.NParams ||
+        !FD->getParamDecl(F.Count)->getType()->isUnsignedIntegerType())
+      continue;
+    CLeaf R{CLeaf::Result, 0, nullptr}, N{CLeaf::Param, F.Count, nullptr};
+    CCmp Cmp;
+    Cmp.Atoms.push_back({R, N, 0, false}); // return <= count
+    if (F.MinusOne)
+      Cmp.Atoms.push_back({CLeaf(), R, 1, false}); // return >= -1
+    C.Post.push_back(Cmp);
+    return;
+  }
+}
+
+static FnContracts contractsOf(const ASTContext &Ctx, const FunctionDecl *FD) {
+  FnContracts C;
+  const FunctionDecl *First = FD->getFirstDecl();
+  if (!readContracts<SafeCPreAttr>(Ctx, SafeCContractKind::Pre, First, C.Pre))
+    C.Pre.clear();
+  if (!readContracts<SafeCPostAttr>(Ctx, SafeCContractKind::Post, First,
+                                    C.Post))
+    C.Post.clear();
+  if (C.Pre.empty() && C.Post.empty())
+    libraryPost(Ctx, FD, C);
+  return C;
+}
+
+/// The conjunction of a struct's _Invariant conditions.
+static CCond invariantOf(const ASTContext &Ctx, const RecordDecl *RD) {
+  CCond C;
+  RD = RD ? RD->getDefinition() : nullptr;
+  if (!RD || !RD->hasAttr<SafeCInvariantAttr>())
+    return C;
+  if (!readContracts<SafeCInvariantAttr>(Ctx, SafeCContractKind::Invariant, RD,
+                                         C))
+    C.clear();
+  return C;
+}
+
+/// The invariant holds for all-zero fields.
+static bool zeroSatisfies(const CCond &C) {
+  for (const CCmp &Cmp : C)
+    for (const CAtom &A : Cmp.Atoms)
+      if (A.NE ? A.C == 0 : A.C < 0)
+        return false;
+  return true;
+}
+
 enum class OblKind {
   Subscript,
   Deref,
@@ -268,11 +589,24 @@ enum class OblKind {
   TermStep,
   TermAssign,
   TermFromIndexable,
+  // Contracts: a call to a function with _Pre, a return from one with _Post,
+  // a write to a field an _Invariant names, an initializer of such a struct.
+  Pre,
+  Post,
+  InvWrite,
+  InvInit,
 };
+
+static bool isContract(OblKind K) {
+  return K == OblKind::Pre || K == OblKind::Post || K == OblKind::InvWrite ||
+         K == OblKind::InvInit;
+}
 
 struct Obligation {
   const Expr *E;
   OblKind Kind;
+  /// Where it is checked, when that is not E (a return statement).
+  const Stmt *At = nullptr;
 };
 
 /// What is known about a pointer value: its offset from its lower bound and
@@ -334,12 +668,35 @@ public:
   llvm::SmallVector<Obligation, 32> Obls;
   llvm::DenseSet<const VarDecl *> AddressTaken;
   llvm::DenseSet<const Stmt *> Seen;
+  /// For contracts: which callees have a _Pre, which fields an _Invariant
+  /// names, which types hold a struct with one.
+  std::function<bool(const FunctionDecl *)> HasPre;
+  std::function<bool(const FieldDecl *)> IsInvField;
+  std::function<bool(QualType)> HoldsInv;
+  llvm::SmallVector<const ReturnStmt *, 4> Returns;
+  /// Where a parameter is first assigned, incremented or has its address
+  /// taken.
+  llvm::DenseMap<const ParmVarDecl *, std::pair<SourceLocation, bool>>
+      ParamWrites;
+  /// Initializers of static locals: constants, checked with the globals.
+  llvm::DenseSet<const Stmt *> StaticInits;
+  unsigned InStaticInit = 0;
 
   void walk(const Stmt *S, const Stmt *Parent) {
     if (!S || !Seen.insert(S).second)
       return;
     if (isa<UnaryExprOrTypeTraitExpr, OffsetOfExpr, BlockExpr>(S))
       return;
+    if (const auto *RS = dyn_cast<ReturnStmt>(S))
+      Returns.push_back(RS);
+    if (const auto *DS = dyn_cast<DeclStmt>(S))
+      for (const Decl *Dc : DS->decls())
+        if (const auto *VD = dyn_cast<VarDecl>(Dc);
+            VD && VD->hasGlobalStorage() && VD->getInit())
+          StaticInits.insert(VD->getInit());
+    bool Static = StaticInits.count(S);
+    InStaticInit += Static;
+    llvm::scope_exit Leave([&] { InStaticInit -= Static; });
     if (const auto *GSE = dyn_cast<GenericSelectionExpr>(S)) {
       if (!GSE->isResultDependent())
         walk(GSE->getResultExpr(), S);
@@ -378,10 +735,33 @@ private:
         AddressTaken.insert(VD);
   }
 
+  void paramWrite(const Expr *L, bool Address) {
+    if (const auto *DRE = dyn_cast<DeclRefExpr>(L->IgnoreParens()))
+      if (const auto *P = dyn_cast<ParmVarDecl>(DRE->getDecl()))
+        ParamWrites.try_emplace(P, DRE->getExprLoc(), Address);
+  }
+  bool isInvWrite(const Expr *L) {
+    const auto *ME = dyn_cast<MemberExpr>(L->IgnoreParens());
+    const auto *FD = ME ? dyn_cast<FieldDecl>(ME->getMemberDecl()) : nullptr;
+    return FD && IsInvField && IsInvField(FD);
+  }
+
   void classify(const Expr *E, const Stmt *Parent) {
+    if (const auto *ILE = dyn_cast<InitListExpr>(E)) {
+      if (!InStaticInit && HoldsInv && HoldsInv(ILE->getType()))
+        Obls.push_back({E, OblKind::InvInit});
+      return;
+    }
     if (const auto *UO = dyn_cast<UnaryOperator>(E)) {
-      if (UO->getOpcode() == UO_AddrOf)
+      if (UO->getOpcode() == UO_AddrOf) {
         markAddressTaken(UO->getSubExpr());
+        paramWrite(UO->getSubExpr(), /*Address=*/true);
+      }
+      if (UO->isIncrementDecrementOp()) {
+        paramWrite(UO->getSubExpr(), /*Address=*/false);
+        if (isInvWrite(UO->getSubExpr()))
+          Obls.push_back({E, OblKind::InvWrite});
+      }
       if (UO->getOpcode() == UO_Deref && isWidePtr(UO->getSubExpr()->getType()))
         Obls.push_back({E, OblKind::Deref});
       if (UO->isIncrementDecrementOp()) {
@@ -436,10 +816,16 @@ private:
     if (const auto *CE = dyn_cast<CallExpr>(E)) {
       if (isCtypeCall(CE))
         Obls.push_back({E, OblKind::Ctype});
+      if (const FunctionDecl *FD = CE->getDirectCallee();
+          FD && HasPre && HasPre(FD))
+        Obls.push_back({E, OblKind::Pre});
       return;
     }
     if (const auto *BO = dyn_cast<BinaryOperator>(E)) {
       if (BO->isAssignmentOp()) {
+        paramWrite(BO->getLHS(), /*Address=*/false);
+        if (isInvWrite(BO->getLHS()))
+          Obls.push_back({E, OblKind::InvWrite});
         const Expr *L = BO->getLHS()->IgnoreParenCasts();
         const Expr *PtrE = nullptr;
         if (const auto *U = dyn_cast<UnaryOperator>(L);
@@ -474,7 +860,14 @@ struct Failure {
   bool LowerFails = false, UpperFails = false;
   PtrVal P;
   const Expr *Index = nullptr;
+  /// Contracts: the comparison that was not proven, or the struct whose
+  /// invariant zero bytes break.
+  int Cmp = -1;
+  unsigned Atom = 0;
+  const RecordDecl *ZeroRecord = nullptr;
 };
+
+static bool isLibcDecl(const SourceManager &SM, const FunctionDecl *FD);
 
 class Analyzer {
   Sema &S;
@@ -502,12 +895,33 @@ class Analyzer {
   /// Per obligation: visited in the final pass, and proven at every visit.
   llvm::DenseMap<const Expr *, bool> Verdict;
   llvm::DenseMap<const Expr *, Failure> Failures;
+  /// The same for contract obligations, by index (several can share an
+  /// expression: a return value that is also a ctype call).
+  llvm::DenseMap<unsigned, bool> CVerdict;
+  llvm::DenseMap<unsigned, Failure> CFailures;
+
+  llvm::DenseMap<const FunctionDecl *, FnContracts> FnCache;
+  llvm::DenseMap<const RecordDecl *, CCond> InvCache;
+  /// A call's result and its arguments' values, for its _Post.
+  llvm::DenseMap<const CallExpr *, VarId> CallResults;
+  llvm::DenseMap<std::pair<const CallExpr *, unsigned>, VarId> CallArgs;
+  llvm::DenseMap<std::pair<const Expr *, const FieldDecl *>, VarId> FieldTemps;
 
 public:
   Analyzer(Sema &S, const Decl *D, CFG *G)
-      : S(S), Ctx(S.getASTContext()), D(D), G(G) {}
+      : S(S), Ctx(S.getASTContext()), D(D), G(G) {
+    Col.HasPre = [this](const FunctionDecl *FD) {
+      return !contracts(FD).Pre.empty();
+    };
+    Col.IsInvField = [this](const FieldDecl *FD) { return isInvField(FD); };
+    Col.HoldsInv = [this](QualType T) {
+      return safeCInvariantIn(Ctx, T) != nullptr;
+    };
+  }
 
   void run();
+  /// A global or static variable's initializer, or its zero value.
+  void checkGlobal(const VarDecl *VD);
 
 private:
   //===--- Variables
@@ -555,6 +969,318 @@ private:
       St->kill(T);
     UsedTemps.clear();
   }
+
+  //===--- Contracts
+  //--------------------------------------------------------===//
+
+  const FnContracts &contracts(const FunctionDecl *FD) {
+    FD = FD->getCanonicalDecl();
+    auto It = FnCache.find(FD);
+    if (It != FnCache.end())
+      return It->second;
+    FnContracts C = contractsOf(Ctx, FD);
+    // A C library function's facts are believed only from its own headers.
+    if (C.Pre.empty() && !C.Post.empty() &&
+        !FD->getFirstDecl()->hasAttr<SafeCPostAttr>() &&
+        !isLibcDecl(Ctx.getSourceManager(), FD->getFirstDecl()))
+      C.Post.clear();
+    return FnCache[FD] = std::move(C);
+  }
+  const CCond &invariant(const RecordDecl *RD) {
+    RD = cast<RecordDecl>(RD->getCanonicalDecl());
+    auto It = InvCache.find(RD);
+    if (It != InvCache.end())
+      return It->second;
+    return InvCache[RD] = invariantOf(Ctx, RD);
+  }
+  bool isInvField(const FieldDecl *FD) {
+    CLeaf L;
+    L.K = CLeaf::Field;
+    L.FD = FD;
+    return llvm::any_of(invariant(FD->getParent()),
+                        [&](const CCmp &C) { return C.uses(L); });
+  }
+
+  using LeafFn = llvm::function_ref<Term(const CLeaf &)>;
+  /// Records what an atom says, given its leaves' values.
+  void assumeAtom(const CAtom &A, LeafFn F) {
+    Term X = A.X.K == CLeaf::None ? Term::cst(0) : F(A.X);
+    Term Y = A.Y.K == CLeaf::None ? Term::cst(0) : F(A.Y);
+    if (!X.Known || !Y.Known)
+      return;
+    if (!A.NE)
+      return assertLE(X, Y, A.C);
+    // X - Y != C, recorded only against a constant.
+    if (Y.isConst())
+      assumeNE(X, addTerms(Y, Term::cst(A.C)));
+    else if (X.isConst())
+      assumeNE(Y, addTerms(X, Term::cst(-A.C)));
+  }
+  void assumeCond(const CCond &C, LeafFn F) {
+    for (const CCmp &Cmp : C)
+      for (const CAtom &A : Cmp.Atoms)
+        assumeAtom(A, F);
+  }
+  bool proveAtom(const CAtom &A, LeafFn F) {
+    Term X = A.X.K == CLeaf::None ? Term::cst(0) : F(A.X);
+    Term Y = A.Y.K == CLeaf::None ? Term::cst(0) : F(A.Y);
+    if (A.NE)
+      return proveLE(X, Y, A.C - 1) || proveLE(Y, X, -A.C - 1);
+    return proveLE(X, Y, A.C);
+  }
+  /// Every comparison (or those that use Only), proven; the first that is not
+  /// goes in F.Cmp.
+  bool proveCond(const CCond &C, LeafFn LF, Failure &F,
+                 const CLeaf *Only = nullptr) {
+    for (unsigned I = 0; I < C.size(); ++I) {
+      if (Only && !C[I].uses(*Only))
+        continue;
+      for (unsigned J = 0; J < C[I].Atoms.size(); ++J)
+        if (!proveAtom(C[I].Atoms[J], LF)) {
+          F.Cmp = I;
+          F.Atom = J;
+          return false;
+        }
+    }
+    return true;
+  }
+
+  static std::string fieldKey(const FieldDecl *FD) {
+    return "." + llvm::utohexstr(uintptr_t(FD));
+  }
+  VarId pathVar(const std::string &K, QualType Ty, const VarDecl *Root) {
+    auto [It, New] = Paths.try_emplace(K, 0);
+    if (New)
+      It->second = newVar(Ty, Root, /*Path=*/true);
+    addRange(It->second, Ty);
+    return It->second;
+  }
+  /// The invariant of the struct whose field the path Key reads, for that
+  /// struct: every one Safe C lets exist satisfies it between writes.
+  void assumeInvariantAt(const std::string &Key, const FieldDecl *FD,
+                         const VarDecl *Root) {
+    const CCond &C = invariant(FD->getParent());
+    if (C.empty())
+      return;
+    std::string Prefix = Key.substr(0, Key.size() - fieldKey(FD).size());
+    assumeCond(C, [&](const CLeaf &L) -> Term {
+      if (L.K != CLeaf::Field)
+        return {};
+      return Term::var(pathVar(Prefix + fieldKey(L.FD), L.FD->getType(), Root));
+    });
+  }
+  VarId fieldTemp(const Expr *E, const FieldDecl *FD) {
+    auto [It, New] = FieldTemps.try_emplace({E, FD}, 0);
+    if (New)
+      It->second = newVar(FD->getType());
+    St->kill(It->second);
+    addRange(It->second, FD->getType());
+    return It->second;
+  }
+
+  /// A call's _Post, after it: about its result, and the values its arguments
+  /// had (the call may change what an argument expression reads).
+  void transferCall(const CallExpr *CE) {
+    const FunctionDecl *FD = CE->getDirectCallee();
+    const FnContracts *C = FD ? &contracts(FD) : nullptr;
+    if (!C || C->Post.empty())
+      return killPaths([](const VarInfo &) { return true; });
+    llvm::SmallDenseMap<unsigned, VarId, 4> Snap;
+    for (const CCmp &Cmp : C->Post)
+      for (const CAtom &A : Cmp.Atoms)
+        for (const CLeaf *L : {&A.X, &A.Y}) {
+          if (L->K != CLeaf::Param || L->Idx >= CE->getNumArgs() ||
+              Snap.count(L->Idx))
+            continue;
+          const Expr *Arg = CE->getArg(L->Idx);
+          auto [It, New] = CallArgs.try_emplace({CE, L->Idx}, 0);
+          if (New)
+            It->second = newVar(Arg->getType());
+          VarId V = It->second;
+          St->kill(V);
+          Term T = evalInt(Arg);
+          if (T.Known && (T.S == 1 || T.V == Zero))
+            assertEq(V, T);
+          addRange(V, Arg->getType());
+          Snap[L->Idx] = V;
+        }
+    killPaths([](const VarInfo &) { return true; });
+    auto [It, New] = CallResults.try_emplace(CE, 0);
+    if (New)
+      It->second = newVar(CE->getType());
+    VarId R = It->second;
+    St->kill(R);
+    addRange(R, CE->getType());
+    assumeCond(C->Post, [&](const CLeaf &L) -> Term {
+      if (L.K == CLeaf::Result)
+        return Term::var(R);
+      if (L.K == CLeaf::Param)
+        if (auto It = Snap.find(L.Idx); It != Snap.end())
+          return Term::var(It->second);
+      return {};
+    });
+  }
+
+  /// A parameter's value, as a contract reads it.
+  Term paramTerm(const CLeaf &L) {
+    ArrayRef<ParmVarDecl *> Ps = getParams();
+    if (L.K != CLeaf::Param || L.Idx >= Ps.size())
+      return {};
+    if (auto X = intVar(Ps[L.Idx])) {
+      addRange(*X, Ps[L.Idx]->getType());
+      return Term::var(*X);
+    }
+    return {};
+  }
+
+  bool provePre(const CallExpr *CE, Failure &F) {
+    return proveCond(
+        contracts(CE->getDirectCallee()).Pre,
+        [&](const CLeaf &L) -> Term {
+          if (L.K == CLeaf::Param && L.Idx < CE->getNumArgs())
+            return evalInt(CE->getArg(L.Idx));
+          return {};
+        },
+        F);
+  }
+  bool provePost(const Expr *RetValue, Failure &F) {
+    return proveCond(
+        contracts(cast<FunctionDecl>(D)).Post,
+        [&](const CLeaf &L) -> Term {
+          if (L.K == CLeaf::Result)
+            return evalInt(RetValue);
+          return paramTerm(L);
+        },
+        F);
+  }
+
+  /// The field an invariant write writes, and its value after.
+  struct InvWriteInfo {
+    const MemberExpr *ME = nullptr;
+    const FieldDecl *FD = nullptr;
+  };
+  static InvWriteInfo invWriteOf(const Expr *E) {
+    const Expr *L = isa<BinaryOperator>(E)
+                        ? cast<BinaryOperator>(E)->getLHS()
+                        : cast<UnaryOperator>(E)->getSubExpr();
+    InvWriteInfo I;
+    I.ME = cast<MemberExpr>(L->IgnoreParens());
+    I.FD = cast<FieldDecl>(I.ME->getMemberDecl());
+    return I;
+  }
+  bool proveInvWrite(const Expr *E, Failure &F) {
+    InvWriteInfo W = invWriteOf(E);
+    QualType FT = W.FD->getType();
+    const VarDecl *Root = nullptr;
+    std::optional<std::string> Key = pathKey(W.ME, Root);
+    std::string Prefix =
+        Key ? Key->substr(0, Key->size() - fieldKey(W.FD).size()) : "";
+    // The object's fields before the write: its path variables, or fresh
+    // values that satisfy the invariant.
+    auto Before = [&](const CLeaf &L) -> Term {
+      if (L.K != CLeaf::Field)
+        return {};
+      if (Key)
+        return Term::var(
+            pathVar(Prefix + fieldKey(L.FD), L.FD->getType(), Root));
+      auto It = FieldTemps.find({E, L.FD});
+      return Term::var(It != FieldTemps.end() ? It->second
+                                              : fieldTemp(E, L.FD));
+    };
+    const CCond &C = invariant(W.FD->getParent());
+    if (Key) {
+      assumeInvariantAt(*Key, W.FD, Root);
+    } else {
+      for (const CCmp &Cmp : C)
+        for (const CAtom &A : Cmp.Atoms)
+          for (const CLeaf *L : {&A.X, &A.Y})
+            if (L->K == CLeaf::Field)
+              fieldTemp(E, L->FD);
+      assumeCond(C, Before);
+    }
+    CLeaf Self;
+    Self.K = CLeaf::Field;
+    Self.FD = W.FD;
+    Term Old = Before(Self), New;
+    if (const auto *BO = dyn_cast<BinaryOperator>(E)) {
+      if (BO->getOpcode() == BO_Assign) {
+        New = evalInt(BO->getRHS());
+      } else {
+        const auto *CAO = cast<CompoundAssignOperator>(BO);
+        if (Ctx.hasSameUnqualifiedType(CAO->getComputationLHSType(), FT) ||
+            fits(Old, CAO->getComputationLHSType()))
+          New = binop(BO->getOpcode(), Old, evalInt(BO->getRHS()),
+                      CAO->getComputationResultType(), BO);
+        if (New.Known && !fits(New, FT))
+          New = Term();
+      }
+    } else {
+      const auto *UO = cast<UnaryOperator>(E);
+      New = addTerms(Old, Term::cst(UO->isIncrementOp() ? 1 : -1));
+      if (New.Known && !exactArith(FT) && !fits(New, FT))
+        New = Term();
+    }
+    return proveCond(
+        C,
+        [&](const CLeaf &L) -> Term { return L.FD == W.FD ? New : Before(L); },
+        F, &Self);
+  }
+
+  /// The named fields of RD in the order an initializer list holds them.
+  static llvm::SmallVector<const FieldDecl *, 8>
+  initFields(const RecordDecl *RD) {
+    llvm::SmallVector<const FieldDecl *, 8> Fs;
+    for (const FieldDecl *F : RD->fields())
+      if (!F->isUnnamedBitField())
+        Fs.push_back(F);
+    return Fs;
+  }
+  bool zeroOk(QualType T, Failure &F) {
+    if (const RecordDecl *RD = safeCInvariantZeroFails(Ctx, T)) {
+      F.ZeroRecord = RD;
+      return false;
+    }
+    return true;
+  }
+  bool proveInvInit(const InitListExpr *ILE, Failure &F) {
+    if (ILE->isTransparent())
+      return true;
+    for (const Expr *I : ILE->inits())
+      if (isa<ImplicitValueInitExpr>(I) && !zeroOk(I->getType(), F))
+        return false;
+    if (ILE->hasArrayFiller() && !zeroOk(ILE->getArrayFiller()->getType(), F))
+      return false;
+    const RecordDecl *RD = ILE->getType()->getAsRecordDecl();
+    if (!RD || RD->isUnion())
+      return true;
+    auto Fs = initFields(RD);
+    if (ILE->getNumInits() > Fs.size())
+      return false;
+    for (unsigned I = ILE->getNumInits(); I < Fs.size(); ++I)
+      if (!zeroOk(Fs[I]->getType(), F))
+        return false;
+    const CCond &C = invariant(RD);
+    return proveCond(
+        C,
+        [&](const CLeaf &L) -> Term {
+          if (L.K != CLeaf::Field)
+            return {};
+          unsigned I = llvm::find(Fs, L.FD) - Fs.begin();
+          if (I >= ILE->getNumInits() ||
+              isa<ImplicitValueInitExpr>(ILE->getInit(I)))
+            return Term::cst(0);
+          return evalInt(ILE->getInit(I));
+        },
+        F);
+  }
+
+  void reportContract(const Obligation &O, const Failure &F);
+  std::string renderCond(const Expr *E, const Decl *Owner, SafeCContractKind K,
+                         llvm::function_ref<std::string(const CLeaf &)> Leaf,
+                         bool Negate);
+  std::string checkFor(const CCmp &Cmp, unsigned Atom, const Decl *Owner,
+                       SafeCContractKind K,
+                       llvm::function_ref<std::string(const CLeaf &)> Leaf);
 
   //===--- Integer types
   //---------------------------------------------------===//
@@ -639,6 +1365,74 @@ private:
     // converted back, which wraps without a trap.
     return !Strict && Ty->isSignedIntegerOrEnumerationType() &&
            Ctx.getIntWidth(Ty) >= Ctx.getIntWidth(Ctx.IntTy);
+  }
+  /// x + y, which a term cannot hold: a temp t with t - x in y's bounds and
+  /// t - y in x's, when the sum cannot wrap.
+  Term sumTemp(Term L, Term R, QualType Ty, const Expr *Key) {
+    auto Lo = [&](Term X) -> std::optional<int64_t> {
+      auto B = St->lb(X.V);
+      int64_t V;
+      return B && !addOv(*B, X.C, V) ? std::optional(V) : std::nullopt;
+    };
+    auto Hi = [&](Term X) -> std::optional<int64_t> {
+      auto B = St->ub(X.V);
+      int64_t V;
+      return B && !addOv(*B, X.C, V) ? std::optional(V) : std::nullopt;
+    };
+    auto LL = Lo(L), LH = Hi(L), RL = Lo(R), RH = Hi(R);
+    if (!exactArith(Ty)) {
+      auto [TLo, THi] = typeRange(Ty);
+      if (!TLo && !Ty->isSignedIntegerOrEnumerationType())
+        TLo = 0;
+      int64_t Sum;
+      // A type too wide for facts holds every sum of two tracked values.
+      if (!LH || !RH || addOv(*LH, *RH, Sum) || Sum > typeMax(Ty))
+        return rangeTemp(Key, Ty);
+      if (!LL || !RL || addOv(*LL, *RL, Sum) || Sum < (TLo ? *TLo : -Big - 1))
+        return rangeTemp(Key, Ty);
+    }
+    VarId T = tempFor(Key, Ty);
+    addRange(T, Ty);
+    for (auto [X, Y, YL, YH] :
+         {std::tuple(L, R, RL, RH), std::tuple(R, L, LL, LH)}) {
+      Term TT = Term::var(T);
+      if (YL)
+        assertLE(addTerms(X, Term::cst(*YL)), TT, 0);
+      if (YH)
+        assertLE(TT, addTerms(X, Term::cst(*YH)), 0);
+    }
+    return Term::var(T);
+  }
+  /// x - y (or c - y), which a term cannot hold: a temp t with t - x in
+  /// -y's bounds (t itself, for a constant), when the difference cannot wrap.
+  Term diffTemp(Term L, Term R, QualType Ty, const Expr *Key) {
+    auto Bound = [&](Term X, bool Upper) -> std::optional<int64_t> {
+      if (X.V == Zero)
+        return X.C;
+      auto B = Upper ? St->ub(X.V) : St->lb(X.V);
+      int64_t V;
+      return B && !addOv(*B, X.C, V) ? std::optional(V) : std::nullopt;
+    };
+    auto LL = Bound(L, false), LH = Bound(L, true), RL = Bound(R, false),
+         RH = Bound(R, true);
+    if (!exactArith(Ty)) {
+      auto [TLo, THi] = typeRange(Ty);
+      if (!TLo && !Ty->isSignedIntegerOrEnumerationType())
+        TLo = 0;
+      int64_t D;
+      if (!LH || !RL || addOv(*LH, -*RL, D) || D > typeMax(Ty))
+        return rangeTemp(Key, Ty);
+      if (!LL || !RH || addOv(*LL, -*RH, D) || D < (TLo ? *TLo : -Big - 1))
+        return rangeTemp(Key, Ty);
+    }
+    VarId T = tempFor(Key, Ty);
+    addRange(T, Ty);
+    Term TT = Term::var(T);
+    if (RH)
+      assertLE(addTerms(L, Term::cst(-*RH)), TT, 0);
+    if (RL)
+      assertLE(TT, addTerms(L, Term::cst(-*RL)), 0);
+    return TT;
   }
   Term checked(Term T, QualType Ty, const Expr *Key) {
     if (T.Known && (exactArith(Ty) || fits(T, Ty)))
@@ -778,11 +1572,11 @@ private:
                L->getType()->isIntegralOrEnumerationType()) {
       const VarDecl *Root = nullptr;
       if (auto K = pathKey(L, Root)) {
-        auto [It, New] = Paths.try_emplace(*K, 0);
-        if (New)
-          It->second = newVar(L->getType(), Root, /*Path=*/true);
-        addRange(It->second, L->getType());
-        return Term::var(It->second);
+        VarId V = pathVar(*K, L->getType(), Root);
+        if (const auto *FD =
+                dyn_cast<FieldDecl>(cast<MemberExpr>(L)->getMemberDecl()))
+          assumeInvariantAt(*K, FD, Root);
+        return Term::var(V);
       }
     }
     return rangeTemp(L, L->getType());
@@ -803,6 +1597,11 @@ private:
       return evalInt(AE->getWrappedExpr());
     if (const auto *FE = dyn_cast<FullExpr>(E); FE && !isa<ConstantExpr>(E))
       return evalInt(FE->getSubExpr());
+    // A call with a bounds-annotated argument is wrapped in its argument
+    // check; the value is the call's, which may carry a _Post.
+    if (const auto *BCE = dyn_cast<BoundsCheckExpr>(E);
+        BCE && isa<CallExpr>(BCE->getGuardedExpr()->IgnoreParens()))
+      return evalInt(BCE->getGuardedExpr());
     if (!Ty->isIntegralOrEnumerationType())
       return {};
     if (!Strict || isLeaf(E))
@@ -868,6 +1667,12 @@ private:
                      evalInt(BO->getRHS()), Ty, E);
       }
     }
+    // A call whose _Post the call's transfer recorded.
+    if (const auto *CE = dyn_cast<CallExpr>(E))
+      if (auto It = CallResults.find(CE); It != CallResults.end()) {
+        addRange(It->second, Ty);
+        return Term::var(It->second);
+      }
     return rangeTemp(E, Ty);
   }
 
@@ -875,8 +1680,13 @@ private:
              const Expr *Key) {
     switch (Op) {
     case BO_Add:
-    case BO_AddAssign:
-      return checked(addTerms(L, R), Ty, Key);
+    case BO_AddAssign: {
+      Term T = addTerms(L, R);
+      if (!T.Known && L.Known && R.Known && L.S == 1 && R.S == 1 &&
+          L.V != Zero && R.V != Zero)
+        return sumTemp(L, R, Ty, Key);
+      return checked(T, Ty, Key);
+    }
     case BO_Sub:
     case BO_SubAssign: {
       Term T;
@@ -884,6 +1694,9 @@ private:
         T = addTerms(L, Term::cst(-R.C));
       else if (L.Known && R.Known && L.V == R.V && L.S == R.S)
         T = Term::cst(L.C - R.C);
+      else if (L.Known && R.Known && R.S == 1 && R.V != Zero &&
+               (L.V == Zero || L.S == 1))
+        return diffTemp(L, R, Ty, Key);
       return checked(T, Ty, Key);
     }
     case BO_Mul:
@@ -1399,6 +2212,17 @@ private:
   void assumeNE(Term L, Term R) {
     if (!L.Known || !R.Known)
       return;
+    // x + a != y + b where x - y <= b - a is known: x - y <= b - a - 1.
+    if (L.V != Zero && R.V != Zero && L.S == 1 && R.S == 1 && L.V != R.V) {
+      int64_t K;
+      if (addOv(R.C, -L.C, K))
+        return;
+      if (auto C = St->get(L.V, R.V); C && *C == K)
+        St->addLE(L.V, R.V, K - 1);
+      if (auto C = St->get(R.V, L.V); C && *C == -K)
+        St->addLE(R.V, L.V, -K - 1);
+      return;
+    }
     if (L.isConst())
       std::swap(L, R);
     if (!R.isConst() || L.V == Zero || L.S != 1)
@@ -1473,6 +2297,35 @@ private:
       return killPaths([](const VarInfo &) { return true; });
     uint64_t Sz = Ctx.getTypeSize(T);
     killPaths([&](const VarInfo &I) { return Ctx.getTypeSize(I.Ty) == Sz; });
+  }
+
+  /// A store to the field path Key: the other paths it may alias lose their
+  /// facts; the path itself gets the value stored, when that is known and
+  /// does not read another path (which the store may have changed).
+  void storePath(const std::string &Key, const VarDecl *Root, QualType Ty,
+                 Term T) {
+    VarId P = pathVar(Key, Ty, Root);
+    if (T.Known && T.V == P && T.S == 1 && !InUnsafeCode &&
+        Ctx.getTypeSize(Ty.getCanonicalType()) != Ctx.getCharWidth()) {
+      // p->f += c: only this path keeps its facts, shifted.
+      uint64_t Sz = Ctx.getTypeSize(Ty.getCanonicalType());
+      killPaths([&](const VarInfo &I) {
+        return &I != &Vars[P] && Ctx.getTypeSize(I.Ty) == Sz;
+      });
+      St->shift(P, T.C);
+      return;
+    }
+    killStore(Ty);
+    St->kill(P);
+    if (T.Known && (T.V == Zero || (T.S == 1 && !Vars[T.V].Path)))
+      assertEq(P, T);
+    addRange(P, Ty);
+  }
+  std::optional<std::string> intPath(const Expr *L, const VarDecl *&Root) {
+    L = L->IgnoreParens();
+    if (!isa<MemberExpr>(L) || !L->getType()->isIntegralOrEnumerationType())
+      return std::nullopt;
+    return pathKey(L, Root);
   }
 
   void assignInt(VarId X, QualType Ty, Term T) {
@@ -1561,8 +2414,8 @@ private:
       return killPaths([](const VarInfo &) { return true; });
     if (!E)
       return;
-    if (isa<CallExpr>(E))
-      return killPaths([](const VarInfo &) { return true; });
+    if (const auto *CE = dyn_cast<CallExpr>(E))
+      return transferCall(CE);
     if (const auto *BO = dyn_cast<BinaryOperator>(E);
         BO && BO->isAssignmentOp()) {
       const Expr *LHS = BO->getLHS()->IgnoreParens();
@@ -1603,6 +2456,23 @@ private:
         assignPtr(VD, P);
         return;
       }
+      const VarDecl *Root = nullptr;
+      if (auto Key = !VD ? intPath(LHS, Root) : std::nullopt) {
+        QualType FT = LHS->getType();
+        Term Old = Term::var(pathVar(*Key, FT, Root)), T;
+        if (BO->getOpcode() == BO_Assign) {
+          T = evalInt(BO->getRHS());
+        } else {
+          const auto *CAO = cast<CompoundAssignOperator>(BO);
+          if (Ctx.hasSameUnqualifiedType(CAO->getComputationLHSType(), FT) ||
+              fits(Old, CAO->getComputationLHSType()))
+            T = binop(BO->getOpcode(), Old, evalInt(BO->getRHS()),
+                      CAO->getComputationResultType(), BO);
+          if (T.Known && !fits(T, FT))
+            T = Term();
+        }
+        return storePath(*Key, Root, FT, T);
+      }
       if (!VD)
         killStore(LHS->getType());
       return;
@@ -1630,6 +2500,15 @@ private:
         P.Known = P.Known && P.Off.Known && pointeeSize(VD->getType());
         assignPtr(VD, P);
         return;
+      }
+      const VarDecl *Root = nullptr;
+      if (auto Key = !VD ? intPath(Sub, Root) : std::nullopt) {
+        QualType FT = Sub->getType();
+        Term New = addTerms(Term::var(pathVar(*Key, FT, Root)), Term::cst(K));
+        bool Exact = exactArith(FT) || fits(New, FT);
+        if (Exact && UO->isPostfix())
+          ExactIncs.insert(UO);
+        return storePath(*Key, Root, FT, Exact ? New : Term());
       }
       if (VD)
         killRooted(VD);
@@ -1735,6 +2614,14 @@ private:
     case OblKind::TermStep:
     case OblKind::TermAssign:
       return false;
+    case OblKind::Pre:
+      return provePre(cast<CallExpr>(E), F);
+    case OblKind::Post:
+      return provePost(E, F);
+    case OblKind::InvWrite:
+      return proveInvWrite(E, F);
+    case OblKind::InvInit:
+      return proveInvInit(cast<InitListExpr>(E), F);
     }
     return false;
   }
@@ -1784,6 +2671,14 @@ private:
         *St = std::move(Saved);
         UsedTemps.resize(NTemps);
       }
+      if (isContract(O.Kind)) {
+        auto [CIt, CNew] = CVerdict.try_emplace(Idx, Proven);
+        if (!CNew)
+          CIt->second = CIt->second && Proven;
+        if (!Proven && !CFailures.count(Idx))
+          CFailures[Idx] = F;
+        continue;
+      }
       auto [VIt, New] = Verdict.try_emplace(O.E, Proven);
       if (!New)
         VIt->second = VIt->second && Proven;
@@ -1809,10 +2704,13 @@ private:
   }
 
   void entryFacts() {
-    // Contracts (preconditions) will add their facts here.
     for (const ParmVarDecl *P : getParams())
       if (auto X = intVar(P))
         addRange(*X, P->getType());
+    // Every caller proved the preconditions, as these atoms.
+    if (const auto *FD = dyn_cast<FunctionDecl>(D))
+      assumeCond(contracts(FD).Pre,
+                 [&](const CLeaf &L) { return paramTerm(L); });
   }
   ArrayRef<ParmVarDecl *> getParams() const {
     if (const auto *FD = dyn_cast<FunctionDecl>(D))
@@ -1824,16 +2722,26 @@ private:
 
   void report(const Obligation &O, const Failure &F);
   void record();
+  void checkPostParams();
 };
 
 void Analyzer::run() {
   Col.walk(D->getBody(), nullptr);
-  if (Col.Obls.empty())
+  const auto *FD = dyn_cast<FunctionDecl>(D);
+  bool HasPost = FD && !contracts(FD).Post.empty();
+  if (HasPost) {
+    checkPostParams();
+    for (const ReturnStmt *RS : Col.Returns)
+      if (const Expr *RV = RS->getRetValue())
+        Col.Obls.push_back({RV, OblKind::Post, RS});
+  }
+  if (Col.Obls.empty() && !HasPost)
     return;
   for (unsigned I = 0; I < Col.Obls.size(); ++I) {
     const Obligation &O = Col.Obls[I];
     const Stmt *T =
-        (O.Kind == OblKind::BoundsCheck || O.Kind == OblKind::FlexCount)
+        O.At ? O.At
+        : (O.Kind == OblKind::BoundsCheck || O.Kind == OblKind::FlexCount)
             ? triggerOf(O.E)
             : O.E;
     Triggers[T].push_back(I);
@@ -1915,13 +2823,69 @@ void Analyzer::run() {
   }
 
   if (!GaveUp) {
+    bool ReportedEnd = false;
     for (const CFGBlock *B : *G) {
       State Cur = In.lookup(B);
       St = &Cur;
       runBlock(B, /*Check=*/true);
+      // A _Post holds at every return; leaving by the end of the body is
+      // one with no value to prove it of.
+      if (HasPost && !ReportedEnd && Cur.Live && !B->hasNoReturnElement() &&
+          llvm::is_contained(B->succs(), &G->getExit()) &&
+          llvm::none_of(*B, [](const CFGElement &El) {
+            auto CS = El.getAs<CFGStmt>();
+            return CS && isa<ReturnStmt>(CS->getStmt());
+          })) {
+        S.SafeCDiag(FD->getBody()->getEndLoc(), "contract-post-end") << FD;
+        ReportedEnd = true;
+      }
     }
   }
   record();
+}
+
+void Analyzer::checkPostParams() {
+  const auto *FD = cast<FunctionDecl>(D);
+  llvm::SmallDenseSet<unsigned, 4> Done;
+  for (const CCmp &Cmp : contracts(FD).Post)
+    for (const CAtom &A : Cmp.Atoms)
+      for (const CLeaf *L : {&A.X, &A.Y}) {
+        if (L->K != CLeaf::Param || L->Idx >= FD->getNumParams() ||
+            !Done.insert(L->Idx).second)
+          continue;
+        const ParmVarDecl *P = FD->getParamDecl(L->Idx);
+        auto It = Col.ParamWrites.find(P);
+        if (It != Col.ParamWrites.end())
+          S.SafeCDiag(It->second.first, "contract-post-param")
+              << P << FD << (It->second.second ? 1 : 0);
+      }
+}
+
+void Analyzer::checkGlobal(const VarDecl *VD) {
+  State Live;
+  Live.Live = true;
+  St = &Live;
+  if (!VD->getInit()) {
+    Failure F;
+    if (!zeroOk(VD->getType(), F))
+      checkSafeCInvariantZero(S, VD->getLocation(), VD->getType());
+    return;
+  }
+  // Every initializer list in it, nested ones included.
+  llvm::SmallVector<const Stmt *, 16> Work{VD->getInit()};
+  while (!Work.empty()) {
+    const Stmt *E = Work.pop_back_val();
+    if (!E)
+      continue;
+    if (const auto *ILE = dyn_cast<InitListExpr>(E);
+        ILE && safeCInvariantIn(Ctx, ILE->getType())) {
+      Failure F;
+      if (!proveInvInit(ILE, F))
+        reportContract({ILE, OblKind::InvInit}, F);
+    }
+    for (const Stmt *C : E->children())
+      Work.push_back(C);
+  }
 }
 
 static bool isLibcDecl(const SourceManager &SM, const FunctionDecl *FD) {
@@ -1966,10 +2930,56 @@ void Analyzer::report(const Obligation &O, const Failure &F) {
               (N == "1" ? " element)" : " elements)"));
       const Expr *Idx = ASE->getIdx()->IgnoreParenImpCasts();
       const auto *DRE = dyn_cast<DeclRefExpr>(Idx);
-      if (DRE && isa<ParmVarDecl>(DRE->getDecl()))
-        Note("bounds-note-param") << I << Check << Base;
-      else
-        Note("bounds-note-check") << Check;
+      // The contract that would carry the check instead: a _Pre for a
+      // parameter, an _Invariant for a field, a _Post for a call's result.
+      auto IsParamName = [&](StringRef T) {
+        return llvm::any_of(getParams(), [&](const ParmVarDecl *P) {
+          return P->getIdentifier() && P->getName() == T;
+        });
+      };
+      if (DRE && isa<ParmVarDecl>(DRE->getDecl())) {
+        if (Num || IsParamName(N))
+          Note("bounds-note-param-pre") << I << Check << Base << Cond;
+        else
+          Note("bounds-note-param") << I << Check << Base;
+        return;
+      }
+      if (const auto *ME = dyn_cast<MemberExpr>(Idx)) {
+        const auto *FD = dyn_cast<FieldDecl>(ME->getMemberDecl());
+        std::string Obj = text(ME->getBase()->IgnoreImpCasts()) +
+                          (ME->isArrow() ? "->" : ".");
+        // The count as the struct names it: a constant or a sibling field.
+        std::string M = Num                             ? N
+                        : StringRef(N).starts_with(Obj) ? N.substr(Obj.size())
+                                                        : std::string();
+        if (FD && FD->getIdentifier() && !FD->getParent()->isUnion() &&
+            !M.empty() && llvm::all_of(M, [](char C) {
+              return llvm::isAlnum(C) || C == '_';
+            })) {
+          std::string Name = FD->getNameAsString();
+          std::string Inv = F.LowerFails && F.UpperFails
+                                ? "0 <= " + Name + " && " + Name + " < " + M
+                            : F.LowerFails ? Name + " >= 0"
+                                           : Name + " < " + M;
+          QualType RT = ME->getBase()->getType();
+          if (ME->isArrow())
+            RT = RT->getPointeeType();
+          Note("bounds-note-field") << Check << RT.getUnqualifiedType() << Inv;
+          return;
+        }
+      }
+      // A call's result, directly or through the local it initialized.
+      const CallExpr *Call = dyn_cast<CallExpr>(Idx);
+      if (DRE)
+        if (const auto *VD = dyn_cast<VarDecl>(DRE->getDecl());
+            VD && VD->hasLocalStorage() && VD->getInit())
+          Call = dyn_cast<CallExpr>(VD->getInit()->IgnoreParenImpCasts());
+      if (Call && Call->getDirectCallee() &&
+          !isLibcDecl(Ctx.getSourceManager(), Call->getDirectCallee())) {
+        Note("bounds-note-result") << Check << Call->getDirectCallee();
+        return;
+      }
+      Note("bounds-note-check") << Check;
       return;
     }
     S.SafeCDiag(Loc, "bounds-subscript-unknown")
@@ -2037,13 +3047,243 @@ void Analyzer::report(const Obligation &O, const Failure &F) {
   case OblKind::TermFromIndexable:
     S.SafeCDiag(Loc, "bounds-term-from");
     return;
+  case OblKind::Pre:
+  case OblKind::Post:
+  case OblKind::InvWrite:
+  case OblKind::InvInit:
+    return reportContract(O, F);
+  }
+}
+
+/// A condition as written, with each leaf spelled by Leaf (an argument, the
+/// returned value, a field of an object), the outer comparison negated if
+/// asked: the check to write.
+std::string
+Analyzer::renderCond(const Expr *E, const Decl *Owner, SafeCContractKind K,
+                     llvm::function_ref<std::string(const CLeaf &)> Leaf,
+                     bool Negate) {
+  CondReader R(Ctx, K, Owner);
+  std::function<std::string(const Expr *, bool)> Go = [&](const Expr *E,
+                                                          bool Top) {
+    if (const auto *PE = dyn_cast<ParenExpr>(E))
+      return "(" + Go(PE->getSubExpr(), false) + ")";
+    if (const auto *ICE = dyn_cast<ImplicitCastExpr>(E))
+      return Go(ICE->getSubExpr(), Top);
+    if (const auto *BO = dyn_cast<BinaryOperator>(E)) {
+      BinaryOperatorKind Op = BO->getOpcode();
+      if (Top && Negate && BO->isComparisonOp())
+        Op = BinaryOperator::negateComparisonOp(Op);
+      return Go(BO->getLHS(), false) + " " +
+             BinaryOperator::getOpcodeStr(Op).str() + " " +
+             Go(BO->getRHS(), false);
+    }
+    if (const auto *UO = dyn_cast<UnaryOperator>(E))
+      return UnaryOperator::getOpcodeStr(UO->getOpcode()).str() +
+             Go(UO->getSubExpr(), false);
+    if (const auto *DRE = dyn_cast<DeclRefExpr>(E);
+        DRE && !isa<EnumConstantDecl>(DRE->getDecl()))
+      if (auto L = R.leaf(E)) {
+        std::string T = Leaf(*L);
+        std::string Plain = T;
+        for (size_t P; (P = Plain.find("->")) != std::string::npos;)
+          Plain.erase(P, 2);
+        if (Plain.find_first_of(" +-*/%<>=!&|^?:,") != std::string::npos)
+          return "(" + T + ")";
+        return T;
+      }
+    return text(E);
+  };
+  return Go(E, true);
+}
+
+/// The condition of an 'if' that rules out what a comparison needs. Without
+/// arithmetic it is the comparison negated; with it, the atom that failed in
+/// a form whose arithmetic cannot wrap ('off + 4 <= n' gives
+/// 'n < 4 || off > n - 4').
+std::string
+Analyzer::checkFor(const CCmp &Cmp, unsigned Atom, const Decl *Owner,
+                   SafeCContractKind K,
+                   llvm::function_ref<std::string(const CLeaf &)> Leaf) {
+  bool Arith = false;
+  std::function<void(const Expr *)> Scan = [&](const Expr *E) {
+    E = E->IgnoreParenImpCasts();
+    if (const auto *BO = dyn_cast<BinaryOperator>(E)) {
+      Arith |= BO->isAdditiveOp();
+      Scan(BO->getLHS());
+      Scan(BO->getRHS());
+    } else if (const auto *UO = dyn_cast<UnaryOperator>(E)) {
+      Arith = true;
+      Scan(UO->getSubExpr());
+    }
+  };
+  Scan(Cmp.Src);
+  if (!Arith || Atom >= Cmp.Atoms.size())
+    return renderCond(Cmp.Src, Owner, K, Leaf, /*Negate=*/true);
+  const CAtom &A = Cmp.Atoms[Atom];
+  auto Side = [&](const CLeaf &L) {
+    std::string T = Leaf(L);
+    std::string Plain = T;
+    for (size_t P; (P = Plain.find("->")) != std::string::npos;)
+      Plain.erase(P, 2);
+    return Plain.find_first_of(" +-*/%<>=!&|^?:,") == std::string::npos
+               ? T
+               : "(" + T + ")";
+  };
+  std::string C = std::to_string(A.C), MinusC = std::to_string(-A.C);
+  // X - Y <= C fails: X - Y > C. (X - Y != C fails: X - Y == C.)
+  if (A.Y.K == CLeaf::None)
+    return Side(A.X) + (A.NE ? " == " : " > ") + C;
+  if (A.X.K == CLeaf::None)
+    return Side(A.Y) + (A.NE ? " == " : " < ") + MinusC;
+  std::string X = Side(A.X), Y = Side(A.Y);
+  if (A.NE)
+    return X + " == " + Y + (A.C ? (A.C > 0 ? " + " + C : " - " + MinusC) : "");
+  if (A.C == 0)
+    return X + " > " + Y;
+  if (A.C < 0)
+    return Y + " < " + MinusC + " || " + X + " > " + Y + " - " + MinusC;
+  return X + " > " + Y + " + " + C;
+}
+
+void Analyzer::reportContract(const Obligation &O, const Failure &F) {
+  const Expr *E = O.E;
+  unsigned I = F.Cmp >= 0 ? unsigned(F.Cmp) : 0;
+  auto Field = [&](const MemberExpr *ME, const FieldDecl *FD) {
+    return text(ME->getBase()->IgnoreImpCasts()) +
+           (ME->isArrow() ? "->" : ".") + FD->getNameAsString();
+  };
+  switch (O.Kind) {
+  case OblKind::Pre: {
+    const auto *CE = cast<CallExpr>(E);
+    const FunctionDecl *FD = CE->getDirectCallee();
+    const CCond &C = contracts(FD).Pre;
+    if (I >= C.size() || !C[I].Src)
+      return;
+    auto Leaf = [&](const CLeaf &L) -> std::string {
+      if (L.K == CLeaf::Param && L.Idx < CE->getNumArgs())
+        return text(CE->getArg(L.Idx)->IgnoreImpCasts());
+      return "?";
+    };
+    const Decl *Owner = FD->getFirstDecl();
+    S.SafeCDiag(CE->getExprLoc(), "contract-pre")
+        << renderCond(C[I].Src, Owner, SafeCContractKind::Pre, Leaf, false)
+        << FD;
+    S.SafeCDiag(C[I].Src->getExprLoc(), "contract-note-pre");
+    S.SafeCDiag(CE->getExprLoc(), "contract-note-pre-check")
+        << ("if (" +
+            checkFor(C[I], F.Atom, Owner, SafeCContractKind::Pre, Leaf) +
+            ") return -1;");
+    return;
+  }
+  case OblKind::Post: {
+    const auto *FD = cast<FunctionDecl>(D);
+    const CCond &C = contracts(FD).Post;
+    if (I >= C.size() || !C[I].Src)
+      return;
+    auto Leaf = [&](const CLeaf &L) -> std::string {
+      if (L.K == CLeaf::Result)
+        return text(E->IgnoreImpCasts());
+      if (L.K == CLeaf::Param && L.Idx < FD->getNumParams())
+        return FD->getParamDecl(L.Idx)->getNameAsString();
+      return "?";
+    };
+    const Decl *Owner = FD->getFirstDecl();
+    S.SafeCDiag(cast<ReturnStmt>(O.At)->getReturnLoc(), "contract-post")
+        << renderCond(C[I].Src, Owner, SafeCContractKind::Post, Leaf, false)
+        << FD;
+    S.SafeCDiag(C[I].Src->getExprLoc(), "contract-note-post");
+    S.SafeCDiag(E->getExprLoc(), "contract-note-post-check")
+        << renderCond(C[I].Src, Owner, SafeCContractKind::Post, Leaf, true);
+    return;
+  }
+  case OblKind::InvWrite: {
+    InvWriteInfo W = invWriteOf(E);
+    const RecordDecl *RD = W.FD->getParent();
+    const CCond &C = invariant(RD);
+    if (I >= C.size() || !C[I].Src)
+      return;
+    std::string Self = Field(W.ME, W.FD), New;
+    if (const auto *BO = dyn_cast<BinaryOperator>(E)) {
+      std::string RHS = text(BO->getRHS()->IgnoreImpCasts());
+      New = BO->getOpcode() == BO_Assign
+                ? RHS
+                : Self + " " +
+                      BinaryOperator::getOpcodeStr(
+                          BinaryOperator::getOpForCompoundAssignment(
+                              BO->getOpcode()))
+                          .str() +
+                      " " + RHS;
+    } else {
+      New = Self + (cast<UnaryOperator>(E)->isIncrementOp() ? " + 1" : " - 1");
+    }
+    auto Leaf = [&](const CLeaf &L) -> std::string {
+      if (L.K != CLeaf::Field)
+        return "?";
+      return L.FD == W.FD ? New : Field(W.ME, L.FD);
+    };
+    const RecordDecl *Def = RD->getDefinition();
+    QualType RT = W.ME->getBase()->getType();
+    if (W.ME->isArrow())
+      RT = RT->getPointeeType();
+    S.SafeCDiag(E->getExprLoc(), "invariant-write")
+        << renderCond(C[I].Src, Def, SafeCContractKind::Invariant, Leaf, false)
+        << Self << RT.getUnqualifiedType();
+    S.SafeCDiag(C[I].Src->getExprLoc(), "invariant-note");
+    S.SafeCDiag(E->getExprLoc(), "invariant-note-check")
+        << ("if (" +
+            checkFor(C[I], F.Atom, Def, SafeCContractKind::Invariant, Leaf) +
+            ") return -1;");
+    return;
+  }
+  case OblKind::InvInit: {
+    const auto *ILE = cast<InitListExpr>(E);
+    // A part the list leaves zero.
+    if (F.ZeroRecord) {
+      checkSafeCInvariantZero(S, ILE->getBeginLoc(),
+                              Ctx.getCanonicalTagType(F.ZeroRecord));
+      return;
+    }
+    const RecordDecl *RD = ILE->getType()->getAsRecordDecl();
+    const CCond &C = RD ? invariant(RD) : CCond();
+    if (I >= C.size() || !C[I].Src) {
+      S.SafeCDiag(ILE->getBeginLoc(), "invariant-init-unknown")
+          << ILE->getType().getUnqualifiedType();
+      return;
+    }
+    auto Fs = initFields(RD);
+    auto Leaf = [&](const CLeaf &L) -> std::string {
+      if (L.K != CLeaf::Field)
+        return "?";
+      unsigned J = llvm::find(Fs, L.FD) - Fs.begin();
+      if (J >= ILE->getNumInits() ||
+          isa<ImplicitValueInitExpr>(ILE->getInit(J)))
+        return "0";
+      return text(ILE->getInit(J)->IgnoreImpCasts());
+    };
+    S.SafeCDiag(ILE->getBeginLoc(), "invariant-init")
+        << renderCond(C[I].Src, RD->getDefinition(),
+                      SafeCContractKind::Invariant, Leaf, false)
+        << ILE->getType().getUnqualifiedType();
+    S.SafeCDiag(C[I].Src->getExprLoc(), "invariant-note");
+    return;
+  }
+  default:
+    return;
   }
 }
 
 void Analyzer::record() {
   const SourceManager &SM = Ctx.getSourceManager();
   llvm::DenseSet<const Expr *> Done;
-  for (const Obligation &O : Col.Obls) {
+  for (unsigned I = 0; I < Col.Obls.size(); ++I) {
+    const Obligation &O = Col.Obls[I];
+    if (isContract(O.Kind)) {
+      auto It = CVerdict.find(I);
+      if ((It == CVerdict.end() || !It->second) &&
+          !SM.isInSystemHeader(O.E->getExprLoc()))
+        reportContract(O, CFailures.lookup(I));
+      continue;
+    }
     if (!Done.insert(O.E).second)
       continue;
     auto It = Verdict.find(O.E);
@@ -2069,4 +3309,206 @@ void clang::checkSafeCStaticBounds(Sema &S, const Decl *D,
     return;
   // Without a CFG nothing is proven: every obligation is reported.
   Analyzer(S, D, AC.getCFG()).run();
+}
+
+//===--- Contracts outside function bodies
+//------------------------------------===//
+
+static std::string srcText(Sema &S, const Expr *E) {
+  const SourceManager &SM = S.getSourceManager();
+  SourceRange R = E->getSourceRange();
+  if (R.isValid()) {
+    // Inside a macro argument (a contract in _Pre(...)) the argument's own
+    // text, not the whole expansion.
+    CharSourceRange CR = Lexer::makeFileCharRange(
+        CharSourceRange::getTokenRange(R), SM, S.getLangOpts());
+    if (CR.isInvalid())
+      CR = CharSourceRange::getTokenRange(
+          SM.getExpansionRange(R.getBegin()).getBegin(),
+          SM.getExpansionRange(R.getEnd()).getEnd());
+    StringRef T = Lexer::getSourceText(CR, SM, S.getLangOpts());
+    if (!T.empty() && T.size() < 80)
+      return T.str();
+  }
+  std::string Out;
+  llvm::raw_string_ostream OS(Out);
+  E->printPretty(OS, nullptr, S.getASTContext().getPrintingPolicy());
+  return Out;
+}
+
+bool clang::checkSafeCContractAttr(Sema &S, Decl *D, SafeCContractKind K,
+                                   Expr *Cond) {
+  CondReader R(S.getASTContext(), K, D);
+  CCond C;
+  int Which = int(K);
+  if (!R.read(Cond, C)) {
+    const Expr *Bad = R.Bad ? R.Bad : Cond;
+    switch (R.Err) {
+    case CErr::Shape:
+      S.SafeCDiag(Bad->getExprLoc(), "contract-shape") << Which;
+      break;
+    case CErr::Type:
+      S.SafeCDiag(Bad->getExprLoc(), "contract-type") << srcText(S, Bad);
+      break;
+    case CErr::BitField:
+    case CErr::Volatile:
+      S.SafeCDiag(Bad->getExprLoc(), "contract-field")
+          << srcText(S, Bad) << (R.Err == CErr::Volatile ? 1 : 0);
+      break;
+    case CErr::Big:
+      S.SafeCDiag(Bad->getExprLoc(), "contract-big") << srcText(S, Bad);
+      break;
+    case CErr::Unused:
+      S.SafeCDiag(Bad->getExprLoc(), "contract-unused") << Which;
+      break;
+    default:
+      S.SafeCDiag(Bad->getExprLoc(), "contract-cond")
+          << srcText(S, Bad) << Which;
+      break;
+    }
+    return false;
+  }
+  if (const auto *FD = dyn_cast<FunctionDecl>(D)) {
+    bool UsesResult = llvm::any_of(C, [](const CCmp &Cmp) {
+      return Cmp.uses(CLeaf{CLeaf::Result, 0, nullptr});
+    });
+    if (UsesResult && !FD->getReturnType()->isIntegralOrEnumerationType()) {
+      S.SafeCDiag(Cond->getExprLoc(), "contract-return-type") << FD;
+      return false;
+    }
+    // Only Safe C code calls a function, and only directly: main is called
+    // by the system.
+    if (K == SafeCContractKind::Pre && FD->isMain()) {
+      S.SafeCDiag(Cond->getExprLoc(), "contract-main");
+      return false;
+    }
+  }
+  return true;
+}
+
+template <typename A>
+static void checkRedeclOf(Sema &S, const FunctionDecl *FD,
+                          const FunctionDecl *First, SafeCContractKind K) {
+  auto Own = FD->specific_attrs<A>();
+  if (Own.empty())
+    return;
+  const ASTContext &Ctx = S.getASTContext();
+  CCond Mine, Theirs;
+  if (!readContracts<A>(Ctx, K, FD, Mine) ||
+      !readContracts<A>(Ctx, K, First, Theirs))
+    return;
+  SourceLocation Loc = (*Own.begin())->getLocation();
+  if (Theirs.empty()) {
+    S.SafeCDiag(Loc, "contract-redecl") << FD << int(K);
+    return;
+  }
+  bool Same = Mine.size() == Theirs.size();
+  for (unsigned I = 0; Same && I < Mine.size(); ++I)
+    Same = Mine[I].Atoms == Theirs[I].Atoms;
+  if (!Same)
+    S.SafeCDiag(Loc, "contract-differs") << int(K) << FD;
+}
+
+void clang::checkSafeCContractRedecl(Sema &S, const FunctionDecl *FD) {
+  const FunctionDecl *First = FD->getFirstDecl();
+  if (First == FD)
+    return;
+  checkRedeclOf<SafeCPreAttr>(S, FD, First, SafeCContractKind::Pre);
+  checkRedeclOf<SafeCPostAttr>(S, FD, First, SafeCContractKind::Post);
+}
+
+const RecordDecl *clang::safeCInvariantIn(const ASTContext &Ctx, QualType T) {
+  while (true) {
+    if (const ArrayType *AT = Ctx.getAsArrayType(T))
+      T = AT->getElementType();
+    else if (const auto *At = T->getAs<AtomicType>())
+      T = At->getValueType();
+    else
+      break;
+  }
+  const RecordDecl *RD = T->getAsRecordDecl();
+  RD = RD ? RD->getDefinition() : nullptr;
+  if (!RD)
+    return nullptr;
+  if (RD->hasAttr<SafeCInvariantAttr>())
+    return RD;
+  for (const FieldDecl *F : RD->fields())
+    if (const RecordDecl *In = safeCInvariantIn(Ctx, F->getType()))
+      return In;
+  return nullptr;
+}
+
+const RecordDecl *clang::safeCInvariantZeroFails(const ASTContext &Ctx,
+                                                 QualType T) {
+  while (true) {
+    if (const ArrayType *AT = Ctx.getAsArrayType(T))
+      T = AT->getElementType();
+    else if (const auto *At = T->getAs<AtomicType>())
+      T = At->getValueType();
+    else
+      break;
+  }
+  const RecordDecl *RD = T->getAsRecordDecl();
+  RD = RD ? RD->getDefinition() : nullptr;
+  if (!RD || !safeCInvariantIn(Ctx, T))
+    return nullptr;
+  // A union starts as its first member, zero.
+  if (RD->hasAttr<SafeCInvariantAttr>() && !zeroSatisfies(invariantOf(Ctx, RD)))
+    return RD;
+  for (const FieldDecl *F : RD->fields()) {
+    if (const RecordDecl *In = safeCInvariantZeroFails(Ctx, F->getType()))
+      return In;
+    if (RD->isUnion())
+      break;
+  }
+  return nullptr;
+}
+
+bool clang::checkSafeCInvariantZero(Sema &S, SourceLocation Loc, QualType T) {
+  const ASTContext &Ctx = S.getASTContext();
+  const RecordDecl *RD = safeCInvariantZeroFails(Ctx, T);
+  if (!RD)
+    return true;
+  const CCmp *Bad = nullptr;
+  CCond C = invariantOf(Ctx, RD);
+  for (const CCmp &Cmp : C)
+    if (!zeroSatisfies(CCond{Cmp}))
+      Bad = &Cmp;
+  S.SafeCDiag(Loc, "invariant-zero")
+      << Ctx.getCanonicalTagType(RD)
+      << (Bad && Bad->Src ? srcText(S, Bad->Src) : std::string("?"));
+  if (Bad && Bad->Src)
+    S.SafeCDiag(Bad->Src->getExprLoc(), "invariant-note");
+  return false;
+}
+
+bool clang::safeCIsInvariantField(const ASTContext &Ctx, const FieldDecl *FD) {
+  CLeaf L;
+  L.K = CLeaf::Field;
+  L.FD = FD;
+  return llvm::any_of(invariantOf(Ctx, FD->getParent()),
+                      [&](const CCmp &C) { return C.uses(L); });
+}
+
+void clang::noteSafeCInvariantBytes(Sema &S, SourceLocation Loc, QualType T) {
+  if (const RecordDecl *RD = safeCInvariantIn(S.getASTContext(), T))
+    S.SafeCDiag(Loc, "invariant-note-bytes")
+        << S.getASTContext().getCanonicalTagType(RD);
+}
+
+void clang::checkSafeCInvariantGlobal(Sema &S, const VarDecl *VD,
+                                      bool EndOfTU) {
+  if (!VD->hasGlobalStorage() ||
+      S.getSourceManager().isInSystemHeader(VD->getLocation()) ||
+      !safeCInvariantIn(S.getASTContext(), VD->getType()))
+    return;
+  if (VD->isFileVarDecl() && !VD->getInit()) {
+    // Zero, unless some declaration of it has an initializer.
+    if (!EndOfTU || VD != VD->getCanonicalDecl() || VD->getAnyInitializer() ||
+        VD->hasDefinition() == VarDecl::DeclarationOnly)
+      return;
+  } else if (EndOfTU) {
+    return;
+  }
+  Analyzer(S, VD, nullptr).checkGlobal(VD);
 }
