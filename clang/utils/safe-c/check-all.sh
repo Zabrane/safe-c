@@ -26,6 +26,8 @@ GATES=(
   "races|bash clang/utils/safe-c/races/check.sh"
   "std|bash safe-c-std/tests/run.sh"
   "lean|bash safe-c-lean/check.sh"
+  # Safe C++: every bad/ program rejected, good/ compiles, trap/ builds and traps.
+  "cxx|CXX=$B/bin/clang++ bash clang/utils/safe-cxx/spike/run.sh"
 )
 
 want=" $* "

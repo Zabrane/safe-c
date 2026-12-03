@@ -92,7 +92,7 @@ jobs:
       # The same gates as clang/utils/safe-c/check-all.sh locally; lean runs in its own job.
       - name: Gates
         if: runner.os == 'macOS'
-        run: SAFEC=$PWD/build/bin/clang clang/utils/safe-c/check-all.sh lit headers libc misuse docs corpus holes cve ports types std races
+        run: SAFEC=$PWD/build/bin/clang clang/utils/safe-c/check-all.sh lit headers libc misuse docs corpus holes cve ports types std races cxx
 
       - name: Ownership checker is built in
         run: |
@@ -106,6 +106,8 @@ jobs:
           cp -L build/bin/clang $D/bin/clang
           ln -s clang $D/bin/clang-safe-c
           cp clang/utils/safe-c/safecc $D/bin/safecc
+          ln -s clang $D/bin/clang++
+          cp clang/utils/safe-cxx/safec++ $D/bin/safec++
           mkdir -p $D/share/safe-c-std
           cp safe-c-std/*.h $D/share/safe-c-std/
           mkdir -p $D/share/safe-c-types
@@ -138,6 +140,21 @@ jobs:
           set +e; ./overflow 2>/dev/null; rc=$?; set -e
           [ $rc = 133 ] || [ $rc = 132 ] || { echo "try/overflow.c exited $rc, not a bounds trap"; exit 1; }
 
+      # safec++ as a user gets it: rejects a reference kept across push_back, and builds and runs a
+      # program. macOS only: building needs libc++, which the Linux runner does not have.
+      - name: Packaged safec++ works
+        if: runner.os == 'macOS'
+        run: |
+          D=safe-c-${{ matrix.name }}
+          ! $D/bin/safec++ -fsyntax-only clang/utils/safe-cxx/spike/bad/b01-push-back.cpp 2>err.txt ||
+            { echo 'safec++ accepted a reference kept across push_back'; exit 1; }
+          grep -q "is later invalidated" err.txt || { cat err.txt; echo 'safec++ gave the wrong error'; exit 1; }
+          $D/bin/safec++ clang/utils/safe-c/smoke/hello.cpp -o hello_cpp && [ "$(./hello_cpp)" = "hello, safe c++" ] ||
+            { echo 'safec++ did not build hello.cpp'; exit 1; }
+          $D/bin/safec++ clang/utils/safe-cxx/spike/trap/t01-index.cpp -o t01
+          set +e; ./t01 2>/dev/null; rc=$?; set -e
+          [ $rc = 133 ] || [ $rc = 132 ] || { echo "t01-index.cpp exited $rc, not a bounds trap"; exit 1; }
+
       - uses: actions/upload-artifact@v4
         with:
           name: safe-c-${{ matrix.name }}
@@ -150,5 +167,5 @@ jobs:
         run: |
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
             gh release create "$GITHUB_REF_NAME" --prerelease --title "Safe C $GITHUB_REF_NAME" \
-              --notes "Prebuilt Safe C compiler (preview). Unpack and run bin/clang -fsafe-c."
+              --notes "Prebuilt Safe C and Safe C++ compiler. Unpack and run bin/safecc (C) or bin/safec++ (C++), or install with: brew install safe-c-project/tap/safe-c"
           gh release upload "$GITHUB_REF_NAME" safe-c-${{ matrix.name }}.tar.gz --clobber

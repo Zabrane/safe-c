@@ -42,9 +42,11 @@ mkdir -p "$(dirname "$home")"
 mv "$tmp/safe-c-$plat" "$home"
 mkdir -p "$bindir"
 ln -sf "$home/bin/safecc" "$bindir/safecc"
+# Packages before 0.4 have no safec++.
+[ -e "$home/bin/safec++" ] && ln -sf "$home/bin/safec++" "$bindir/safec++"
 
 echo "safe-c: installed $("$home/bin/clang" --version | head -1)"
 case ":$PATH:" in
-  *":$bindir:"*) echo "safe-c: try it: safecc hello.c" ;;
+  *":$bindir:"*) echo "safe-c: try it: safecc hello.c, or safec++ hello.cpp" ;;
   *) echo "safe-c: add $bindir to PATH, then: safecc hello.c" ;;
 esac
