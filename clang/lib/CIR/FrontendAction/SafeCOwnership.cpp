@@ -3251,9 +3251,10 @@ void FunctionCheck::ret(cir::ReturnOp Op) {
         Value Root = rootOf(*S, *B);
         if (FirstBorrow < 0 || Root != Fn.getArgument(FirstBorrow))
           return fail("a borrow may only be returned from inside the first "
-                      "parameter that is not '_Owned'; if the caller frees it, "
-                      "mark the result '_Owned'; if it is a literal or a "
-                      "global, '_Static'");
+                      "parameter that is not '_Owned'; put the parameter it "
+                      "borrows from first, or return an index into it; if "
+                      "the caller frees it, mark the result '_Owned'; if it "
+                      "is a literal or a global, '_Static'");
       }
     }
     if (Failed())

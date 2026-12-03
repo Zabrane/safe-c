@@ -236,7 +236,8 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "a lock's fields are used only by its lock and unlock functions (marked "
      "'__unsafe'); a write here races with every thread that takes the lock"},
     {"guard-not-shared", false,
-     "%0 is guarded by a lock each thread has its own copy of, or that is not a "
+     "%0 is guarded by a lock each thread has its own copy of, or that is not "
+     "a "
      "global, so holding it keeps no other thread out; guard it with a global "
      "lock"},
     {"global-shared", false,
@@ -326,10 +327,10 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "a count behind a pointer can be changed through another name; pass the "
      "count by value and return the new one"},
     {"take-shared-count", false,
-     "the count of %0 is also the count of another pointer, which '_Take' would "
+     "the count of %0 is also the count of another pointer, which '_Take' "
+     "would "
      "change; give each its own count"},
-    {"main-count", false,
-     "the only count 'main' is given is 'argc'"},
+    {"main-count", false, "the only count 'main' is given is 'argc'"},
     {"printf-format", false,
      "the format is a string literal, so that what it prints can be checked; "
      "write it in the call ('\"%%s\"' prints a string)"},
@@ -454,12 +455,23 @@ const SafeCDiagInfo SafeCDiagTable[] = {
     {"attr-not-in-safe-c", false,
      "Safe C has no rules for the attribute '%0', which may change what the "
      "compiler believes; remove it"},
+    {"void-cast-fix", true,
+     "keep the typed pointer instead of 'void *', or convert in a small "
+     "function marked '__unsafe' that does only the cast (see 'void * "
+     "callbacks' in adoption.md)"},
+    {"void-param-holds-pointers", false,
+     "%0 holds pointers, and passing it as 'void *' lets %1 write any bytes "
+     "into it, which can forge a pointer; pass a struct without pointers, "
+     "give the parameter its real type, or convert in a small function marked "
+     "'__unsafe' that does only the cast (see 'void * callbacks' in "
+     "adoption.md)"},
     {"partial-pointer", false,
      "%0 holds pointers, so it is copied or cleared only whole: the size must "
      "be 'n * sizeof' of it"},
     {"const-end", false,
      "%0 would set a pointer that can write to text that must not change; pass "
-     "NULL for the end, and use 'str_int' (text.h) to know where a number ends"},
+     "NULL for the end, and use 'str_int' (text.h) to know where a number "
+     "ends"},
     {"library-field", false,
      "the fields of %0 belong to the library; use its functions"},
     {"atomic-cast", false,
@@ -479,19 +491,22 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "runs (as 'getopt' and 'optind' are used before threads start)"},
     {"atomic-init", false,
      "'atomic_init' is not an atomic operation, so another thread's atomic "
-     "access races with it; assign it ('x = 0;' is atomic) or use 'atomic_store'"},
+     "access races with it; assign it ('x = 0;' is atomic) or use "
+     "'atomic_store'"},
     {"sync-copy", false,
      "%0 holds an '_Atomic' or a lock, and copying, assigning or clearing it "
      "whole touches them without the atomic operations or the lock; use its "
      "fields one by one with atomic operations"},
     {"guarded-released", false,
      "%0 is guarded by a lock that %1 gives back, so %1 could use this pointer "
-     "after unlocking; pass a copy of the value, or keep the lock in the caller"},
+     "after unlocking; pass a copy of the value, or keep the lock in the "
+     "caller"},
     {"lock-init", false,
      "%0 is a lock, and a lock that is not initialized may lock nothing; "
      "initialize it, as in '= MUTEX_INIT'"},
     {"guarded-result", false,
-     "%0 is guarded by a lock, and this call returns a pointer that may be into "
+     "%0 is guarded by a lock, and this call returns a pointer that may be "
+     "into "
      "it, which could be used after the lock is given back; read what you need "
      "under the lock, or pass it to a function that returns a number"},
     {"guarded-address", false,
