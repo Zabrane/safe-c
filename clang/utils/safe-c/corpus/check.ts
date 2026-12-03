@@ -7,13 +7,15 @@
 //   bun clang/utils/safe-c/corpus/check.ts            check (SAFEC= another compiler)
 //   bun clang/utils/safe-c/corpus/check.ts --update   rewrite verdicts.txt after the check passes
 //   bun clang/utils/safe-c/corpus/check.ts --only=core/holes/x.c   one program
-//   bun clang/utils/safe-c/corpus/check.ts --glibc=SYSROOT          the same programs against glibc's headers
-//     (aarch64-linux-gnu, SYSROOT/usr/include from Ubuntu's libc6-dev and linux-libc-dev): every program
-//     rejected here must be rejected there too. glibc's headers carry no bounds annotations, so a rule that
-//     leans on Apple's headers is a hole on Linux (issues 6 and 7). Nothing runs, so there is no ASan step.
+//   bun clang/utils/safe-c/corpus/check.ts --libc=glibc|musl|picolibc   the same programs against that libc's headers
+//     (aarch64, from Ubuntu's packages, fetched by ../libc-headers.sh), at -O0 and -O2: every program rejected on
+//     macOS must be rejected there too, and the count accepted on macOS but refused there may only go down
+//     (refused.txt). These libcs' headers carry no bounds annotations, so a rule that leans on Apple's headers is a
+//     hole there (issues 6 and 7). A program using a header or function the libc lacks is not counted either way.
+//     Nothing runs, so there is no ASan step.
 //   bun clang/utils/safe-c/corpus/check.ts --linux   on Linux, natively: the same rule, and each program accepted here
 //     but rejected on macOS is run (the plain build under ASan, the Safe C build at -O0 and -O2): a memory error the
-//     Safe C build does not stop is a hole; any other must be listed in glibc-accepted.txt. --audit judges every
+//     Safe C build does not stop is a hole; any other must be listed in libc-accepted.txt. --audit judges every
 //     accepted program the same way.
 import { readFileSync, writeFileSync, mkdtempSync, mkdirSync, readdirSync } from "fs";
 import { join, dirname } from "path";
@@ -30,7 +32,7 @@ const arg = (k: string) => process.argv.find((a) => a.startsWith(`--${k}`))?.spl
 // Bundles: "//// name" starts each program.
 const dir = mkdtempSync(join(tmpdir(), "corpus-"));
 const progs: string[] = [];
-for (const b of readdirSync(here).filter((f) => f.endsWith(".txt") && !["verdicts.txt", "accepted.txt", "glibc-accepted.txt", "glibc-refused.txt"].includes(f))) {
+for (const b of readdirSync(here).filter((f) => f.endsWith(".txt") && !["verdicts.txt", "accepted.txt", "libc-accepted.txt", "refused.txt"].includes(f))) {
   const corpus = b.replace(/\.txt$/, "");
   for (const part of readFileSync(join(here, b), "utf8").split(/^\/\/\/\/ /m).slice(1)) {
     const nl = part.indexOf("\n"), name = `${corpus}/${part.slice(0, nl)}`;
@@ -42,18 +44,30 @@ for (const b of readdirSync(here).filter((f) => f.endsWith(".txt") && !["verdict
 }
 const only = arg("only");
 const todo = only ? progs.filter((p) => p === only) : progs;
-const glibc = arg("glibc");
+const libc = arg("libc");
 const linux = arg("linux") !== undefined;
-if (linux && darwin) { console.log("--linux runs on Linux; on macOS use --glibc=SYSROOT"); process.exit(1); }
-const target = glibc ? ["-target", "aarch64-linux-gnu", "--sysroot", glibc] : sys;
+if (linux && darwin) { console.log("--linux runs on Linux; on macOS use --libc=glibc"); process.exit(1); }
+let target = sys;
+if (libc !== undefined) {
+  const h = Bun.spawnSync(["bash", join(here, "../libc-headers.sh"), libc]);
+  if (h.exitCode !== 0) { console.log(h.stderr.toString()); process.exit(1); }
+  const d = h.stdout.toString().trim();
+  target = ["-target", "aarch64-linux-gnu", ...(libc === "glibc" ? ["--sysroot", d] : ["-nostdlibinc", "-isystem", d])];
+}
+// Off macOS: the libc judged against macOS's verdicts.
+const here_ = libc ?? (linux ? "linux" : undefined);
+const glibc = libc; // the libc mode (any libc, not only glibc)
 
-// MIXED (off macOS): accepted at one optimization level and refused at the other.
-type V = "ACCEPT" | "REJECT" | "CRASH" | "MIXED";
+// MIXED (off macOS): accepted at one optimization level and refused at the other. ABSENT: the program uses a header
+// or function this libc does not have (sockets on picolibc, macOS's own functions), so it says nothing about Safe C.
+type V = "ACCEPT" | "REJECT" | "CRASH" | "MIXED" | "ABSENT";
 async function verdict(name: string, opt = "-O0"): Promise<V> {
   const p = Bun.spawn([cc, "-fsafe-c", "-w", opt, ...target, "-I", std, "-fsyntax-only", join(dir, name)], { stdout: "ignore", stderr: "pipe" });
   const err = await new Response(p.stderr).text();
   const code = await p.exited;
   if (p.signalCode || /Assertion|PLEASE submit|UNREACHABLE/.test(err)) return "CRASH";
+  if (code !== 0 && here_ && /^[^\n]*error: (.* file not found|call to undeclared function|#error|"|unknown type name '__)/m.test(err.split("\n").find((l) => l.includes("error:")) ?? ""))
+    return "ABSENT";
   return code === 0 ? "ACCEPT" : "REJECT";
 }
 // glibc's headers change with optimization (inline stdio, fortify), and once refused every <stdio.h> program
@@ -66,16 +80,18 @@ await Promise.all(Array.from({ length: cpus().length }, async () => {
     const n = todo[next++];
     const vs = [];
     for (const o of levels) vs.push(await verdict(n, o));
-    got.set(n, vs.includes("CRASH") ? "CRASH" : vs.includes("ACCEPT") ? (vs.every((v) => v === "ACCEPT") ? "ACCEPT" : "MIXED" as V) : "REJECT");
+    got.set(n, vs.includes("CRASH") ? "CRASH" : vs.includes("ABSENT") ? "ABSENT" : vs.includes("ACCEPT") ? (vs.every((v) => v === "ACCEPT") ? "ACCEPT" : "MIXED" as V) : "REJECT");
   }
 }));
-// Off macOS: accepted on macOS and refused here (some level) is a program a Linux user cannot build. The count
-// may only go down; glibc-refused.txt holds today's count.
+// Off macOS: accepted on macOS and refused here (some level) is a program a user of this libc cannot build. The
+// count may only go down; refused.txt holds each libc's ceiling ("glibc 7").
 function refusedHere(): number {
-  const n = todo.filter((p) => was.get(p) === "ACCEPT" && got.get(p) !== "ACCEPT" && got.get(p) !== "CRASH");
-  const limit = Number(read("glibc-refused.txt").match(/^(\d+)/m)?.[1] ?? "0");
-  console.log(`accepted on macOS, refused here at -O0 or -O2: ${n.length} (limit ${limit}, glibc-refused.txt)`);
-  for (const p of n.slice(0, 40)) console.log(`  ${got.get(p)} ${p}`);
+  const n = todo.filter((p) => was.get(p) === "ACCEPT" && ["REJECT", "MIXED"].includes(got.get(p)!));
+  const limit = Number(read("refused.txt").match(new RegExp(`^${here_} (\\d+)`, "m"))?.[1] ?? "0");
+  const absent = todo.filter((p) => got.get(p) === "ABSENT").length;
+  console.log(`${here_}: accepted on macOS, refused here at -O0 or -O2: ${n.length} (limit ${limit}, refused.txt); ${absent} use what this libc lacks`);
+  if (n.length < limit) console.log(`  lower the ${here_} line in refused.txt to ${n.length}`);
+  for (const p of n) console.log(`  ${got.get(p)} ${p}`);
   return n.length > limit ? 1 : 0;
 }
 
@@ -87,13 +103,13 @@ const was = parse("verdicts.txt"), allowed = parse("accepted.txt");
 if (glibc !== undefined) {
   // A program accepted.txt signs off is judged on macOS; its reason may not hold on glibc, but that is
   // for a maintainer to judge, so it is listed, not failed.
-  // glibc-accepted.txt: accepted on glibc only, each with a maintainer's reason (as accepted.txt is for macOS).
-  const glibcOk = parse("glibc-accepted.txt");
+  // libc-accepted.txt: accepted on glibc only, each with a maintainer's reason (as accepted.txt is for macOS).
+  const glibcOk = parse("libc-accepted.txt");
   const open = todo.filter((n) => was.get(n) === "REJECT" && !allowed.has(n) && !glibcOk.has(n) && ["ACCEPT", "MIXED"].includes(got.get(n)!));
   const signed = todo.filter((n) => was.get(n) === "REJECT" && allowed.has(n) && got.get(n) === "ACCEPT");
-  if (signed.length) console.log(`glibc: also accepted, signed off on macOS (check the reason holds on glibc): ${signed.join(" ")}`);
+  if (signed.length) console.log(`${here_}: also accepted, signed off on macOS (check the reason holds here): ${signed.join(" ")}`);
   const crashed = todo.filter((n) => got.get(n) === "CRASH");
-  console.log(`glibc: ${todo.length} programs, ${open.length} rejected on macOS but accepted on glibc, ${crashed.length} crashes`);
+  console.log(`${here_}: ${todo.length} programs, ${open.length} rejected on macOS but accepted here, ${crashed.length} crashes`);
   for (const n of [...open, ...crashed].slice(0, 200)) console.log(`  ${got.get(n)} ${n}`);
   const fp = refusedHere();
   process.exit(open.length || crashed.length || fp ? 1 : 0);
@@ -157,7 +173,7 @@ const pool = async <T,>(xs: string[], f: (x: string) => Promise<T>) => {
 };
 
 if (linux) {
-  const glibcOk = parse("glibc-accepted.txt");
+  const glibcOk = parse("libc-accepted.txt");
   const onlyHere = todo.filter((n) => was.get(n) === "REJECT" && ["ACCEPT", "MIXED"].includes(got.get(n)!));
   const judgedL = await pool(onlyHere, asan);
   const holesL = onlyHere.filter((n) => judgedL.get(n)).map((n) => `${n}: ${judgedL.get(n)}`);
@@ -171,7 +187,7 @@ if (linux) {
   const showL = (t: string, xs: string[]) => xs.length && console.log(`${t} (${xs.length}):\n  ${xs.slice(0, 50).join("\n  ")}`);
   showL("HOLE: accepted on Linux, ASan finds a memory error, and the Safe C build does not stop it", holesL);
   showL("HOLE (audit): accepted on both, ASan finds a memory error, and the Safe C build does not stop it", auditL);
-  showL("accepted on Linux only, no memory error found: list each in glibc-accepted.txt with a reason", unsigned);
+  showL("accepted on Linux only, no memory error found: list each in libc-accepted.txt with a reason", unsigned);
   showL("CRASH", crashedL);
   process.exit(holesL.length + auditL.length + unsigned.length + crashedL.length + refusedHere() ? 1 : 0);
 }

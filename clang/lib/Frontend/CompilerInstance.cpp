@@ -904,6 +904,17 @@ void CompilerInstance::createSema(TranslationUnitKind TUKind,
     TheSema->APINotes.setImportedModuleAPINotesLoader(
         [this](const Module &M) { return getModuleAPINotesFromPCM(*this, M); });
 
+  // Safe C off Apple: a C library's headers say nothing about sizes, so the
+  // contracts Safe C relies on (fgets writes at most n bytes) come from one
+  // API notes file keyed by function name, which fits any libc. Apple's SDK
+  // states them itself.
+  if (getLangOpts().SafeC && !getTarget().getTriple().isOSDarwin()) {
+    SmallString<128> P(getHeaderSearchOpts().ResourceDir);
+    llvm::sys::path::append(P, "include", "safec-libc.apinotes");
+    if (auto F = getFileManager().getOptionalFileRef(P))
+      TheSema->APINotes.loadSystemAPINotes(*F);
+  }
+
   // If we're building a module and are supposed to load API notes,
   // notify the API notes manager.
   if (auto currentModule = getPreprocessor().getCurrentModule()) {

@@ -5043,10 +5043,75 @@ static StringRef safeCLibcName(const FunctionDecl *FD) {
   return N;
 }
 
-/// Safe C: a libc function, declared in a system header under /usr/include/
-/// (a directory the build marks with -isystem is not libc), and otherwise only
-/// in types files. glibc's declaration comes after safec.h's restatement, so
-/// the first declaration is not always the system header's (issue 5).
+/// Safe C: libc functions never called from Safe C code.
+static const llvm::StringSet<> &safeCNeverCalled() {
+  static const llvm::StringSet<> Never = {
+      "setvbuf", "setbuf", "setbuffer", "setlinebuf", "setenv", "putenv",
+      "unsetenv", "munmap", "mmap", "strtok", "strtok_r", "strsep",
+      // nfds says how many bits of each fd_set to read and write; an
+      // fd_set holds FD_SETSIZE (corpus i053 on glibc: select(5000, &f)).
+      "select", "pselect", "strfmon", "strfmon_l", "poll", "vm_deallocate",
+      "mach_vm_deallocate", "vm_protect", "mach_vm_protect", "vm_map",
+      "mach_vm_map", "vm_remap", "vm_write", "mach_vm_write", "getline",
+      "getdelim", "vsprintf"};
+  return Never;
+}
+
+/// Safe C: libc functions trusted only because the declaration ties each
+/// buffer (-1: the result) to its size, as Apple's does and safec.h's and
+/// safec-libc.apinotes do elsewhere; a libc whose header does not is refused
+/// rather than believed (issue 6: snprintf(b, 64) into char b[4] on glibc).
+static const llvm::StringMap<llvm::SmallVector<int, 2>> &safeCSized() {
+  static const llvm::StringMap<llvm::SmallVector<int, 2>> Sized = {
+      {"malloc", {-1}},    {"calloc", {-1}},        {"realloc", {-1}},
+      {"reallocf", {-1}},  {"aligned_alloc", {-1}}, {"memcpy", {0, 1}},
+      {"memmove", {0, 1}}, {"memset", {0}},         {"memcmp", {0, 1}},
+      {"memchr", {0}},     {"bzero", {0}},          {"bcopy", {0, 1}},
+      {"snprintf", {0}},   {"vsnprintf", {0}},      {"strndup", {0}},
+      {"fgets", {0}},      {"fread", {0}},          {"fwrite", {0}}};
+  return Sized;
+}
+
+/// Safe C: a function by one of those names in any system header: a libc
+/// outside /usr/include/ is still held to them.
+static bool isSafeCListedLibcName(Sema &S, const FunctionDecl *FD) {
+  if (!FD->getIdentifier())
+    return false;
+  StringRef N = FD->getName();
+  if (!safeCNeverCalled().contains(N) && !safeCSized().count(N))
+    return false;
+  return llvm::any_of(FD->redecls(), [&](const FunctionDecl *R) {
+    return !R->isImplicit() &&
+           S.getSourceManager().isInSystemHeader(R->getLocation());
+  });
+}
+
+/// Safe C: a header of the C library: under /usr/include/, or by its name a
+/// C or POSIX standard header wherever it is (picolibc's under lib/picolibc/,
+/// a vendor toolchain's wherever -isystem says). A project's own library in an
+/// -isystem directory has headers of its own names, and contracts of its own.
+static bool isSafeCLibcHeader(StringRef Path) {
+  if (Path.contains("/usr/include/"))
+    return true;
+  static const llvm::StringSet<> Standard = {
+      "assert.h",    "complex.h",     "ctype.h",  "errno.h",    "fenv.h",
+      "float.h",     "inttypes.h",    "iso646.h", "limits.h",   "locale.h",
+      "math.h",      "setjmp.h",      "signal.h", "stdalign.h", "stdarg.h",
+      "stdatomic.h", "stdbool.h",     "stddef.h", "stdint.h",   "stdio.h",
+      "stdlib.h",    "stdnoreturn.h", "string.h", "strings.h",  "tgmath.h",
+      "threads.h",   "time.h",        "uchar.h",  "wchar.h",    "wctype.h",
+      "unistd.h",    "fcntl.h",       "dirent.h", "pthread.h",  "sched.h",
+      "poll.h",      "termios.h",     "glob.h",   "fnmatch.h",  "regex.h",
+      "dlfcn.h",     "pwd.h",         "grp.h",    "netdb.h",    "spawn.h",
+      "syslog.h",    "utime.h",       "libgen.h", "iconv.h",    "langinfo.h",
+      "search.h",    "wordexp.h",     "malloc.h", "alloca.h",   "memory.h"};
+  return Standard.contains(llvm::sys::path::filename(Path));
+}
+
+/// Safe C: a libc function, declared in a libc header (isSafeCLibcHeader), and
+/// otherwise only in types files. glibc's declaration comes after safec.h's
+/// restatement, so the first declaration is not always the system header's
+/// (issue 5).
 static bool isSafeCLibcDecl(Sema &S, const FunctionDecl *FD) {
   SourceManager &SM = S.getSourceManager();
   bool InLibc = false;
@@ -5054,8 +5119,8 @@ static bool isSafeCLibcDecl(Sema &S, const FunctionDecl *FD) {
     if (R->isImplicit()) // the compiler's own declaration of a builtin
       continue;
     if (SM.isInSystemHeader(R->getLocation())) {
-      InLibc |= SM.getFilename(SM.getSpellingLoc(R->getLocation()))
-                    .contains("/usr/include/");
+      InLibc |= isSafeCLibcHeader(
+          SM.getFilename(SM.getSpellingLoc(R->getLocation())));
       continue;
     }
     if (!llvm::any_of(R->specific_attrs<AnnotateAttr>(),
@@ -5109,7 +5174,8 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
   if (!FD->hasAttr<UnavailableAttr>() &&
       (!FD->getBuiltinID() || !FD->getIdentifier() ||
        !FD->getName().starts_with("__")))
-    if (FD->isExternC() && isSafeCLibcDecl(S, FD)) {
+    if (FD->isExternC() &&
+        (isSafeCLibcDecl(S, FD) || isSafeCListedLibcName(S, FD))) {
       static const llvm::StringSet<> Checked = {
           "malloc", "calloc", "realloc", "reallocf", "free", "aligned_alloc",
           "memcpy", "memmove", "memset", "memcmp", "memchr", "bzero", "bcopy",
@@ -5127,15 +5193,7 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
           "fileno", "remove", "rename", "tmpfile", "system", "getenv",
           "strerror", "modf", "frexp", "va_copy", "strftime", "localtime_r",
           "gmtime_r", "mktime", "timegm"};
-      static const llvm::StringSet<> Never = {
-          "setvbuf", "setbuf", "setbuffer", "setlinebuf", "setenv", "putenv",
-          "unsetenv", "munmap", "mmap", "strtok", "strtok_r", "strsep",
-          // nfds says how many bits of each fd_set to read and write; an
-          // fd_set holds FD_SETSIZE (corpus i053 on glibc: select(5000, &f)).
-          "select", "pselect", "strfmon", "strfmon_l", "poll", "vm_deallocate",
-          "mach_vm_deallocate", "vm_protect", "mach_vm_protect", "vm_map",
-          "mach_vm_map", "vm_remap", "vm_write", "mach_vm_write", "getline",
-          "getdelim", "vsprintf"};
+
       // strerror writes the text of an unknown error into one buffer all
       // threads share, a race inside libc that TSan cannot see (blind thread
       // round 16, o13).
@@ -5143,20 +5201,9 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
         S.SafeCDiag(TheCall->getExprLoc(), "strerror-shared");
         return;
       }
-      bool Bad = Never.contains(FD->getName());
-      // Of the Checked list, these are trusted only because the declaration
-      // ties each buffer (-1: the result) to its size, as Apple's does and
-      // safec.h's restatement does on glibc; a libc whose header does not, and
-      // that safec.h does not cover, is refused rather than believed (issue
-      // 6: snprintf(b, 64) into char b[4] on glibc).
-      static const llvm::StringMap<llvm::SmallVector<int, 2>> Sized = {
-          {"malloc", {-1}},    {"calloc", {-1}},        {"realloc", {-1}},
-          {"reallocf", {-1}},  {"aligned_alloc", {-1}}, {"memcpy", {0, 1}},
-          {"memmove", {0, 1}}, {"memset", {0}},         {"memcmp", {0, 1}},
-          {"memchr", {0}},     {"bzero", {0}},          {"bcopy", {0, 1}},
-          {"snprintf", {0}},   {"vsnprintf", {0}},      {"strndup", {0}},
-          {"fgets", {0}},      {"fread", {0}},          {"fwrite", {0}}};
-      if (auto It = Sized.find(FD->getName()); It != Sized.end())
+      bool Bad = safeCNeverCalled().contains(FD->getName());
+
+      if (auto It = safeCSized().find(FD->getName()); It != safeCSized().end())
         for (int I : It->second) {
           QualType T = I < 0 ? FD->getReturnType()
                        : unsigned(I) < FD->getNumParams()
@@ -5199,9 +5246,23 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
                                    return A->getAnnotation() == "safec_types";
                                  }))
             continue;
-          // A handle: opaque, or made only by the library (FILE, DIR).
-          if (RD && (!RD->getDefinition() ||
-                     llvm::is_contained({"__sFILE", "_IO_FILE"}, RD->getName())))
+          // A handle: opaque, or made only by the library (FILE, DIR). FILE
+          // by its typedef: each libc names the struct its own way (__sFILE,
+          // _IO_FILE, picolibc's __file).
+          auto IsFileTypedef = [](QualType T) {
+            for (;;) {
+              const auto *TT = T->getAs<TypedefType>();
+              if (!TT)
+                return false;
+              if (TT->getDecl()->getName() == "FILE")
+                return true;
+              T = TT->desugar();
+            }
+          };
+          if (RD &&
+              (!RD->getDefinition() ||
+               llvm::is_contained({"__sFILE", "_IO_FILE"}, RD->getName()) ||
+               IsFileTypedef(Pointee)))
             continue;
           if (T->isSinglePointerType() && !Pointee->isVoidType() &&
               !Pointee->isCharType() &&

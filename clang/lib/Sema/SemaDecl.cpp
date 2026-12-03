@@ -4424,11 +4424,12 @@ static bool mergeFunctionDeclTerminatedByAttribute(FunctionDecl *New,
   };
   // Safe C: a types file's declaration is the function's contract, and
   // safec.h (a types file the driver includes first) comes before the libc
-  // header on glibc, whose declaration then gives its pointers the defaults.
+  // header on glibc, whose declaration then gives its pointers the defaults,
+  // as does a program's own redeclaration ('char *getenv(const char *)'). A
+  // terminated pointer is only stricter than the plain one it replaces.
   const bool OldIsSafeCContract =
       Self.getLangOpts().SafeC &&
-      Self.getPreprocessor().isSafeCTypesFile(Old->getLocation()) &&
-      Self.getSourceManager().isInSystemHeader(New->getLocation());
+      Self.getPreprocessor().isSafeCTypesFile(Old->getLocation());
 
   std::function<QualType(QualType, QualType, QualType, QualType)>
       mergeTerminatedByAttributes = [&](QualType NewTy, QualType OldTy,

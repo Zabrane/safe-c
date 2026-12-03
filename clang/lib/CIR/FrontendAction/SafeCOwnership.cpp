@@ -52,11 +52,13 @@ StringRef tableCloser(StringRef N) {
       .Default("");
 }
 
-
-/// The name written in C: macOS renames some symbols ("\01_open$NOCANCEL").
+/// The name written in C: macOS renames some symbols ("\01_open$NOCANCEL"),
+/// and glibc others by C standard ("__isoc99_sscanf", "__isoc23_strtol").
 StringRef cName(StringRef N) {
   if (N.consume_front("\01"))
     N.consume_front("_");
+  if (!N.consume_front("__isoc99_"))
+    N.consume_front("__isoc23_");
   return N.split('$').first;
 }
 

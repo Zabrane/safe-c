@@ -10152,7 +10152,7 @@ REJECT spatial/p/w8/h082.c
 ACCEPT spatial/p/w8/h083.c
 ACCEPT spatial/p/w8/h084.c
 ACCEPT spatial/p/w8/h085.c
-REJECT spatial/p/w8/h086.c
+ACCEPT spatial/p/w8/h086.c
 ACCEPT spatial/p/w8/h087.c
 REJECT spatial/p/w8/h088.c
 REJECT spatial/p/w8/h089.c

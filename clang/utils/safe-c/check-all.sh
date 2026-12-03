@@ -17,7 +17,10 @@ GATES=(
   "docs|bun clang/utils/safe-c/gen-readme.ts --check && bun clang/utils/safe-c/docs-check.ts"
   "corpus|bun clang/utils/safe-c/corpus/check.ts"
   # The same programs against glibc's headers, which say nothing about sizes (issues 5 to 7).
-  "glibc|bun clang/utils/safe-c/corpus/check.ts --glibc=\$(bash clang/utils/safe-c/glibc-sysroot.sh)"
+  # The corpus against libcs whose headers say nothing about sizes, by Ubuntu's packages (libc-headers.sh).
+  "glibc|bun clang/utils/safe-c/corpus/check.ts --libc=glibc"
+  "musl|bun clang/utils/safe-c/corpus/check.ts --libc=musl"
+  "picolibc|bun clang/utils/safe-c/corpus/check.ts --libc=picolibc"
   # On Linux, natively: what glibc accepts and macOS rejects, and every accepted program, run under ASan.
   "linux|bun clang/utils/safe-c/corpus/check.ts --linux --audit"
   "holes|bash clang/utils/safe-c/holes/check.sh"
@@ -42,7 +45,7 @@ for g in "${GATES[@]}"; do
   name=${g%%|*}; cmd=${g#*|}
   [ $# -gt 0 ] && [[ "$want" != *" $name "* ]] && continue
   # With no names: the gates for this platform. The others are listed, so a skipped gate is never silent.
-  if [ $# = 0 ] && { [ "$(uname)" = Darwin ] && [ "$name" = linux ] || [ "$(uname)" != Darwin ] && [[ " $LINUX_GATES " != *" $name "* ]]; }; then
+  if [ $# = 0 ] && { { [ "$(uname)" = Darwin ] && [ "$name" = linux ]; } || { [ "$(uname)" != Darwin ] && [[ " $LINUX_GATES " != *" $name "* ]]; }; }; then
     printf '%-8s %-6s %6s  %s\n' "$name" skip - "not on $(uname)"; continue
   fi
   t0=$(date +%s)

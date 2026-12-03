@@ -9101,11 +9101,26 @@ ExprResult InitializationSequence::Perform(Sema &S,
               dyn_cast_or_null<FunctionDecl>(PVD->getDeclContext());
           const auto *PT = Step->Type->getAs<PointerType>();
           QualType Pointee = PT ? PT->getPointeeType() : QualType();
+          // A length is unsigned, or a size_t (ssize_t... any *size_t
+          // typedef); a signed int mode or flag is not (access, open). Wrongly
+          // taking a signed length for a flag only adds the terminator check.
+          auto IsLength = [](const ParmVarDecl *P) {
+            QualType T = P->getType();
+            if (!T->isIntegerType())
+              return false;
+            for (QualType U = T;;) {
+              if (const auto *TT = U->getAs<TypedefType>()) {
+                if (TT->getDecl()->getName().ends_with("size_t"))
+                  return true;
+                U = TT->desugar();
+                continue;
+              }
+              break;
+            }
+            return T->isUnsignedIntegerType();
+          };
           bool NoLength =
-              Callee && llvm::none_of(Callee->parameters(),
-                                      [](const ParmVarDecl *P) {
-                                        return P->getType()->isIntegerType();
-                                      });
+              Callee && llvm::none_of(Callee->parameters(), IsLength);
           // Only an unannotated (single) parameter, and only for calls
           // from checked code: a parameter that carries its own bounds
           // already has them, and system headers' calls are trusted.

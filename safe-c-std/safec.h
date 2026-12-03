@@ -148,9 +148,9 @@ __attribute__((__pure__)) int strcmp(const char *__null_terminated,
 __attribute__((__pure__)) int strncmp(const char *__null_terminated,
                                       const char *__null_terminated,
                                       __safec_size_t);
-__attribute__((__pure__)) char *strchr(const char *__null_terminated, int);
-__attribute__((__pure__)) char *strrchr(const char *__null_terminated, int);
-__attribute__((__pure__)) char *strstr(const char *__null_terminated,
+__attribute__((__pure__)) char *__null_terminated strchr(const char *__null_terminated, int);
+__attribute__((__pure__)) char *__null_terminated strrchr(const char *__null_terminated, int);
+__attribute__((__pure__)) char *__null_terminated strstr(const char *__null_terminated,
                                        const char *__null_terminated);
 char *strcpy(char *, const char *__null_terminated);
 char *strcat(char *, const char *__null_terminated);
@@ -159,17 +159,22 @@ int puts(const char *__null_terminated);
 int atoi(const char *__null_terminated);
 long atol(const char *__null_terminated);
 double atof(const char *__null_terminated);
-char *getenv(const char *__null_terminated);
+char *__null_terminated getenv(const char *__null_terminated);
 #ifndef __APPLE__
-/* The functions Safe C trusts because the header ties each buffer to its size
-   (checkSafeCLibraryCall's sized list). glibc's and musl's headers do not, so
-   without these a size larger than the buffer went unchecked (issue 6). The
-   annotations are Apple's (_LIBC_COUNT, _LIBC_SIZE, _LIBC_CSTR). FILE is
-   'struct _IO_FILE' in both glibc and musl. */
+/* A libc other than Apple's does not say how much memory its functions use.
+   The sizes of their parameters come from safec-libc.apinotes (next to this
+   file), keyed by function name so they fit any libc; these declarations give
+   the results' sizes, and use only size_t, so they fit any libc too (issue 6).
+   The annotations are Apple's (_LIBC_COUNT, _LIBC_SIZE, _LIBC_CSTR). */
 /* glibc's <ctype.h> macros index a table pointer that has no bounds
    ('(*__ctype_b_loc())[c]'); this glibc switch makes isspace() and the rest
    plain calls (issue 5). */
 #define __NO_CTYPE 1
+/* picolibc's (and newlib's) indexes a table the same way; its small ctype
+   compares ranges instead. */
+#ifndef _PICOLIBC_CTYPE_SMALL
+#define _PICOLIBC_CTYPE_SMALL 1
+#endif
 /* With optimization glibc adds inline versions of getc, putc and others
    (<bits/stdio.h>) that step FILE's unbounded buffer pointers, so every
    program using <stdio.h> was refused at -O2. Without them it calls the
@@ -177,8 +182,6 @@ char *getenv(const char *__null_terminated);
 #ifndef __NO_INLINE__
 #define __NO_INLINE__ 1
 #endif
-__safec_size_t strnlen(const char *__counted_by(__n) __s, __safec_size_t __n);
-struct _IO_FILE;
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wbuiltin-requires-header"
 void *__sized_by_or_null(__size) malloc(__safec_size_t __size);
@@ -188,32 +191,29 @@ void *__sized_by_or_null(__size)
     realloc(void *__unsafe_indexable __ptr, __safec_size_t __size);
 void *__sized_by_or_null(__size)
     aligned_alloc(__safec_size_t __alignment, __safec_size_t __size);
-void *memcpy(void *__sized_by(__n) __dst, const void *__sized_by(__n) __src,
-             __safec_size_t __n);
-void *memmove(void *__sized_by(__len) __dst,
-              const void *__sized_by(__len) __src, __safec_size_t __len);
-void *memset(void *__sized_by(__len) __b, int __c, __safec_size_t __len);
-int memcmp(const void *__sized_by(__n) __s1, const void *__sized_by(__n) __s2,
-           __safec_size_t __n);
-void *memchr(const void *__sized_by(__n) __s, int __c, __safec_size_t __n);
-void bzero(void *__sized_by(__n) __s, __safec_size_t __n);
-void bcopy(const void *__sized_by(__n) __src, void *__sized_by(__n) __dst,
-           __safec_size_t __n);
 char *__null_terminated strndup(const char *__counted_by(__n) __s1,
                                 __safec_size_t __n);
-int snprintf(char *__counted_by(__size) __str, __safec_size_t __size,
-             const char *__null_terminated __format, ...);
-int vsnprintf(char *__counted_by(__size) __str, __safec_size_t __size,
-              const char *__null_terminated __format, __builtin_va_list);
-char *fgets(char *__counted_by(__size) __str, int __size,
-            struct _IO_FILE *__stream);
-__safec_size_t fread(void *__sized_by(__size *__nitems) __ptr,
-                     __safec_size_t __size, __safec_size_t __nitems,
-                     struct _IO_FILE *__stream);
-__safec_size_t fwrite(const void *__sized_by(__size *__nitems) __ptr,
-                      __safec_size_t __size, __safec_size_t __nitems,
-                      struct _IO_FILE *__stream);
-char *__null_terminated strerror(int __errnum);
+/* String parameters that are not const, so not strings by default. */
+int mkstemp(char *__null_terminated __template);
+/* Not compiler builtins, so printf-like only where the libc says so (glibc
+   does, musl does not); the format check is what checks their arguments. */
+int dprintf(int __fd, const char *__null_terminated __format, ...)
+    __attribute__((__format__(__printf__, 2, 3)));
+int vdprintf(int __fd, const char *__null_terminated __format,
+             __builtin_va_list __ap) __attribute__((__format__(__printf__, 2, 0)));
+/* The comparator is called with elements of the array, never null (Apple's
+   headers say so; glibc's comparator type is unannotated, which would make a
+   Safe C comparator, whose parameters are non-null, the wrong type). */
+void qsort(void *__sized_by(__n *__size) __base, __safec_size_t __n,
+           __safec_size_t __size,
+           int (*_Nonnull __cmp)(const void *_Nonnull, const void *_Nonnull));
+void *_Nullable bsearch(
+    const void *_Nonnull __key, const void *__sized_by(__n *__size) __base,
+    __safec_size_t __n, __safec_size_t __size,
+    int (*_Nonnull __cmp)(const void *_Nonnull, const void *_Nonnull));
+__safec_size_t wcstombs(char *__sized_by_or_null(__n) __dst,
+                        const __WCHAR_TYPE__ *__null_terminated __src,
+                        __safec_size_t __n);
 #pragma clang diagnostic pop
 #endif /* __APPLE__ */
 #endif
