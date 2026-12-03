@@ -324,3 +324,16 @@ int remove_view(struct str2 z) {
     return remove(z.p);
   return -1;
 }
+
+// '&a[i]' takes an address in what a points to, not a's own: a's bounds
+// stay known.
+struct pair2 { size_t at, len; };
+void fill_pair(size_t i, struct pair2 *out);
+void fill_all(size_t n) {
+  struct pair2 *_Nullable a = calloc(n, sizeof(struct pair2));
+  if (!a)
+    return;
+  for (size_t i = 0; i < n; i++)
+    fill_pair(i, &a[i]);
+  free(a);
+}

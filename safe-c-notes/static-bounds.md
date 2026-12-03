@@ -311,6 +311,9 @@ The value domain gained, for the same programs:
   struct whose address is never taken, with i proven within s.p's bounds,
   lets `s.p` be passed as a string. Any write to s (which could change the
   bounds) and the stores and calls above end it.
+- `&p[i]` for a pointer p no longer counts as taking p's address (it is an
+  address in what p points to), so p's ghosts stay tracked. An array base,
+  or anything not plainly a pointer variable, still marks its root.
 
 ### Suggestions in errors
 

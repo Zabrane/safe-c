@@ -782,12 +782,31 @@ public:
   }
 
 private:
+  /// B, a subscript's base, reads a pointer variable (not an array that
+  /// decays): what it points to is not the variable's storage.
+  static bool pointerVarBase(const Expr *B) {
+    while (true) {
+      B = B->IgnoreParenImpCasts();
+      if (const auto *OVE = dyn_cast<OpaqueValueExpr>(B);
+          OVE && OVE->getSourceExpr())
+        B = OVE->getSourceExpr();
+      else if (const auto *MSE = dyn_cast<MaterializeSequenceExpr>(B))
+        B = MSE->getWrappedExpr();
+      else
+        break;
+    }
+    const auto *DRE = dyn_cast<DeclRefExpr>(B);
+    return DRE && isa<VarDecl>(DRE->getDecl()) &&
+           DRE->getType()->isPointerType();
+  }
   void markAddressTaken(const Expr *E) {
     while (true) {
       E = E->IgnoreParenImpCasts();
       if (const auto *ME = dyn_cast<MemberExpr>(E); ME && !ME->isArrow())
         E = ME->getBase();
-      else if (const auto *ASE = dyn_cast<ArraySubscriptExpr>(E))
+      // '&p[i]' for a pointer p is an address in what p points to, not in p.
+      else if (const auto *ASE = dyn_cast<ArraySubscriptExpr>(E);
+               ASE && !pointerVarBase(ASE->getBase()))
         E = ASE->getBase();
       else
         break;

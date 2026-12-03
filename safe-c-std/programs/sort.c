@@ -60,15 +60,16 @@ static struct str line(const struct text *all, struct span s) {
 /* Merge sort: from[lo, hi) into to, both in order afterwards. */
 static void sort(struct span *__counted_by(n) from, struct span *__counted_by(n) to, size_t n,
                  size_t lo, size_t hi, const struct text *all, struct options o) {
-  if (hi - lo < 2)
+  if (lo > hi || hi > n || hi - lo < 2) /* never, from the call in output */
     return;
   size_t mid = lo + (hi - lo) / 2, i = lo, j = mid;
   sort(to, from, n, lo, mid, all, o);
   sort(to, from, n, mid, hi, all, o);
+  /* While k < hi one side has an element left; the checks say which. */
   for (size_t k = lo; k < hi; k++)
-    if (j == hi || (i < mid && compare(line(all, from[i]), line(all, from[j]), o) <= 0))
+    if (i < mid && (j >= hi || compare(line(all, from[i]), line(all, from[j]), o) <= 0))
       to[k] = from[i++];
-    else
+    else if (j < hi)
       to[k] = from[j++];
 }
 

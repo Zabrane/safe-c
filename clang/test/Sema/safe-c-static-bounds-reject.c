@@ -355,3 +355,15 @@ int remove_view_after_call(struct str3 z) {
   }
   return -1;
 }
+
+// One past the end.
+struct pair2 { size_t at, len; };
+void fill_pair(size_t i, struct pair2 *out);
+void fill_all_past(size_t n) {
+  struct pair2 *_Nullable a = calloc(n, sizeof(struct pair2));
+  if (!a)
+    return;
+  for (size_t i = 0; i <= n; i++)
+    fill_pair(i, &a[i]); // expected-error {{Safe C cannot prove '&a[i]' points to a whole element}} expected-note {{}}
+  free(a);
+}
