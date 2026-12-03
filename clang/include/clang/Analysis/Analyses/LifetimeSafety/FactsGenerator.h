@@ -195,6 +195,10 @@ private:
   // appended at the end of CurrentBlockFacts to ensure they appear after
   // ExpireFact entries.
   llvm::SmallVector<Fact *> EscapesInCurrentBlock;
+  // Safe C++: the begin()/end() calls range-for statements make on their
+  // range, when both are isSafeCXXRangeForAccessor. They do not invalidate the
+  // range (each other's iterators); calls in the loop body still do.
+  llvm::SmallPtrSet<const Expr *, 4> RangeForAccessorCalls;
   // Lifetime-extended temporaries, keyed by the variable they expire with.
   llvm::DenseMap<const ValueDecl *,
                  llvm::SmallVector<const MaterializeTemporaryExpr *, 1>>
