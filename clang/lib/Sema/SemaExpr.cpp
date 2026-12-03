@@ -14743,7 +14743,9 @@ static void emitBoundsSafetySinglePointerArithmeticError(Sema &S, Expr *Operand)
   Expr *declRef = nullptr;
   std::tie(decl, declRef) = shouldSuggestBoundsSafetyCountedBy(Operand);
 
-  if (!declRef) {
+  // A function name (`cos + n`) is not a pointer that could take the
+  // attribute.
+  if (!declRef || !declRef->getType()->isPointerType()) {
     // Didn't find a suitable a decl so emit error without suggesting the
     // attribute.
     S.Diag(Operand->getExprLoc(), diag::err_bounds_safety_single_pointer_arithmetic)
@@ -14755,7 +14757,6 @@ static void emitBoundsSafetySinglePointerArithmeticError(Sema &S, Expr *Operand)
   }
 
   // Emit error suggesting the attribute.
-  assert(declRef->getType()->isPointerType());
   auto qualifiedName = decl->getQualifiedNameAsString();
   S.Diag(Operand->getExprLoc(), diag::err_bounds_safety_single_pointer_arithmetic)
       << Operand << /* %2 */ 1 << qualifiedName << Operand->getSourceRange();
