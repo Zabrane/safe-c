@@ -264,8 +264,8 @@ The order, the four levels a file goes through and the tooling: [adoption](safe-
 
 ## Performance
 
-Every number compares the same code built by the same compiler with and without `-fsafe-c` (or `-fsafe-cxx`), on
-macOS arm64, so it shows only what Safe C adds.
+Safe C is mostly compile-time checks, which cost nothing at run time. The only run-time cost is bounds checks the
+compiler cannot prove away, and traps on a few kinds of undefined behavior.
 
 **Run time.**
 
@@ -303,7 +303,8 @@ milliseconds per file. Safe C++ adds 3% to 10%, since its checks run on the synt
 | json11 (C++) | 1.08x (0.77 to 0.83 s) | 1.03x (0.44 to 0.46 s) |
 | argparse (C++) | 1.10x (1.85 to 2.04 s) | 1.06x (0.66 to 0.70 s) |
 
-zlib and lz4 are ported with ownership off, so their compile times leave out the ownership checker. Measured
+zlib and lz4 are ported with ownership off, so their compile times leave out the ownership checker. Every number compares the
+same code built by the same compiler with and without `-fsafe-c` (or `-fsafe-cxx`), on macOS arm64. Measured
 2026-12-02, mean of 5 runs, with a release build of the compiler that has assertions on. Run-time numbers and how each
 port got there: each port's `PORT.md` in [safe-c-notes/ports](safe-c-notes/ports).
 
