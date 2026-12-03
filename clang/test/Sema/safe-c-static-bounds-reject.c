@@ -162,3 +162,48 @@ int unknown_bounds(void) {
   return *somewhere(); // expected-error {{Safe C cannot prove '*somewhere()' is in bounds: it does not know the bounds of 'somewhere()' here}} \
                           expected-note {{Safe C knows the bounds of arrays}}
 }
+
+// Near misses for derived variables: one past the end, and a guard whose
+// derived variable moved (len++) or died (len = m) before the access.
+void tail_fill_past(char *__counted_by(cap) p, size_t cap, size_t len, size_t n) {
+  if (len > cap || n > cap - len)
+    return;
+  libc_fill(p + len + 1, 0, n); // expected-error {{Safe C cannot prove the buffer passed to the C library function 'libc_fill' holds as much as the size or count passed with it}} \
+                                   expected-note {{compare the size or count with the buffer's before the call}}
+}
+void tail_fill_moved(char *__counted_by(cap) p, size_t cap, size_t len, size_t n) {
+  if (len > cap || n > cap - len)
+    return;
+  len++;
+  libc_fill(p + len, 0, n); // expected-error {{Safe C cannot prove the buffer passed to the C library function 'libc_fill' holds as much as the size or count passed with it}} \
+                                   expected-note {{compare the size or count with the buffer's before the call}}
+}
+void tail_fill_killed(char *__counted_by(cap) p, size_t cap, size_t len, size_t n, size_t m) {
+  if (len > cap || n > cap - len || m < len)
+    return;
+  len = m;
+  libc_fill(p + len, 0, n); // expected-error {{Safe C cannot prove the buffer passed to the C library function 'libc_fill' holds as much as the size or count passed with it}} \
+                                   expected-note {{compare the size or count with the buffer's before the call}}
+}
+struct sv2 { const char *__counted_by(len) p; size_t len; };
+struct sv2 tail_one_more(struct sv2 s, size_t from) {
+  if (from > s.len)
+    return s;
+  struct sv2 r = {s.p + from, s.len - from + 1}; // expected-error {{Safe C cannot prove the pointer assigned here holds as many elements as its count says}} \
+                                                    expected-note {{assign a count}}
+  return r;
+}
+int at_end(int argc, const int *__counted_by(argc) argv, int i) {
+  if (i < 0 || argc - i != 0)
+    return 0;
+  return argv[i]; // expected-error {{Safe C cannot prove 'i < argc' for 'argv[i]' ('argv' holds 'argc' elements)}} \
+                     expected-note {{check it}}
+}
+struct grow2 { size_t cap, len; } _Invariant(len <= cap); // expected-note {{the invariant is written here}}
+void shrink_cap(struct grow2 *v) {
+  if (v->len > 1000)
+    return;
+  size_t cap = v->len / 2 + 8;
+  v->cap = cap; // expected-error {{Safe C cannot prove 'v->len <= cap' after this write to 'v->cap', as the invariant of 'struct grow2' requires}} \
+                   expected-note {{}}
+}

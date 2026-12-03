@@ -44,6 +44,7 @@
 #include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/raw_ostream.h"
 #include <functional>
+#include <map>
 #include <optional>
 #include <set>
 
@@ -120,6 +121,13 @@ struct State {
   /// Local pointers whose ghost offset and count are known, with the bytes one
   /// ghost step stands for.
   llvm::DenseMap<const VarDecl *, int64_t> Unit;
+  /// For each variable, the derived variables that read it, with its
+  /// coefficient there (Analyzer::derived). Every change to a variable goes
+  /// through kill or shift, which carry it to them, so a fact on a derived
+  /// variable is always a fact on the sum it stands for.
+  using DepMap =
+      llvm::DenseMap<VarId, llvm::SmallVector<std::pair<VarId, int64_t>, 2>>;
+  const DepMap *Deps = nullptr;
 
   static uint64_t key(VarId X, VarId Y) { return (uint64_t(X) << 32) | Y; }
   static VarId fst(uint64_t K) { return VarId(K >> 32); }
@@ -176,6 +184,10 @@ struct State {
         Del.push_back(K);
     for (uint64_t K : Del)
       D.erase(K);
+    if (Deps)
+      if (auto It = Deps->find(X); It != Deps->end())
+        for (auto [Dv, C] : It->second)
+          kill(Dv);
   }
   /// x becomes x + k.
   void shift(VarId X, int64_t K) {
@@ -198,6 +210,10 @@ struct State {
       D.erase(Key);
     for (auto [Key, R] : New)
       D[Key] = R;
+    if (Deps)
+      if (auto It = Deps->find(X); It != Deps->end())
+        for (auto [Dv, C] : It->second)
+          shift(Dv, C * K);
   }
   std::optional<int64_t> ub(VarId X) const { return get(X, Zero); }
   std::optional<int64_t> lb(VarId X) const {
@@ -970,6 +986,254 @@ private:
     UsedTemps.clear();
   }
 
+  //===--- Derived variables
+  //-----------------------------------------------===//
+  //
+  // A derived variable stands for X + CY * Y (CY is 1 or -1) of the current
+  // values of two others, as mathematical integers. It lets the difference
+  // constraints hold a relation among three values: 'n <= cap - len' is
+  // 'n - D <= 0' with D = cap - len, and 'len + n <= cap' is found again by
+  // putting D back. State::kill and State::shift carry every change of X or
+  // Y to D, so its facts stay true.
+
+  struct DerivedInfo {
+    VarId X, Y;
+    int64_t CY;
+  };
+  llvm::DenseMap<VarId, DerivedInfo> DerivedOf;
+  std::map<std::tuple<VarId, VarId, int64_t>, VarId> DerivedVars;
+  State::DepMap Deps;
+  /// Variables assignments use to hold the value stored while the target
+  /// (and so whatever reads it) is killed.
+  VarId Scratch[2] = {Zero, Zero};
+
+  VarId derived(VarId X, VarId Y, int64_t CY) {
+    if (CY > 0 && Y < X)
+      std::swap(X, Y);
+    auto [It, New] = DerivedVars.try_emplace({X, Y, CY}, Zero);
+    if (New) {
+      It->second = newVar(QualType());
+      DerivedOf[It->second] = {X, Y, CY};
+      Deps[X].push_back({It->second, 1});
+      Deps[Y].push_back({It->second, CY});
+    }
+    return It->second;
+  }
+  bool dependsOn(VarId V, VarId X) const {
+    if (V == X)
+      return true;
+    auto It = DerivedOf.find(V);
+    return It != DerivedOf.end() &&
+           (dependsOn(It->second.X, X) || dependsOn(It->second.Y, X));
+  }
+  /// A + B, through a derived variable when both are variables of one scale.
+  Term add(Term A, Term B) {
+    Term T = addTerms(A, B);
+    if (T.Known || !A.Known || !B.Known || A.V == Zero || B.V == Zero ||
+        A.S != B.S || A.V == B.V)
+      return T;
+    int64_t C;
+    if (addOv(A.C, B.C, C))
+      return {};
+    return {true, derived(A.V, B.V, 1), A.S, C};
+  }
+  /// A - B, likewise.
+  Term sub(Term A, Term B) {
+    if (!A.Known || !B.Known)
+      return {};
+    if (B.isConst())
+      return addTerms(A, Term::cst(-B.C));
+    int64_t C;
+    if (addOv(A.C, -B.C, C))
+      return {};
+    if (A.V == B.V && A.S == B.S)
+      return Term::cst(C);
+    if (A.V == Zero || A.S != B.S)
+      return {};
+    return {true, derived(A.V, B.V, -1), A.S, C};
+  }
+
+  /// A linear form sum(c * v) + C over variables.
+  struct Lin {
+    llvm::SmallVector<std::pair<VarId, int64_t>, 4> T;
+    int64_t C = 0;
+    int64_t coef(VarId V) const {
+      for (auto [X, K] : T)
+        if (X == V)
+          return K;
+      return 0;
+    }
+  };
+  bool linVar(Lin &L, VarId V, int64_t K, bool Expand, unsigned Depth = 0) {
+    if (Expand && Depth < 4)
+      if (auto It = DerivedOf.find(V); It != DerivedOf.end()) {
+        int64_t KY;
+        return linVar(L, It->second.X, K, Expand, Depth + 1) &&
+               !mulOv(K, It->second.CY, KY) &&
+               linVar(L, It->second.Y, KY, Expand, Depth + 1);
+      }
+    for (unsigned I = 0; I < L.T.size(); ++I)
+      if (L.T[I].first == V) {
+        if (addOv(L.T[I].second, K, L.T[I].second))
+          return false;
+        if (L.T[I].second == 0)
+          L.T.erase(L.T.begin() + I);
+        return true;
+      }
+    L.T.push_back({V, K});
+    return true;
+  }
+  /// L += K * T.
+  bool linAdd(Lin &L, Term T, int64_t K, bool Expand) {
+    int64_t C, S;
+    if (!T.Known || mulOv(T.C, K, C) || addOv(L.C, C, L.C))
+      return false;
+    if (T.V == Zero)
+      return true;
+    return !mulOv(T.S, K, S) && linVar(L, T.V, S, Expand);
+  }
+  /// The largest value of K * V, from its constant bounds.
+  std::optional<int64_t> maxOf(VarId V, int64_t K) {
+    auto B = K > 0 ? St->ub(V) : St->lb(V);
+    int64_t R;
+    if (!B || mulOv(*B, K, R))
+      return std::nullopt;
+    return R;
+  }
+  /// L <= 0 follows from the facts.
+  bool proveLin(const Lin &L, unsigned Depth = 0) {
+    if (L.T.empty())
+      return L.C <= 0;
+    if (L.T.size() == 2) {
+      auto [X, A] = L.T[0];
+      auto [Y, B] = L.T[1];
+      // k * (x - y) + C <= 0.
+      if (A == -B) {
+        if (A < 0)
+          std::swap(X, Y);
+        int64_t K = A < 0 ? -A : A, R;
+        if (auto D = St->get(X, Y);
+            D && !mulOv(*D, K, R) && !addOv(R, L.C, R) && R <= 0)
+          return true;
+      }
+      // k * D + C <= 0, D a derived variable for these two.
+      for (auto [Dv, KX] : Deps.lookup(L.T[0].first)) {
+        const DerivedInfo &I = DerivedOf.find(Dv)->second;
+        VarId Other = I.X == L.T[0].first ? I.Y : I.X;
+        if (Other != L.T[1].first || I.X == I.Y)
+          continue;
+        int64_t KD = L.coef(I.X), KY;
+        if (mulOv(KD, I.CY, KY) || KY != L.coef(I.Y))
+          continue;
+        if (auto M = maxOf(Dv, KD); M && !addOv(*M, L.C, KY) && KY <= 0)
+          return true;
+      }
+    }
+    // Through constant bounds.
+    int64_t Sum = L.C;
+    bool Bounded = true;
+    for (auto [V, K] : L.T) {
+      auto M = maxOf(V, K);
+      if (!M || addOv(Sum, *M, Sum)) {
+        Bounded = false;
+        break;
+      }
+    }
+    if (Bounded && Sum <= 0)
+      return true;
+    // Put a derived variable back for two of the terms.
+    if (L.T.size() < 3 || Depth > 1)
+      return false;
+    for (auto [V, KV] : L.T)
+      for (auto [Dv, KDv] : Deps.lookup(V)) {
+        const DerivedInfo &I = DerivedOf.find(Dv)->second;
+        int64_t KX = L.coef(I.X), KY;
+        if (!KX || I.X == I.Y || mulOv(KX, I.CY, KY) || KY != L.coef(I.Y))
+          continue;
+        Lin R = L;
+        if (linVar(R, I.X, -KX, false) && linVar(R, I.Y, -KY, false) &&
+            linVar(R, Dv, KX, false) && proveLin(R, Depth + 1))
+          return true;
+      }
+    return false;
+  }
+  /// Records L <= 0, when it holds at most two variables.
+  void assertLin(const Lin &L) {
+    if (L.T.empty()) {
+      if (L.C > 0)
+        St->Live = false;
+      return;
+    }
+    if (L.T.size() == 1) {
+      auto [V, K] = L.T[0];
+      if (K > 0)
+        St->addLE(V, Zero, floorDiv(-L.C, K));
+      else
+        St->addLE(Zero, V, floorDiv(-L.C, -K));
+      return;
+    }
+    if (L.T.size() != 2)
+      return;
+    auto [X, A] = L.T[0];
+    auto [Y, B] = L.T[1];
+    if (A == -B) {
+      if (A < 0)
+        std::swap(X, Y), A = -A;
+      St->addLE(X, Y, floorDiv(-L.C, A));
+      return;
+    }
+    if (A == B) {
+      // k * (x + y) + C <= 0.
+      Lin R;
+      R.C = L.C;
+      R.T.push_back({derived(X, Y, 1), A});
+      return assertLin(R);
+    }
+    // Two scales, a * x + b * y + C <= 0: each variable's bound from the
+    // other's, and, with opposite signs, x - y bounded through one of them
+    // (a * x - m * y <= -C with a < m gives a * (x - y) <= (m - a) * y - C).
+    for (int Side = 0; Side < 2; ++Side) {
+      auto [V, K] = L.T[Side];
+      auto [W, KW] = L.T[1 - Side];
+      auto M = maxOf(W, -KW);
+      // K * V <= -C - KW * W <= -C + max(-KW * W).
+      int64_t R;
+      if (M && !addOv(-L.C, *M, R)) {
+        if (K > 0)
+          St->addLE(V, Zero, floorDiv(R, K));
+        else
+          St->addLE(Zero, V, floorDiv(R, -K));
+      }
+    }
+    if ((A > 0) == (B > 0))
+      return;
+    if (A < 0)
+      std::swap(X, Y), std::swap(A, B);
+    int64_t Mg = -B, Lo = std::min(A, Mg), R;
+    // Lo * (x - y) <= -C - (A - Lo) * x + (Mg - Lo) * y.
+    std::optional<int64_t> Rest =
+        A > Mg ? maxOf(X, -(A - Lo)) : maxOf(Y, Mg - Lo);
+    if (Rest && !addOv(-L.C, *Rest, R))
+      St->addLE(X, Y, floorDiv(R, Lo));
+  }
+  /// The value T, held in Scratch: what an assignment stores, kept while its
+  /// target (and every derived variable that reads it) is killed.
+  Term snapshot(Term T, unsigned I) {
+    if (!T.Known || T.V == Zero)
+      return T;
+    if (Scratch[I] == Zero)
+      Scratch[I] = newVar(QualType());
+    St->kill(Scratch[I]);
+    assertLE(Term::var(Scratch[I]), T, 0);
+    assertLE(T, Term::var(Scratch[I]), 0);
+    return Term::var(Scratch[I]);
+  }
+  void dropSnapshots() {
+    for (VarId V : Scratch)
+      if (V != Zero)
+        St->kill(V);
+  }
+
   //===--- Contracts
   //--------------------------------------------------------===//
 
@@ -1320,6 +1584,13 @@ private:
     if (Hi)
       St->addLE(V, Zero, *Hi);
   }
+  void addRangeTerm(Term TT, QualType Ty) {
+    auto [Lo, Hi] = typeRange(Ty);
+    if (Lo)
+      assertLE(Term::cst(*Lo), TT, 0);
+    if (Hi)
+      assertLE(TT, Term::cst(*Hi), 0);
+  }
   Term rangeTemp(const Expr *Key, QualType T) {
     VarId V = tempFor(Key, T);
     addRange(V, T);
@@ -1341,7 +1612,8 @@ private:
     // type is no wider.
     if (T.V == Zero || T.S != 1)
       return T.V == Zero || St->ub(T.V).has_value();
-    if (T.C <= 0 && typeMax(Vars[T.V].Ty) <= typeMax(Ty) &&
+    if (T.C <= 0 && !Vars[T.V].Ty.isNull() &&
+        typeMax(Vars[T.V].Ty) <= typeMax(Ty) &&
         isUnsignedOrSame(Vars[T.V].Ty, Ty))
       return true;
     if (St->ub(T.V))
@@ -1391,17 +1663,18 @@ private:
       if (!LL || !RL || addOv(*LL, *RL, Sum) || Sum < (TLo ? *TLo : -Big - 1))
         return rangeTemp(Key, Ty);
     }
-    VarId T = tempFor(Key, Ty);
-    addRange(T, Ty);
+    Term TT = add(L, R);
+    if (!TT.Known)
+      TT = Term::var(tempFor(Key, Ty));
+    addRangeTerm(TT, Ty);
     for (auto [X, Y, YL, YH] :
          {std::tuple(L, R, RL, RH), std::tuple(R, L, LL, LH)}) {
-      Term TT = Term::var(T);
       if (YL)
         assertLE(addTerms(X, Term::cst(*YL)), TT, 0);
       if (YH)
         assertLE(TT, addTerms(X, Term::cst(*YH)), 0);
     }
-    return Term::var(T);
+    return TT;
   }
   /// x - y (or c - y), which a term cannot hold: a temp t with t - x in
   /// -y's bounds (t itself, for a constant), when the difference cannot wrap.
@@ -1420,14 +1693,23 @@ private:
       if (!TLo && !Ty->isSignedIntegerOrEnumerationType())
         TLo = 0;
       int64_t D;
-      if (!LH || !RL || addOv(*LH, -*RL, D) || D > typeMax(Ty))
-        return rangeTemp(Key, Ty);
-      if (!LL || !RH || addOv(*LL, -*RH, D) || D < (TLo ? *TLo : -Big - 1))
+      // An unsigned difference of two values of its type is at most the
+      // first: it only has to be at least 0, which 'y <= x' says too.
+      bool HiOk = (!LH || !RL || addOv(*LH, -*RL, D) || D > typeMax(Ty))
+                      ? (!Ty->isSignedIntegerOrEnumerationType() ||
+                         (THi && proveLE(L, R, *THi)))
+                      : true;
+      bool LoOk =
+          (!LL || !RH || addOv(*LL, -*RH, D) || D < (TLo ? *TLo : -Big - 1))
+              ? TLo && proveLE(R, L, -*TLo)
+              : true;
+      if (!HiOk || !LoOk)
         return rangeTemp(Key, Ty);
     }
-    VarId T = tempFor(Key, Ty);
-    addRange(T, Ty);
-    Term TT = Term::var(T);
+    Term TT = sub(L, R);
+    if (!TT.Known || TT.V == Zero)
+      TT = Term::var(tempFor(Key, Ty));
+    addRangeTerm(TT, Ty);
     if (RH)
       assertLE(addTerms(L, Term::cst(-*RH)), TT, 0);
     if (RL)
@@ -1465,8 +1747,14 @@ private:
       St->addLE(Zero, B.V, floorDiv(R, B.S));
       return;
     }
-    if (A.S == B.S)
+    if (A.S == B.S && A.V != B.V) {
       St->addLE(A.V, B.V, floorDiv(R, A.S));
+      return;
+    }
+    Lin L;
+    if (linAdd(L, A, 1, false) && linAdd(L, B, -1, false) &&
+        !addOv(L.C, -K, L.C))
+      assertLin(L);
   }
   /// A <= B + K follows from the facts.
   bool proveLE(Term A, Term B, int64_t K) {
@@ -1483,19 +1771,23 @@ private:
       if (auto C = St->get(A.V, B.V); C && *C <= floorDiv(R, A.S))
         return true;
     // Through constant bounds: max(A.S*x) <= min(B.S*y) + R.
-    int64_t MaxA = 0, MinB = 0;
-    if (A.V != Zero) {
-      auto U = St->ub(A.V);
-      if (!U || mulOv(*U, A.S, MaxA))
-        return false;
+    int64_t MaxA = 0, MinB = 0, T;
+    std::optional<int64_t> U = A.V == Zero ? 0 : St->ub(A.V),
+                           L = B.V == Zero ? 0 : St->lb(B.V);
+    if (U && L && !mulOv(*U, A.V == Zero ? 1 : A.S, MaxA) &&
+        !mulOv(*L, B.V == Zero ? 1 : B.S, MinB) && !addOv(MinB, R, T) &&
+        MaxA <= T)
+      return true;
+    // A - B - K <= 0 as a linear form: as written (a derived variable read
+    // whole), then with derived variables expanded, so that one for another
+    // pair of the terms can be put back.
+    for (bool Expand : {false, true}) {
+      Lin F;
+      if (linAdd(F, A, 1, Expand) && linAdd(F, B, -1, Expand) &&
+          !addOv(F.C, -K, F.C) && proveLin(F))
+        return true;
     }
-    if (B.V != Zero) {
-      auto L = St->lb(B.V);
-      if (!L || mulOv(*L, B.S, MinB))
-        return false;
-    }
-    int64_t T;
-    return !addOv(MinB, R, T) && MaxA <= T;
+    return false;
   }
   void assertEq(VarId X, Term T) {
     assertLE(Term::var(X), T, 0);
@@ -1848,8 +2140,8 @@ private:
       if (!ASE->getBase()->getType()->isPointerTypeWithBounds())
         return P;
       P = evalPtr(ASE->getBase());
-      P.Off = addTerms(
-          P.Off, scaleTerm(evalInt(ASE->getIdx()), sizeOf(ASE->getType())));
+      P.Off =
+          add(P.Off, scaleTerm(evalInt(ASE->getIdx()), sizeOf(ASE->getType())));
       P.Known = P.Known && P.Off.Known;
       return P;
     }
@@ -2093,10 +2385,8 @@ private:
         const Expr *IntE = LPtr ? BO->getRHS() : BO->getLHS();
         P = evalPtr(PtrE);
         P.Root = nullptr;
-        Term I = evalInt(IntE);
-        if (BO->getOpcode() == BO_Sub)
-          I = negConst(I);
-        P.Off = addTerms(P.Off, scaleTerm(I, pointeeSize(PtrE->getType())));
+        Term I = scaleTerm(evalInt(IntE), pointeeSize(PtrE->getType()));
+        P.Off = BO->getOpcode() == BO_Sub ? sub(P.Off, I) : add(P.Off, I);
         P.Known = P.Known && P.Off.Known;
         return P;
       }
@@ -2135,11 +2425,7 @@ private:
     int64_t Es = pointeeSize(BO->getLHS()->getType());
     if (!RA || RA != RB || !Es || !A.Known || !B.Known)
       return rangeTemp(BO, BO->getType());
-    Term Diff;
-    if (B.isConst())
-      Diff = addTerms(A, Term::cst(-B.C));
-    else if (A.V == B.V && A.S == B.S)
-      Diff = Term::cst(A.C - B.C);
+    Term Diff = sub(A, B);
     // A constant difference has no scale to divide.
     if (!Diff.Known || (Diff.V != Zero && Diff.S % Es) || Diff.C % Es)
       return rangeTemp(BO, BO->getType());
@@ -2320,11 +2606,14 @@ private:
       St->shift(P, T.C);
       return;
     }
+    // The value stored was read before the store: held aside, it may read
+    // the paths the store kills.
+    T = snapshot(T, 0);
     killStore(Ty);
     St->kill(P);
-    if (T.Known && (T.V == Zero || (T.S == 1 && !Vars[T.V].Path)))
-      assertEq(P, T);
+    assertEq(P, T);
     addRange(P, Ty);
+    dropSnapshots();
   }
   std::optional<std::string> intPath(const Expr *L, const VarDecl *&Root) {
     L = L->IgnoreParens();
@@ -2338,10 +2627,12 @@ private:
       St->shift(X, T.C);
       return;
     }
+    if (T.Known && dependsOn(T.V, X))
+      T = snapshot(T, 0);
     St->kill(X);
-    if (T.Known && (T.S == 1 || T.V == Zero))
-      assertEq(X, T);
+    assertEq(X, T);
     addRange(X, Ty);
+    dropSnapshots();
   }
 
   void assignPtr(const VarDecl *VD, PtrVal P) {
@@ -2354,15 +2645,9 @@ private:
       St->shift(GO, P.Off.C / Old->second);
       return;
     }
-    St->kill(GO);
-    St->kill(GC);
-    St->Unit.erase(VD);
-    if (!P.Known || P.Null || P.Off.V == GO || P.Off.V == GC || P.Cnt.V == GO ||
-        P.Cnt.V == GC)
-      return;
     int64_t U = 0;
     for (int64_t Cand : {pointeeSize(VD->getType()), int64_t(1)}) {
-      if (Cand <= 0)
+      if (Cand <= 0 || !P.Known || P.Null)
         continue;
       auto Ok = [&](Term T) {
         return T.C % Cand == 0 && (T.V == Zero || T.S == Cand);
@@ -2372,14 +2657,29 @@ private:
         break;
       }
     }
-    if (!U)
-      return;
     auto Div = [&](Term T) {
       return T.V == Zero ? Term::cst(T.C / U) : Term::var(T.V, T.C / U);
     };
-    assertEq(GO, Div(P.Off));
-    assertEq(GC, Div(P.Cnt));
-    St->Unit[VD] = U;
+    // The new offset and count may read the old ones ('p = p + n'): hold
+    // them aside while the ghosts are killed.
+    Term Off, Cnt;
+    if (U) {
+      Off = Div(P.Off);
+      Cnt = Div(P.Cnt);
+      unsigned I = 0;
+      for (Term *T : {&Off, &Cnt})
+        if (dependsOn(T->V, GO) || dependsOn(T->V, GC))
+          *T = snapshot(*T, I++);
+    }
+    St->kill(GO);
+    St->kill(GC);
+    St->Unit.erase(VD);
+    if (U) {
+      assertEq(GO, Off);
+      assertEq(GC, Cnt);
+      St->Unit[VD] = U;
+    }
+    dropSnapshots();
   }
 
   const VarDecl *localDecl(const Expr *L) {
@@ -2452,10 +2752,9 @@ private:
         else if (BO->getOpcode() == BO_AddAssign ||
                  BO->getOpcode() == BO_SubAssign) {
           P = readPtrVar(VD);
-          Term I = evalInt(BO->getRHS());
-          if (BO->getOpcode() == BO_SubAssign)
-            I = negConst(I);
-          P.Off = addTerms(P.Off, scaleTerm(I, pointeeSize(VD->getType())));
+          Term I = scaleTerm(evalInt(BO->getRHS()), pointeeSize(VD->getType()));
+          P.Off =
+              BO->getOpcode() == BO_SubAssign ? sub(P.Off, I) : add(P.Off, I);
           P.Known = P.Known && P.Off.Known;
         }
         assignPtr(VD, P);
@@ -2552,7 +2851,7 @@ private:
     F.BoundsKnown = P.Known && !P.Null;
     if (!F.BoundsKnown)
       return false;
-    Term Pos = addTerms(P.Off, A);
+    Term Pos = add(P.Off, A);
     F.LowerFails = !proveLE(Term::cst(0), Pos, 0);
     F.UpperFails = !proveLE(Pos, P.Cnt, -Size);
     return !F.LowerFails && !F.UpperFails;
@@ -2784,6 +3083,7 @@ void Analyzer::run() {
   llvm::DenseMap<const CFGBlock *, State> In;
   State Entry;
   Entry.Live = true;
+  Entry.Deps = &Deps;
   St = &Entry;
   entryFacts();
   In[&G->getEntry()] = Entry;
@@ -2869,6 +3169,7 @@ void Analyzer::checkPostParams() {
 void Analyzer::checkGlobal(const VarDecl *VD) {
   State Live;
   Live.Live = true;
+  Live.Deps = &Deps;
   St = &Live;
   if (!VD->getInit()) {
     Failure F;

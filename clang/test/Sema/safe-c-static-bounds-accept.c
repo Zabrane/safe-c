@@ -171,3 +171,31 @@ int array_argument(void) {
   int a[3] = {1, 2, 3};
   return sum_n(a, 3) + sum_n(a, 2) + sum3(a);
 }
+
+// Three values: 'cap - len' and 's.len - from' are derived variables, so the
+// guard on one and the bounds of the other meet (G1, G10).
+void tail_fill(char *__counted_by(cap) p, size_t cap, size_t len, size_t n) {
+  if (len > cap || n > cap - len)
+    return;
+  libc_fill(p + len, 0, n);
+}
+struct sv tail(struct sv s, size_t from) {
+  if (from > s.len)
+    return s;
+  struct sv r = {s.p + from, s.len - from};
+  return r;
+}
+int two_before_end(int argc, const int *__counted_by(argc) argv, int i) {
+  if (i < 0 || argc - i != 2)
+    return 0;
+  return argv[i] + argv[i + 1];
+}
+
+// A multiple of a value is at least the value (G5).
+struct grow { size_t cap, len; } _Invariant(len <= cap);
+void grow_cap(struct grow *v) {
+  if (v->len > 1000)
+    return;
+  size_t cap = v->len * 2 + 8;
+  v->cap = cap;
+}
