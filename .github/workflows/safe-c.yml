@@ -1,6 +1,9 @@
 # Safe C: build the compiler on Linux and macOS, run its tests, and package a
 # prebuilt compiler (clang plus its headers, safec.h among them). Pushing a tag
 # safe-c-v* also attaches the packages to a GitHub release.
+#
+# Pull requests get the quick job only: the full build is hours on three runners. The full build and gates run when a
+# change lands on main, on tags, and on a pull request labelled full-ci (for a riskier change; adding the label starts it).
 name: Safe C
 
 on:
@@ -9,6 +12,7 @@ on:
     tags: ['safe-c-v*']
   pull_request:
     branches: [main, safe-c]
+    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
 
 # Only the newest push is worth a multi-hour build.
@@ -20,7 +24,28 @@ permissions:
   contents: write
 
 jobs:
+  # Checks that need no compiler. The Lean model runs here only when the pull request changes it.
+  quick:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: safec.h copies match
+        run: cmp clang/lib/Headers/safec.h safe-c-std/safec.h
+      - name: No whitespace errors in the change
+        run: git diff --check origin/${{ github.base_ref }}...HEAD
+      - name: Lean model (if changed)
+        run: |
+          git diff --name-only origin/${{ github.base_ref }}...HEAD | grep -q '^safe-c-lean/' || { echo 'safe-c-lean unchanged'; exit 0; }
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          export PATH=$HOME/.elan/bin:$PATH
+          bash safe-c-lean/check.sh
+
   lean:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -34,6 +59,7 @@ jobs:
           bash safe-c-lean/check.sh
 
   build:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
     strategy:
       fail-fast: false
       matrix:
