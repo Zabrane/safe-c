@@ -271,8 +271,8 @@ macOS arm64, so it shows only what Safe C adds.
 
 - **Everything but bounds: zero.** Ownership, borrows, use after free, double free, null and data races are checked
   at compile time and emit no code.
-- **Bounds the compiler proves: zero.** A check proven in range is removed (puff 1.00x, json11 0.97x, zlib inflate
-  0.96x to 0.99x).
+- **Bounds the compiler proves: zero.** A check proven in range is removed. Checks that stay but are cheap or off the
+  hot path cost little: puff 1.00x, json11 0.97x, zlib inflate 0.96x to 0.99x with every access checked.
 - **Bounds it cannot prove: it varies.** A check left in a hot loop costs the most. Measured so far: 0.92x to 0.67x of
   plain C's speed (up to 1.5x slower), with stb_image and parson the worst. A hot function can opt out with
   `__unsafe _No_bounds_checks`, which puts it on the audit list: lz4 goes from 0.58x to 1.02x with two such loops.
