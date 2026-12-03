@@ -5470,6 +5470,15 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
     }
     if (Kind == Copy)
       Kind = Read; // the destination is not the first argument
+    // A program's own function (a callback runner's 'void *user') is not a
+    // byte reader like fread; say what the 'void *' allows instead (issue 8).
+    if (Kind == Read && !FD->getBuiltinID() &&
+        !S.getSourceManager().isInSystemHeader(
+            S.getSourceManager().getSpellingLoc(FD->getLocation()))) {
+      S.SafeCDiag(TheCall->getArg(I)->getExprLoc(), "void-param-holds-pointers")
+          << Dest << FD << TheCall->getArg(I)->getSourceRange();
+      continue;
+    }
     S.Diag(TheCall->getArg(I)->getExprLoc(), diag::warn_safe_c_byte_write)
         << Kind << Dest << S.Context.VoidTy
         << TheCall->getArg(I)->getSourceRange();
