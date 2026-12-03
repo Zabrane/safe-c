@@ -1,6 +1,6 @@
 // strdup's result kept in an '_Owned' local that is not a string: the message
 // says to declare it one (usability round 2, 2026-11-30).
-// RUN: %clang -fsafe-c -fsyntax-only -Xclang -verify %s
+// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -fsyntax-only -Xclang -verify %s
 #include <stdlib.h>
 #include <string.h>
 int bad(void) {

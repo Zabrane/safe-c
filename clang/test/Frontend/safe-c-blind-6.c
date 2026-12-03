@@ -2,7 +2,7 @@
 // atomics through unchecked pointers, hand-written library declarations, vector
 // lanes, builtins that check their own arguments, terminators in function types.
 // REQUIRES: system-darwin
-// RUN: %clang -fsafe-c -fsyntax-only -Xclang -verify %s
+// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -fsyntax-only -Xclang -verify %s
 #include <fcntl.h>
 #include <mach/mach.h>
 #include <stdatomic.h>

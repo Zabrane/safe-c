@@ -1,7 +1,7 @@
 // Two fields of one struct own separate memory: changing one does not end what
 // is borrowed from the other. A pointer that is reassigned is another struct.
 // REQUIRES: system-darwin
-// RUN: %clang -fsafe-c -fsyntax-only -Xclang -verify %s
+// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -fsyntax-only -Xclang -verify %s
 #include <stdlib.h>
 struct box { int *_Owned _Nullable p; };
 struct two { struct box a, b; };

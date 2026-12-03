@@ -2,7 +2,7 @@
 // inference that makes 'char *s = terminated_ptr' terminated: an array has no
 // pointee type. Now bounds-safety's own rule for the conversion applies.
 // REQUIRES: system-darwin
-// RUN: %clang -fsafe-c -fsyntax-only -Xclang -verify %s
+// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -fsyntax-only -Xclang -verify %s
 struct s { char g[__null_terminated 4]; };
 
 int first(void) {

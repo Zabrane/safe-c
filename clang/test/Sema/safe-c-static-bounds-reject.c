@@ -1,0 +1,161 @@
+// Static bounds (the default under -fsafe-c): each kind of access the compiler
+// cannot prove in bounds is an error that says which check to write, and
+// nothing is inserted for it. -fsafe-c-bounds=runtime checks them at run time.
+// RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
+// RUN:   -fnullability-default=nonnull -include safec.h -triple aarch64-linux-gnu -isystem %S/Inputs -verify %s
+// RUN: %clang_cc1 -fsyntax-only -fsafe-c -fsafe-c-bounds=runtime -fbounds-safety \
+// RUN:   -fnullability-safety -fnullability-default=nonnull -include safec.h \
+// RUN:   -triple aarch64-linux-gnu -isystem %S/Inputs %s
+
+typedef __SIZE_TYPE__ size_t;
+int isalpha(int);
+void takes_one(int *p);
+void takes_counted(int *__counted_by(n) p, int n);
+int index_of(void);
+
+// First: after any Safe C error, bounds-safety builds no count-assignment checks
+// (nor errors) for the rest of the file.
+struct counted {
+  int len;
+  int *__counted_by(len) items;
+};
+void count_assignment(struct counted *c, int *__counted_by(n) p, int n) {
+  c->items = p; // expected-error {{Safe C cannot prove the pointer assigned here holds as many elements as its count says}} \
+                   expected-note {{assign a count the pointer is known to hold}}
+  c->len = n + 1;
+}
+
+int param_index(int i) {
+  int a[10] = {0};
+  return a[i]; // expected-error {{Safe C cannot prove '0 <= i && i < 10' for 'a[i]' ('a' holds 10 elements)}} \
+                  expected-note {{'i' is a parameter: check it in this function, for example: if (i < 0 || i >= 10) return -1; or have the caller pass '&a[i]' instead of 'a' and 'i'}}
+}
+
+int upper_only(void) {
+  int a[10] = {0};
+  for (int i = 0; i <= 10; i++)
+    a[i] = 1; // expected-error {{Safe C cannot prove 'i < 10' for 'a[i]'}} \
+                 expected-note {{check it before the access, for example: if (i >= 10) return -1;}}
+  return a[0];
+}
+
+int after_loop(void) {
+  int a[10] = {0};
+  int i;
+  for (i = 0; i < 10; i++)
+    a[i] = i;
+  return a[i]; // expected-error {{Safe C cannot prove 'i < 10' for 'a[i]'}} \
+                  expected-note {{check it}}
+}
+
+int unsigned_wrap(void) {
+  int a[10] = {0};
+  unsigned i = 0;
+  i--;
+  return a[i]; // expected-error {{Safe C cannot prove 'i < 10'}} expected-note {{check it}}
+}
+
+int negative_remainder(int x) {
+  int a[10] = {0};
+  return a[x % 10]; // expected-error {{Safe C cannot prove 'x % 10 >= 0'}} expected-note {{check it}}
+}
+
+int narrow_wrap(void) {
+  int a[128] = {0};
+  signed char c = 127;
+  c++;
+  return a[c]; // expected-error {{for 'a[c]'}} expected-note {{check it}}
+}
+
+struct buf {
+  size_t len;
+  char *__counted_by(len) data;
+};
+void touch(struct buf *b);
+int call_kills(struct buf *b, size_t i) {
+  if (i < b->len) {
+    touch(b);
+    return b->data[i]; // expected-error {{Safe C cannot prove 'i < b->len' for 'b->data[i]' ('b->data' holds 'b->len' elements)}} \
+                          expected-note {{'i' is a parameter}}
+  }
+  return 0;
+}
+
+int deref(int i) {
+  int a[4] = {0};
+  int *p = a;
+  p += i;
+  return *p; // expected-error {{Safe C cannot prove '*p' is in bounds: 'p' may point outside its bounds here}} \
+                expected-note {{index the object from its start}}
+}
+
+int past_end(void) {
+  int a[4] = {0};
+  int *p = a;
+  p++;
+  return p[3]; // expected-error {{Safe C cannot prove 'p[3]' is in bounds}} expected-note {{index the object from its start}}
+}
+
+struct pair {
+  int a, b;
+};
+int member(void) {
+  struct pair two[2] = {{0}};
+  struct pair *p = two;
+  p += index_of();
+  return p->b; // expected-error {{Safe C cannot prove 'p->b' is in bounds}} expected-note {{index the object from its start}}
+}
+
+void to_single(void) {
+  int a[4] = {0};
+  takes_one(&a[index_of()]); // expected-error {{Safe C cannot prove '&a[index_of()]' points to a whole element, as a pointer without bounds must: '&a[index_of()]' may point outside its bounds here}} \
+                                expected-note {{index the object from its start}}
+}
+
+void counted_argument(void) {
+  int a[4] = {0};
+  takes_counted(a, index_of()); // expected-error {{Safe C cannot prove the buffer passed to 'takes_counted' holds as much as the size or count passed with it}} \
+                                   expected-note {{compare the size or count with the buffer's before the call}}
+}
+
+int ctype(int c) {
+  return isalpha(c); // expected-error {{Safe C cannot prove the argument of 'isalpha' is EOF or an unsigned char's value (-1 to 255)}} \
+                        expected-note {{pass '(unsigned char)c', or check that it is between -1 and 255 first}}
+}
+
+#include <safe-c-static-bounds-libc.h>
+int libc_size(size_t n) {
+  char d[16];
+  libc_fill(d, 0, n); // expected-error {{Safe C cannot prove the buffer passed to the C library function 'libc_fill' holds as much as the size or count passed with it}} \
+                         expected-note {{compare}}
+  return d[0];
+}
+
+// In __unsafe code an access that is not proven keeps its run-time check.
+__unsafe int unsafe_index(int i) {
+  int a[10] = {0};
+  return a[i];
+}
+
+struct flex {
+  unsigned n;
+  int d[] __counted_by(n);
+};
+int flexible(struct flex *p) {
+  return p->d[0]; // expected-error {{Safe C cannot prove '0 < p->n' for 'p->d[0]' ('p->d' holds 'p->n' elements)}} \
+                     expected-note {{check it before the access}}
+}
+
+int vla(unsigned n) {
+  if (n == 0 || n > 64)
+    return 0;
+  int a[n];
+  return a[n]; // expected-error {{Safe C cannot prove 'n < n' for 'a[n]' ('a' holds 'n' elements)}} \
+                  expected-note {{'n' is a parameter}}
+}
+
+int *__bidi_indexable somewhere(void);
+int unknown_bounds(void) {
+  return *somewhere(); // expected-error {{Safe C cannot prove '*somewhere()' is in bounds: it does not know the bounds of 'somewhere()' here}} \
+                          expected-note {{Safe C knows the bounds of arrays}}
+}

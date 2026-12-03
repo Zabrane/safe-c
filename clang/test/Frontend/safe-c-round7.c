@@ -2,10 +2,10 @@
 // after the definition, or forwarded through a narrowing conversion, promised
 // more than the body allocated; an '__int128' constant index crashed Sema.
 // RUN: rm -rf %t && split-file %s %t
-// RUN: %clang -fsafe-c -fsyntax-only -Xclang -verify %t/sema.c
-// RUN: %clang -fsafe-c -O1 -S -emit-llvm -o - %t/arrow.c | FileCheck %s
-// RUN: %clang -fsafe-c -fsyntax-only -Xclang -verify %t/before.c
-// RUN: %clang -fsafe-c -fsyntax-only -Xclang -verify %t/knr.c
+// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -fsyntax-only -Xclang -verify %t/sema.c
+// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -O1 -S -emit-llvm -o - %t/arrow.c | FileCheck %s
+// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -fsyntax-only -Xclang -verify %t/before.c
+// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -fsyntax-only -Xclang -verify %t/knr.c
 
 //--- sema.c
 #include <stdlib.h>

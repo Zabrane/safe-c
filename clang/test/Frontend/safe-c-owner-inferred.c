@@ -4,9 +4,9 @@
 // '?:' or a later assignment it stays a borrow and must be written.
 // REQUIRES: system-darwin
 // RUN: rm -rf %t && split-file %s %t
-// RUN: %clang -fsafe-c -isystem %t/sys -I %t/types -fsyntax-only -ferror-limit=0 -Xclang -verify %t/ok.c
-// RUN: %clang -fsafe-c -isystem %t/sys -I %t/types -fsyntax-only -ferror-limit=0 -Xclang -verify %t/bad.c
-// RUN: %clang -fsafe-c -fsyntax-only -Xclang -verify %t/mixed.c
+// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -isystem %t/sys -I %t/types -fsyntax-only -ferror-limit=0 -Xclang -verify %t/ok.c
+// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -isystem %t/sys -I %t/types -fsyntax-only -ferror-limit=0 -Xclang -verify %t/bad.c
+// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -fsyntax-only -Xclang -verify %t/mixed.c
 
 //--- sys/widget.h
 struct widget { int n; };

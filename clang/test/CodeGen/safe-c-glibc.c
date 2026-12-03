@@ -2,18 +2,18 @@
 // safec.h restates the functions Safe C trusts, with Apple's annotations, and
 // the driver includes it first, so its declarations come before the libc's
 // (issues 5, 6 and 7 of safe-c-project/safe-c).
-// RUN: %clang -target aarch64-linux-gnu -fsafe-c -fsyntax-only -nostdlibinc \
+// RUN: %clang -target aarch64-linux-gnu -fsafe-c -fsafe-c-bounds=runtime -fsyntax-only -nostdlibinc \
 // RUN:   -isystem %S/Inputs/safe-c-glibc/usr/include -DSEMA \
 // RUN:   -Xclang -verify=sema -Xclang -verify-ignore-unexpected=note %s
 // At -O2 glibc's headers add inline stdio functions Safe C refuses; safec.h
 // turns them off (__NO_INLINE__), as at -O0.
-// RUN: %clang -target aarch64-linux-gnu -fsafe-c -fsyntax-only -nostdlibinc \
+// RUN: %clang -target aarch64-linux-gnu -fsafe-c -fsafe-c-bounds=runtime -fsyntax-only -nostdlibinc \
 // RUN:   -isystem %S/Inputs/safe-c-glibc/usr/include -O2 -DINLINE -Xclang -verify=inline %s
 // The ownership checker runs only on a function body without Sema errors.
-// RUN: %clang -target aarch64-linux-gnu -fsafe-c -fsyntax-only -nostdlibinc \
+// RUN: %clang -target aarch64-linux-gnu -fsafe-c -fsafe-c-bounds=runtime -fsyntax-only -nostdlibinc \
 // RUN:   -isystem %S/Inputs/safe-c-glibc/usr/include -DOWN \
 // RUN:   -Xclang -verify=own -Xclang -verify-ignore-unexpected=note %s
-// RUN: %clang -target aarch64-linux-gnu -fsafe-c -S -emit-llvm -o - -nostdlibinc \
+// RUN: %clang -target aarch64-linux-gnu -fsafe-c -fsafe-c-bounds=runtime -S -emit-llvm -o - -nostdlibinc \
 // RUN:   -isystem %S/Inputs/safe-c-glibc/usr/include -DCODEGEN %s | FileCheck %s
 #include <dirent.h>
 #include <stdio.h>

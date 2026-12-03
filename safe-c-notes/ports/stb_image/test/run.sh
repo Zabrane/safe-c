@@ -20,7 +20,7 @@ link=/usr/bin/clang
 # in its IDCT; UBSan stops on that, and it is not a memory error)
 asan="/usr/bin/clang -fsanitize=address -fno-omit-frame-pointer"
 case $config in
-  safec) port="${SAFEC:-$here/../../../build.noindex/bin/clang} -fsafe-c" ;;
+  safec) port="${SAFEC:-$here/../../../build.noindex/bin/clang} -fsafe-c -fsafe-c-bounds=runtime" ;;
   system) port=/usr/bin/clang ;;
   asan) port=$asan; link=$asan ;;
   *) echo "CONFIG: safec, system or asan"; exit 2 ;;

@@ -2,7 +2,7 @@
 // and casts, attributes and pragmas are on lists (safe-c-docs/rules.md), and
 // anything else is an error (2026-11-24; before, unknown meant accepted).
 // REQUIRES: system-darwin
-// RUN: %clang -fsafe-c -fenable-matrix -ferror-limit=0 -fsyntax-only -Xclang -verify %s
+// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -fenable-matrix -ferror-limit=0 -fsyntax-only -Xclang -verify %s
 union u { int i; float f; };
 int goto_label(int i) {
   void *_Static t[] = {&&a, &&b}; // expected-error 2 {{no rules for this ('AddrLabelExpr')}} expected-error 0+ {{}}

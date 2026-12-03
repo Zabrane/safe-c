@@ -1,7 +1,7 @@
 // A Safe C error must not stop the null analysis from reporting later ones.
 // The first error below comes from Sema while parsing; the rest come from the
 // end-of-TU null analysis, which used to be skipped once any error occurred.
-// RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
+// RUN: %clang_cc1 -fsyntax-only -fsafe-c -fsafe-c-bounds=runtime -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -verify %s
 
 #define NULL ((void *)0)

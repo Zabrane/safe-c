@@ -1799,6 +1799,14 @@ defm safe_c : BoolFOption<"safe-c",
           "Enable Safe C: bounds safety, nullability safety with nonnull "
           "default, and errors for operations that can be undefined behavior">,
   NegFlag<SetFalse>>;
+// Safe C bounds: static (the default) proves every access in bounds at compile
+// time and inserts no check; runtime inserts a trapping check where it cannot.
+def fsafe_c_bounds_EQ : Joined<["-"], "fsafe-c-bounds=">, Group<f_Group>,
+  Visibility<[ClangOption, CC1Option]>,
+  HelpText<"How Safe C keeps accesses in bounds: 'static' (default) rejects an "
+           "access it cannot prove in bounds; 'runtime' checks it at run time">,
+  Values<"static,runtime">, NormalizedValues<["0", "1"]>,
+  MarshallingInfoEnum<LangOpts<"SafeCRuntimeBounds">, "0">;
 // Safe C++: a memory-safe subset of C++ checked by the lifetime analysis
 // (borrows, invalidation, moves) plus bans on unsafe constructs; bounds come
 // from hardened libc++.

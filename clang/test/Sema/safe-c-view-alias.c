@@ -1,6 +1,6 @@
 // Memory round 12: a struct beside a terminated buffer may hold a writable
 // pointer into it ('_View' by value or behind a const pointer).
-// RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
+// RUN: %clang_cc1 -fsyntax-only -fsafe-c -fsafe-c-bounds=runtime -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h -verify %s
 
 struct _View wv { char *__counted_by(n) p; unsigned long n; };

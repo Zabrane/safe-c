@@ -8,7 +8,7 @@ SDK=$( [ "$(uname)" = Darwin ] && echo "-isysroot $(xcrun --show-sdk-path)")
 T=$(mktemp -d); bad=0; n=0
 for f in "$H"/*.c; do
   name=$(basename "$f" .c); n=$((n + 1))
-  "$CC" -fsafe-c $SDK "$f" -o "$T/$name" 2>"$T/$name.err" || { echo "FAIL $name: does not build"; head -3 "$T/$name.err"; bad=1; continue; }
+  "$CC" -fsafe-c -fsafe-c-bounds=runtime $SDK "$f" -o "$T/$name" 2>"$T/$name.err" || { echo "FAIL $name: does not build"; head -3 "$T/$name.err"; bad=1; continue; }
   (cd "$T" && "./$name" >/dev/null 2>&1 </dev/null) || { echo "FAIL $name: exit $?"; bad=1; }
 done
 [ $n -ge 5 ] || { echo "only $n programs found"; bad=1; }

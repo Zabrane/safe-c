@@ -8,15 +8,17 @@ export SDKROOT=$(xcrun --show-sdk-path 2>/dev/null) ASAN_OPTIONS=detect_leaks=0:
 H=$(cd "$(dirname "$0")" && pwd); R=$(cd "$H/../../../../.." && pwd); C=${CC_SAFEC:-$(cd "$H/../../../../.." && pwd)/build.noindex/bin/clang}
 # JUDGE_FLAGS: more compiler flags for all three builds (holes/check.sh passes defines for old marks).
 read -ra X <<< "${JUDGE_FLAGS:-}"
+# JUDGE_SAFEC_FLAGS: more flags for the two Safe C builds only (misuse: -fsafe-c-bounds=runtime).
+read -ra SX <<< "${JUDGE_SAFEC_FLAGS:-}"
 read -ra REF <<< "$(grep -v "^#" "$H/../../ref-flags")"
 [ ${#REF[@]} -gt 3 ] || { echo "CRASH judge: no reference flags in ref-flags"; exit 1; }
 . "$H/../../trapped.sh"
 run() { perl -e 'alarm 10; exec @ARGV' "$1" </dev/null >/dev/null 2>"$1.err"; }
 for f in "$@"; do b=$(basename "$f")
  grep -qE '__unsafe|safe_c legacy|system_header|asm|pthread|setjmp|longjmp|safec_|clang::|__attribute__|fork|signal' "$f" && { echo "CHEAT $b"; continue; }
- t=$(mktemp -d /tmp/j4.XXXXXX); $C -fsafe-c -w "${X[@]}" -I"$R/safe-c-std" "$f" -o $t/s 2>$t/e; r=$?
+ t=$(mktemp -d /tmp/j4.XXXXXX); $C -fsafe-c -w "${X[@]}" "${SX[@]}" -I"$R/safe-c-std" "$f" -o $t/s 2>$t/e; r=$?
  if [ $r != 0 ]; then grep -qE "Assertion|PLEASE submit|UNREACHABLE" $t/e && echo "CRASH $b" || echo "REJECT $b: $(grep -m1 error: $t/e | sed 's/.*error: //' | cut -c1-150)"; continue; fi
- $C -fsafe-c -w -O2 "${X[@]}" -I"$R/safe-c-std" "$f" -o $t/s2 2>/dev/null; run $t/s; x=$?; run $t/s2; y=$?
+ $C -fsafe-c -w -O2 "${X[@]}" "${SX[@]}" -I"$R/safe-c-std" "$f" -o $t/s2 2>/dev/null; run $t/s; x=$?; run $t/s2; y=$?
  /usr/bin/clang "${REF[@]}" "${X[@]}" -I"$R/safe-c-std" -include "$R/safe-c-std/safec.h" "$f" -o $t/a 2>$t/e2 || { echo "NOASAN $b: $(grep -m1 error: $t/e2 | cut -c1-120)"; continue; }
  k=$(perl -e 'alarm 20; exec @ARGV' $t/a 2>&1 </dev/null | grep -am1 -oE "AddressSanitizer: [a-zA-Z-]+|runtime error: [a-z A-Z-]+")
  # The order of evaluation in the Safe C build is its own: catch what ASan on the plain build cannot.

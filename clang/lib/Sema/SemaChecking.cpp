@@ -5068,7 +5068,8 @@ static const llvm::StringMap<llvm::SmallVector<int, 2>> &safeCSized() {
       {"memmove", {0, 1}}, {"memset", {0}},         {"memcmp", {0, 1}},
       {"memchr", {0}},     {"bzero", {0}},          {"bcopy", {0, 1}},
       {"snprintf", {0}},   {"vsnprintf", {0}},      {"strndup", {0}},
-      {"fgets", {0}},      {"fread", {0}},          {"fwrite", {0}}};
+      {"fgets", {0}},      {"fread", {0}},          {"fwrite", {0}},
+      {"strftime", {0}}};
   return Sized;
 }
 
@@ -5202,6 +5203,16 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
         return;
       }
       bool Bad = safeCNeverCalled().contains(FD->getName());
+      // strftime is checked by name (its struct tm argument), but a libc whose
+      // header says nothing (glibc, musl) would read any format: require a
+      // terminated one there, as Apple's header does. Its buffer must
+      // be sized (safeCSized; safec-libc.apinotes says so off Apple).
+      if (FD->getName() == "strftime" && FD->getNumParams() == 4 &&
+          TheCall->getNumArgs() == 4 &&
+          !FD->getParamDecl(2)->getType()->isValueTerminatedType()) {
+        const Expr *A = TheCall->getArg(2)->IgnoreParenImpCasts();
+        Bad |= !isa<StringLiteral>(A) && !A->getType()->isValueTerminatedType();
+      }
 
       if (auto It = safeCSized().find(FD->getName()); It != safeCSized().end())
         for (int I : It->second) {

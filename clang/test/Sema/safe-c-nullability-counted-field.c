@@ -1,7 +1,7 @@
 // A null check on a __counted_by_or_null field narrows it like a plain
 // _Nullable field, although bounds safety wraps the later access in opaque
 // values and a bounds check. Found porting cJSON.
-// RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
+// RUN: %clang_cc1 -fsyntax-only -fsafe-c -fsafe-c-bounds=runtime -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h -verify %s
 // RUN: %clang_cc1 -fsyntax-only -fbounds-safety -include safec.h -verify=plain %s
 // plain-no-diagnostics

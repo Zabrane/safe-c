@@ -1,11 +1,11 @@
 // _Slice: a buffer's elements from an index, checked once where the slice is
 // made, so the loop over it has no checks. A slice that does not fit stops
 // the program there.
-// RUN: %clang -fsafe-c -fsyntax-only -Xclang -verify %s
-// RUN: %clang -fsafe-c -O2 -DRUN %s -o %t && %t 0
-// RUN: %clang -fsafe-c -O2 -DRUN %s -o %t && not --crash %t 1
-// RUN: %clang -fsafe-c -O2 -DRUN %s -o %t && not --crash %t 2
-// RUN: %clang -mllvm -safec-panic-messages=false -fsafe-c -O2 -S -emit-llvm %s -o - | FileCheck %s
+// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -fsyntax-only -Xclang -verify %s
+// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -O2 -DRUN %s -o %t && %t 0
+// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -O2 -DRUN %s -o %t && not --crash %t 1
+// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -O2 -DRUN %s -o %t && not --crash %t 2
+// RUN: %clang -mllvm -safec-panic-messages=false -fsafe-c -fsafe-c-bounds=runtime -O2 -S -emit-llvm %s -o - | FileCheck %s
 // expected-no-diagnostics
 #include <stdlib.h>
 

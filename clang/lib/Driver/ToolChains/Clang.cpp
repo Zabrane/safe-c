@@ -8586,6 +8586,7 @@ void Clang::ConstructJob(Compilation &C, const JobAction &Job,
 
   if (SafeC) {
     CmdArgs.push_back("-fsafe-c");
+    Args.AddLastArg(CmdArgs, options::OPT_fsafe_c_bounds_EQ);
     // Every Safe C annotation comes from safec.h (which pulls in ptrcheck.h);
     // Safe C code should not need to include it.
     // By full path: -include searches the current directory first, so a

@@ -1,7 +1,7 @@
 // Apple's __unsafe_ forms make up bounds or terminators the compiler cannot
 // check; under -fsafe-c they are errors outside '__unsafe'. A read-only view
 // that includes the terminator is allowed: nothing can erase it through it.
-// RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
+// RUN: %clang_cc1 -fsyntax-only -fsafe-c -fsafe-c-bounds=runtime -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h -verify %s
 // RUN: %clang_cc1 -fsyntax-only -fbounds-safety -include safec.h -verify=plain %s
 // plain-no-diagnostics

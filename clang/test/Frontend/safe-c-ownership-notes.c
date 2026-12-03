@@ -1,6 +1,6 @@
 // A "used after" error has notes: where the pointer came from, what ended it,
 // and what to write instead.
-// RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety -fnullability-default=nonnull -triple arm64-apple-macosx13 \
+// RUN: %clang_cc1 -fsyntax-only -fsafe-c -fsafe-c-bounds=runtime -fbounds-safety -fnullability-safety -fnullability-default=nonnull -triple arm64-apple-macosx13 \
 // RUN:   -mllvm -safe-c-ownership=true -mllvm -safe-c-redeclared=false -verify %s
 #define _Owned [[clang::annotate_type("safec_owned")]]
 #define _View __attribute__((annotate("safec_view")))

@@ -1,6 +1,6 @@
 // Bounds holes of the second blind attack (blind2), each run out of bounds before.
 // REQUIRES: system-darwin
-// RUN: %clang -fsafe-c -fsyntax-only -Xclang -verify %s
+// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -fsyntax-only -Xclang -verify %s
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>

@@ -4,7 +4,7 @@
 // declares printf's format as a plain 'const char *', which made every
 // printf("...", f()) on Linux an error.
 // RUN: rm -rf %t && split-file %s %t
-// RUN: %clang_cc1 -isystem %t/sys -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety -fnullability-default=nonnull -triple x86_64-unknown-linux-gnu \
+// RUN: %clang_cc1 -isystem %t/sys -fsyntax-only -fsafe-c -fsafe-c-bounds=runtime -fbounds-safety -fnullability-safety -fnullability-default=nonnull -triple x86_64-unknown-linux-gnu \
 // RUN: -mllvm -safe-c-redeclared=false -verify %t/a.c
 
 //--- sys/stdio.h

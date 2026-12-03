@@ -3,7 +3,7 @@
 // 'ownership_returns/takes'. What one function makes, only its own
 // deallocator may free.
 // RUN: rm -rf %t && split-file %s %t
-// RUN: %clang -fsafe-c -fsyntax-only -isystem %t/inc -Xclang -verify %t/main.c
+// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -fsyntax-only -isystem %t/inc -Xclang -verify %t/main.c
 
 //--- inc/net.h
 #pragma clang system_header

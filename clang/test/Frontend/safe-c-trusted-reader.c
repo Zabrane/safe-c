@@ -2,7 +2,7 @@
 // length can only be a terminated string, read to its end: a buffer passed
 // to it is checked for a terminator within its bounds at the call (as for
 // libc readers). With a length parameter it is not assumed to be a string.
-// RUN: %clang_cc1 -triple arm64-apple-macosx -fsafe-c -fbounds-safety -fnullability-safety \
+// RUN: %clang_cc1 -triple arm64-apple-macosx -fsafe-c -fsafe-c-bounds=runtime -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -isystem %S/Inputs -emit-llvm -o - %s | FileCheck %s
 #include <safe-c-trusted-reader.h>
 void f(void) {

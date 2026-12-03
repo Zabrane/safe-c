@@ -1,8 +1,8 @@
 // Under -fsafe-c a bounded buffer printed with %s is scanned for its
 // terminator within its bounds, and the call traps if there is none
 // (audit probes r08_printf, q08_printf: printf("%s") read past a char[4]).
-// RUN: %clang -fsafe-c -O1 %s -o %t && %t | FileCheck %s --check-prefix=OK
-// RUN: %clang -fsafe-c -O1 %s -o %t && not --crash %t bad
+// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -O1 %s -o %t && %t | FileCheck %s --check-prefix=OK
+// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -O1 %s -o %t && not --crash %t bad
 // RUN: %clang -O1 %s -o %t.plain && %t.plain | FileCheck %s --check-prefix=OK
 #include <stdio.h>
 #include <string.h>

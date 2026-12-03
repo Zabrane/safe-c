@@ -1,7 +1,7 @@
 // Flexible array holes of the third blind attack (holes/spatial d*, c019, t081):
 // each ran out of bounds before.
 // REQUIRES: system-darwin
-// RUN: %clang -fsafe-c -fsyntax-only -Xclang -verify %s
+// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -fsyntax-only -Xclang -verify %s
 #include <stdio.h>
 #include <stdlib.h>
 struct F { int n; int d[__counted_by(n)]; };
