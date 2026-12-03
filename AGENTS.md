@@ -80,6 +80,12 @@ clang/utils/safe-c/check-all.sh lit corpus   # just these
 | `headers` | The two copies of `safec.h` match |
 | `lean` | The Lean model builds, every file is imported, and no proof is skipped (`sorry`, `axiom`, ...) |
 | `races` | Thread programs Safe C accepts show no data race under ThreadSanitizer, and racy ones are rejected (and do race when built as plain C) |
+| `fuzz` | 200 generated programs on fixed seeds: none accepted with a memory error, and enough accepted that the run proves something |
+| `types` | Programs using `safe-c-types/` build against the library's own headers and run (or stop where they say they stop) |
+| `std` | Programs using `safe-c-std/` build and pass their own checks |
+| `everyday` | Ordinary programs changed the smallest way Safe C accepts (`clang/utils/safe-c/everyday`) still build and run |
+| `cxx` | Safe C++: every `bad/` program is valid C++ that `-fsafe-cxx` rejects, `good/` and the ports compile, `trap/` stops at run time |
+| `glibc`, `musl`, `picolibc`, `linux` | The corpus against other libcs' headers (`libc-headers.sh`), and natively on Linux under ASan; CI runs `linux` |
 
 Run the narrowest gate while you work (one lit test: `build.noindex/bin/llvm-lit -v clang/test/Sema/safe-c-union.c`), and every
 gate before you open a pull request.
