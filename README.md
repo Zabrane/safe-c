@@ -9,8 +9,22 @@ out-of-bounds access, null dereference or data race. It runs, or it stops with a
 C's language is frozen. Nobody ships code with them yet, and we need people to try it on real code
 ([status](safe-c-docs/status.md)).
 
-**Two compilers, one guarantee.** C has no notion of ownership, so Safe C adds it with annotations. C++ already has
-ownership (`std::unique_ptr`, containers, `std::move`), so Safe C++ adds none and makes C++ strict instead.
+- **[Two compilers, one guarantee](#two-compilers-one-guarantee)**: what Safe C and Safe C++ each add, and
+  checking without building.
+- **[Motivation](#motivation)**: Rust's safety without the cost and risk of a rewrite, and a codebase ready to port.
+- **[Safety guarantees](#safety-guarantees)**: what is promised, the keywords that say it, and what is refused.
+- **[Comparison](#comparison)**: Safe C and Safe C++ next to C, C++, Rust and Fil-C.
+- **[Adopting](#adopting)**: one file at a time, and the code still compiles with every other compiler.
+- **[Performance](#performance)**: run time and compile time, measured on real libraries.
+- **[Evidence](#evidence)**: real CVEs, NIST's Juliet suite, rounds of independent test programs, Lean proofs.
+- **[Playground](#playground)**: try Safe C and Safe C++ in the browser, nothing to install.
+- **[Report a hole](#report-a-hole)**: a program that gets past the compiler and still breaks memory.
+- **[Docs](#docs)**: rules, annotations, library contracts, building.
+
+## Two compilers, one guarantee
+
+C has no notion of ownership, so Safe C adds it with annotations. C++ already has ownership (`std::unique_ptr`,
+containers, `std::move`), so Safe C++ adds none and makes C++ strict instead.
 
 | | Safe C (`safecc`, `-fsafe-c`) | Safe C++ (`safec++`, `-fsafe-cxx`) |
 |---|---|---|
@@ -23,16 +37,6 @@ ownership (`std::unique_ptr`, containers, `std::move`), so Safe C++ adds none an
 **You do not have to build with it.** `safecc -fsyntax-only file.c` and `safec++ -fsyntax-only file.cpp` check a file
 and write nothing: run them in CI and keep building with the compiler you use today. Every compile-time check runs
 this way; only the run-time bounds checks need a build with Safe C.
-
-- **[Motivation](#motivation)**: Rust's safety without the cost and risk of a rewrite, and a codebase ready to port.
-- **[Safety guarantees](#safety-guarantees)**: what is promised, the keywords that say it, and what is refused.
-- **[Comparison](#comparison)**: Safe C and Safe C++ next to C, C++, Rust and Fil-C.
-- **[Adopting](#adopting)**: one file at a time, and the code still compiles with every other compiler.
-- **[Performance](#performance)**: run time and compile time, measured on real libraries.
-- **[Evidence](#evidence)**: real CVEs, NIST's Juliet suite, rounds of independent test programs, Lean proofs.
-- **[Playground](#playground)**: try Safe C and Safe C++ in the browser, nothing to install.
-- **[Report a hole](#report-a-hole)**: a program that gets past the compiler and still breaks memory.
-- **[Docs](#docs)**: rules, annotations, library contracts, building.
 
 ## Motivation
 
