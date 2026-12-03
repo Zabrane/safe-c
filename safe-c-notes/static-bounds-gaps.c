@@ -113,7 +113,8 @@ struct str g8_pop(struct v *v) {
   v->len--;
   return v->p[v->len];
 }
-/* G9: *at (an integer read through a pointer) is not tracked. */
+/* G9 (fixed 2026-12-03, *p is a path any store kills): *at (an integer
+   read through a pointer) is not tracked. */
 char g9_deref(struct str s, const size_t *at) {
   return *at < s.len ? s.p[*at] : 0;
 }

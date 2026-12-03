@@ -2387,6 +2387,24 @@ private:
           assumeInvariantAt(*K, FD, Root);
         return Term::var(V);
       }
+    } else if (const auto *UO = dyn_cast<UnaryOperator>(L);
+               UO && UO->getOpcode() == UO_Deref &&
+               L->getType()->isIntegralOrEnumerationType() &&
+               !L->getType().isVolatileQualified() &&
+               !L->getType()->isAtomicType()) {
+      // '*p' for a local pointer p: a path, killed by every store and call
+      // that could write it (Deref) and by any write to p.
+      const Expr *B = UO->getSubExpr()->IgnoreParenImpCasts();
+      if (const auto *OVE = dyn_cast<OpaqueValueExpr>(B))
+        B = OVE->getSourceExpr()->IgnoreParenImpCasts();
+      const auto *DRE = dyn_cast<DeclRefExpr>(B);
+      const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+      if (isLocal(VD) && VD->getType()->isPointerType()) {
+        VarId V = pathVar("*" + llvm::utohexstr(uintptr_t(VD)), L->getType(),
+                          VD, nullptr);
+        Vars[V].Deref = true;
+        return Term::var(V);
+      }
     }
     return rangeTemp(L, L->getType());
   }
@@ -3737,6 +3755,8 @@ private:
         if (!VD)
           continue;
         killRooted(VD);
+        if (!isLocal(VD) && VD->getInit())
+          killStore(VD->getType());
         // A VLA written in the declaration (not through a typedef, whose size
         // was taken earlier) holds the size it has now, at least 1 (Safe C
         // traps a size below 1).
@@ -3821,7 +3841,9 @@ private:
         }
         return storePath(*Key, Root, FD, FT, T);
       }
-      if (!VD)
+      // A variable whose address is taken (or a global) is memory a
+      // pointer may read ('*p' paths).
+      if (!VD || !isLocal(VD))
         killStore(LHS->getType(), freshTarget(LHS));
       return;
     }
@@ -3863,7 +3885,7 @@ private:
       }
       if (VD)
         killRooted(VD);
-      else
+      if (!VD || !isLocal(VD))
         killStore(Sub->getType(), freshTarget(Sub));
     }
   }

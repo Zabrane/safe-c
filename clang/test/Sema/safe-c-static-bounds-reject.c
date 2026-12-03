@@ -367,3 +367,21 @@ void fill_all_past(size_t n) {
     fill_pair(i, &a[i]); // expected-error {{Safe C cannot prove '&a[i]' points to a whole element}} expected-note {{}}
   free(a);
 }
+
+// A store through another pointer may have changed *at.
+char at_index_after_store(struct str3 s, const size_t *at, size_t *other) {
+  if (*at >= s.len)
+    return 0;
+  *other = 100;
+  return s.p[*at]; // expected-error {{Safe C cannot prove '*at < s.len' for 's.p[*at]'}} expected-note {{}}
+}
+
+// p points to x: a write to x is a write to *p.
+int through_local(const int *__counted_by(4) a, int v) {
+  int x = 0;
+  int *p = &x;
+  if (*p >= 4 || *p < 0)
+    return 0;
+  x = v;
+  return a[*p]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+}

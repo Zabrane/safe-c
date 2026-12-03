@@ -337,3 +337,8 @@ void fill_all(size_t n) {
     fill_pair(i, &a[i]);
   free(a);
 }
+
+// *at, read through a local pointer, keeps what a check showed.
+char at_index(struct str2 s, const size_t *at) {
+  return *at < s.len ? s.p[*at] : 0;
+}

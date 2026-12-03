@@ -314,6 +314,9 @@ The value domain gained, for the same programs:
 - `&p[i]` for a pointer p no longer counts as taking p's address (it is an
   address in what p points to), so p's ghosts stay tracked. An array base,
   or anything not plainly a pointer variable, still marks its root.
+- `*p` for a local pointer p is a path: killed by any write to p, by every
+  store through memory and every call (as `Deref`), and by writes to
+  variables whose address is taken or to globals, which p may point to.
 
 ### Suggestions in errors
 
