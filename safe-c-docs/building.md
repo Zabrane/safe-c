@@ -4,8 +4,9 @@
 
 ## Install
 
-`brew install safe-c-project/tap/safe-c` (macOS arm64, Linux x86_64), or unpack a
-[release package](https://github.com/safe-c-project/safe-c/releases). Either gives two commands:
+`brew install safe-c-project/tap/safe-c` (macOS arm64, Linux x86_64 and arm64), and `brew upgrade safe-c` for each new
+release. Without Homebrew, unpack a [release package](https://github.com/safe-c-project/safe-c/releases), or run
+[install.sh](../clang/utils/safe-c/install.sh) (again to upgrade). Either gives two commands:
 
 | Command | Language | What it runs |
 |---|---|---|

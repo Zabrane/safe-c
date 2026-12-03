@@ -17,6 +17,7 @@ C's language is frozen. Nobody ships code with them yet, and we need people to t
 - **[Adopting](#adopting)**: one file at a time, and the code still compiles with every other compiler.
 - **[Performance](#performance)**: run time and compile time, measured on real libraries.
 - **[Evidence](#evidence)**: real CVEs, NIST's Juliet suite, rounds of independent test programs, Lean proofs.
+- **[Install](#install)**: Homebrew, a release package, or from source.
 - **[Playground](#playground)**: try Safe C and Safe C++ in the browser, nothing to install.
 - **[Report a hole](#report-a-hole)**: a program that gets past the compiler and still breaks memory.
 - **[Docs](#docs)**: rules, annotations, library contracts, building.
@@ -344,13 +345,33 @@ is closed and kept as a test. Now we are asking you to try: [report a hole](http
 
 Safe C++: the core borrow rules are proved in Lean ([safe-c-lean/SafeCxx](safe-c-lean/SafeCxx)), and every hole found by its rounds and by the API generator is closed and kept as a test (see [Safe C++](#safe-c) above).
 
+## Install
+
+Homebrew (macOS arm64, Linux x86_64 and arm64):
+
+```sh
+brew install safe-c-project/tap/safe-c   # first time
+brew upgrade safe-c                      # newest release later
+safecc --version                         # first line: Safe C <version> (from 0.4.3)
+```
+
+Or a release package, without Homebrew: download `safe-c-<platform>.tar.gz` from
+[releases](https://github.com/safe-c-project/safe-c/releases) and run `bin/safecc`, or let the install script pick the newest one
+(it unpacks into `~/.safe-c` and links `safecc` and `safec++` into `~/.local/bin`; run it again to upgrade):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/safe-c-project/safe-c/main/clang/utils/safe-c/install.sh | sh
+```
+
+Either way you get `safecc file.c` (Safe C) and `safec++ file.cpp` (Safe C++). To build from source, and for what each flag
+turns on, see [building](safe-c-docs/building.md).
+
 ## Playground
 
 [Try Safe C and Safe C++ in the browser](https://safe-c-project.github.io/): the compiler runs in the page (WebAssembly), and
 each example compiles with `-fsafe-c` (or `-fsafe-cxx`) and as plain C (or C++) side by side, with the exact command shown. Safe C++ is checked only, not run.
 
-To install: `brew install safe-c-project/tap/safe-c`, then `safecc file.c` or `safec++ file.cpp`. Release packages for macOS arm64 and Linux
-x86_64, and building from source: [building](safe-c-docs/building.md).
+To install it instead, see [Install](#install).
 
 ## Report a hole
 

@@ -12,6 +12,7 @@ bindir=${SAFEC_BIN:-$HOME/.local/bin}
 case "$(uname -s)-$(uname -m)" in
   Darwin-arm64) plat=macos-arm64 ;;
   Linux-x86_64) plat=linux-x86_64 ;;
+  Linux-aarch64 | Linux-arm64) plat=linux-arm64 ;;
   *) echo "safe-c: no prebuilt compiler for $(uname -s) $(uname -m); build it: safe-c-docs/building.md" >&2; exit 1 ;;
 esac
 
