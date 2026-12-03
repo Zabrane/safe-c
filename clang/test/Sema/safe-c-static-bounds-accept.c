@@ -273,3 +273,15 @@ int next_is_space(FILE *f) {
   int c = getc(f);
   return isspace(c);
 }
+
+// A ?: keeps what holds of both arms: the smaller size fits both buffers.
+void min_copy(char *__counted_by(an) a, size_t an, const char *__counted_by(bn) b, size_t bn) {
+  size_t n = an < bn ? an : bn;
+  memcpy(a, b, n);
+}
+
+// A pointer ?: holds what both arms hold: 3 bytes here.
+char pick(int c, size_t k) {
+  const char *s = c ? "ab" : "abc";
+  return k < 3 ? s[k] : 0;
+}

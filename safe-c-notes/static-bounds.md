@@ -277,6 +277,11 @@ The value domain gained, for the same programs:
   proved not negative) keeps the term.
 - Two reads of the same local pointer in one state compare and subtract:
   they share its ghost offset and count.
+- `c ? a : b` (integer or pointer) is a variable (an offset and a size for
+  a pointer) that each arm's CFG block sets to the arm's value; the block
+  that branches on c forgets it first, so an arm that is not an element of
+  its own, or has side effects, leaves it unknown. At the join it keeps what
+  holds on both paths, which is the ordinary join.
 
 ### Suggestions in errors
 

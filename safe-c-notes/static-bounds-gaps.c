@@ -33,7 +33,8 @@ void g1_copy(char *__counted_by(cap) p, size_t cap, size_t len,
     return;
   memcpy(p + len, from, n);
 }
-/* G2: a ?: value gets no facts from its condition. */
+/* G2 (fixed 2026-12-03, each arm sets a variable the join keeps): a ?: value
+   gets no facts from its condition. */
 int g2_min(struct str a, struct str b) {
   size_t n = a.len < b.len ? a.len : b.len;
   return memcmp(a.p, b.p, n);

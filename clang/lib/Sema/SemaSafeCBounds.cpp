@@ -1434,6 +1434,67 @@ private:
   /// no other object overlaps (see freshTarget).
   llvm::DenseSet<const VarDecl *> FreshVars;
 
+  /// c ? a : b of integer or pointer type: variables each arm's block sets
+  /// to that arm's value (a pointer's offset and size), so at the join they
+  /// keep what holds of both ('n = x < y ? x : y' is at most x and at most
+  /// y; 'c ? "true" : "false"' holds at least 5 bytes).
+  struct CondVar {
+    VarId V, Cnt = 0;
+  };
+  llvm::DenseMap<const Expr *, const ConditionalOperator *> ArmOf;
+  llvm::DenseMap<const ConditionalOperator *, CondVar> CondVars;
+  void findArms(const Stmt *S) {
+    if (!S)
+      return;
+    if (const auto *CO = dyn_cast<ConditionalOperator>(S)) {
+      QualType Ty = CO->getType();
+      if (Ty->isIntegralOrEnumerationType())
+        CondVars[CO] = {newVar(Ty)};
+      else if (Ty->isPointerType())
+        CondVars[CO] = {newVar(Ctx.getPointerDiffType()),
+                        newVar(Ctx.getSizeType())};
+      if (CondVars.count(CO))
+        for (const Expr *A : {CO->getTrueExpr(), CO->getFalseExpr()})
+          ArmOf[A] = CO;
+    }
+    for (const Stmt *C : S->children())
+      findArms(C);
+  }
+  void forgetCond(const ConditionalOperator *CO, const CondVar &C) {
+    if (C.Cnt) {
+      St->kill(C.V);
+      St->kill(C.Cnt);
+      addRange(C.Cnt, Ctx.getSizeType());
+      return;
+    }
+    St->kill(C.V);
+    addRange(C.V, CO->getType());
+  }
+  /// After the CFG element E: when it is an arm, the ?: takes its value (an
+  /// arm with side effects is read before them, so it gives nothing).
+  void armDone(const Stmt *E) {
+    auto It = ArmOf.find(dyn_cast<Expr>(E));
+    if (It == ArmOf.end())
+      return;
+    const ConditionalOperator *CO = It->second;
+    const CondVar &C = CondVars.find(CO)->second;
+    const Expr *A = cast<Expr>(E);
+    if (A->HasSideEffects(Ctx))
+      return forgetCond(CO, C);
+    if (C.Cnt) {
+      PtrVal P = evalPtr(A);
+      if (!P.Known || P.Null || !P.Off.Known || !P.Cnt.Known)
+        return forgetCond(CO, C);
+      assignInt(C.V, Ctx.getPointerDiffType(), P.Off);
+      assignInt(C.Cnt, Ctx.getSizeType(), P.Cnt);
+      return;
+    }
+    Term T = evalInt(A);
+    if (!T.Known || !fits(T, CO->getType()))
+      return forgetCond(CO, C);
+    assignInt(C.V, CO->getType(), T);
+  }
+
   /// A call to a C library allocator that hands out new memory: alloc_size,
   /// and no pointer argument (realloc's result may be its argument's memory).
   bool isFreshAlloc(const Expr *E) const {
@@ -2267,6 +2328,9 @@ private:
       return evalInt(MSE->getWrappedExpr());
     if (const auto *AE = dyn_cast<AssumptionExpr>(E))
       return evalInt(AE->getWrappedExpr());
+    if (const auto *CO = dyn_cast<ConditionalOperator>(E))
+      if (auto It = CondVars.find(CO); It != CondVars.end() && !It->second.Cnt)
+        return Term::var(It->second.V);
     if (const auto *FE = dyn_cast<FullExpr>(E); FE && !isa<ConstantExpr>(E))
       return evalInt(FE->getSubExpr());
     // A call with a bounds-annotated argument is wrapped in its argument
@@ -2761,6 +2825,15 @@ private:
   PtrVal evalPtr(const Expr *E) {
     E = E->IgnoreParens();
     PtrVal P;
+    if (const auto *CO = dyn_cast<ConditionalOperator>(E))
+      if (auto It = CondVars.find(CO); It != CondVars.end() && It->second.Cnt) {
+        P.Known = true;
+        P.Off = Term::var(It->second.V);
+        P.Cnt = Term::var(It->second.Cnt);
+        P.CountElem = 1;
+        P.Root = CO;
+        return P;
+      }
     if (const auto *OVE = dyn_cast<OpaqueValueExpr>(E)) {
       P = evalPtr(OVE->getSourceExpr());
       P.Root = OVE;
@@ -3574,10 +3647,18 @@ private:
       InUnsafeCode = S.isInSafeCUnsafeRegion(Elt->getBeginLoc());
       if (Check)
         checkAt(Elt);
-      if (St->Live)
+      if (St->Live) {
         transfer(Elt);
+        armDone(Elt);
+      }
       dropTemps();
     }
+    // The block that branches on a ?: condition forgets the last value: an
+    // arm that is not a CFG element of its own leaves it unknown.
+    if (const auto *CO =
+            dyn_cast_or_null<ConditionalOperator>(B->getTerminatorStmt()))
+      if (auto It = CondVars.find(CO); It != CondVars.end() && St->Live)
+        forgetCond(CO, It->second);
   }
 
   void entryFacts() {
@@ -3605,6 +3686,7 @@ private:
 void Analyzer::run() {
   Col.walk(D->getBody(), nullptr);
   findFreshVars(D->getBody());
+  findArms(D->getBody());
   const auto *FD = dyn_cast<FunctionDecl>(D);
   bool HasPost = FD && !contracts(FD).Post.empty();
   if (HasPost) {

@@ -277,3 +277,15 @@ int next_plus_is_space(FILE *f, int k) {
     return 0;
   return isspace(c + k); // expected-error {{Safe C cannot prove the argument of 'isspace' is EOF or an unsigned char's value (-1 to 255)}} expected-note {{}}
 }
+
+// The larger size fits only one of them.
+void max_copy(char *__counted_by(an) a, size_t an, const char *__counted_by(bn) b, size_t bn) {
+  size_t n = an < bn ? bn : an;
+  memcpy(a, b, n); // expected-error 2 {{Safe C cannot prove the buffer passed to the C library function 'memcpy' holds as much as the size or count passed with it}} expected-note 2 {{}}
+}
+
+// "ab" holds 3 bytes, not 4.
+char pick_past(int c, size_t k) {
+  const char *s = c ? "ab" : "abc";
+  return k < 4 ? s[k] : 0; // expected-error {{Safe C cannot prove 's[k]' is in bounds}} expected-note {{}}
+}
