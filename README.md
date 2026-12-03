@@ -287,14 +287,15 @@ The order, the four levels a file goes through and the tooling: [adoption](safe-
 
 Safe C and Safe C++ are primarily compile-time checks, which cost nothing at run time. Safe C inserts no bounds
 checks: an access the compiler cannot prove in bounds is a compile error that shows the check to write. The run-time
-cost is libc++'s hardening in C++, and in both, traps on a few kinds of undefined behavior (signed overflow, division
-by zero, shift range).
+cost is libc++'s hardening in C++, and in both, traps on a few kinds of undefined behavior (null, signed overflow,
+division by zero, shift range, VLA size).
 
 **Run time.**
 
 - **Everything but bounds: zero.** Ownership, borrows, use after free, double free, null and data races are checked
   at compile time and emit no code.
-- **Bounds in C: zero inserted.** The compiler proves each access or rejects it. The checks it asks for are written
+- **Bounds in C: zero inserted**, outside `__unsafe` code and inline functions from system headers, which keep
+  run-time checks. The compiler proves each access or rejects it. The checks it asks for are written
   in the source, where you can see them, and are usually ones the code needed anyway. `_Pre`, `_Post` and
   `_Invariant` contracts are coming, so a function can state what its callers prove. This is on main, after release
   0.4.2, which still inserts checks.
