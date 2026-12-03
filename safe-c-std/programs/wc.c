@@ -43,8 +43,11 @@ static struct counts count(FILE *f) {
 int main(int argc, const char *__null_terminated *__counted_by(argc) argv) {
   struct shown s = {0, 0, 0};
   int i = 1;
-  for (; i < argc && args_flags(argv[i]); i++)
-    for (const char *__null_terminated p = argv[i] + 1; *p; p++) {
+  for (; i < argc && args_flags(argv[i]); i++) {
+    const char *__null_terminated a = argv[i];
+    if (!*a) /* args_flags said it starts with '-'; the check says so to the compiler */
+      continue;
+    for (const char *__null_terminated p = a + 1; *p; p++) {
       if (*p == 'c')
         s.bytes = 1;
       else if (*p == 'l')
@@ -54,6 +57,7 @@ int main(int argc, const char *__null_terminated *__counted_by(argc) argv) {
       else
         return fputs("usage: wc [-c] [-lw] [file ...]\n", stderr), 1;
     }
+  }
   if (!s.bytes && !s.lines && !s.words)
     s.bytes = s.lines = s.words = 1;
   if (i == argc)

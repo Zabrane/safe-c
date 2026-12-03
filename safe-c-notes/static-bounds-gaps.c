@@ -47,7 +47,8 @@ int g3_file(const char *__null_terminated path) {
     return 1;
   return ferror(f);
 }
-/* G4: a terminated pointer cannot be stepped, even after *a != 0 ... */
+/* G4 (step fixed 2026-12-03, a branch on *a marks a as not at its
+   terminator): a terminated pointer cannot be stepped, even after *a != 0 ... */
 int g4_step(const char *__null_terminated a) {
   if (*a == 0)
     return 0;

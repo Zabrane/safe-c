@@ -285,3 +285,17 @@ char pick(int c, size_t k) {
   const char *s = c ? "ab" : "abc";
   return k < 3 ? s[k] : 0;
 }
+
+// A step past an element known not to be the terminator stays in the string,
+// across stores to locals no pointer reaches.
+int count_flags(const char *__null_terminated a) {
+  int seen[2] = {0, 0};
+  if (*a != '-')
+    return 0;
+  int n = 0;
+  for (const char *__null_terminated p = a + 1; *p; p++) {
+    seen[*p == 'x'] = 1;
+    n++;
+  }
+  return n + seen[0];
+}

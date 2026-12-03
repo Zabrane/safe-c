@@ -282,6 +282,15 @@ The value domain gained, for the same programs:
   that branches on c forgets it first, so an arm that is not an element of
   its own, or has side effects, leaves it unknown. At the join it keeps what
   holds on both paths, which is the ordinary join.
+- A local null-terminated pointer p whose current element a branch showed
+  is not the terminator (`*p`, `*p != 0`, `p[0] == 'x'`) may step once
+  (`p++`, `p + 1`). The fact is a set in the state, intersected at joins
+  and at loop heads. It is dropped when p is written, and dropped for every
+  pointer by a store anywhere except to a local (or its `.` fields, or its
+  arrays' elements) whose address is never taken and none of whose arrays
+  becomes a pointer except to be subscripted, and by any call other than a
+  C library function that writes nothing. Only such a store or call could
+  write the byte p points to.
 
 ### Suggestions in errors
 

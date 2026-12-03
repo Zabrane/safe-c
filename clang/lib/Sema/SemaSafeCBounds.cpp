@@ -130,6 +130,20 @@ struct State {
   using DepMap =
       llvm::DenseMap<VarId, llvm::SmallVector<std::pair<VarId, int64_t>, 2>>;
   const DepMap *Deps = nullptr;
+  /// Local null-terminated pointers whose current element is known not to
+  /// be the terminator, so one step forward stays within the string. Sorted.
+  llvm::SmallVector<const VarDecl *, 2> NonTerm;
+  bool nonTerm(const VarDecl *VD) const {
+    return llvm::is_contained(NonTerm, VD);
+  }
+  void setNonTerm(const VarDecl *VD) {
+    if (!nonTerm(VD))
+      NonTerm.insert(llvm::lower_bound(NonTerm, VD), VD);
+  }
+  void dropNonTerm(const VarDecl *VD) { llvm::erase(NonTerm, VD); }
+  void keepNonTermOf(const State &O) {
+    llvm::erase_if(NonTerm, [&](const VarDecl *VD) { return !O.nonTerm(VD); });
+  }
 
   static uint64_t key(VarId X, VarId Y) { return (uint64_t(X) << 32) | Y; }
   static VarId fst(uint64_t K) { return VarId(K >> 32); }
@@ -228,7 +242,7 @@ struct State {
       return false;
     if (!Live)
       return true;
-    return D == O.D && Unit == O.Unit;
+    return D == O.D && Unit == O.Unit && NonTerm == O.NonTerm;
   }
 };
 
@@ -258,6 +272,7 @@ static void joinInto(State &A, const State &B) {
   }
   for (const VarDecl *VD : DelU)
     A.Unit.erase(VD);
+  A.keepNonTermOf(B);
 }
 
 /// Keeps only what Old already said and New still says, unweakened: the facts
@@ -273,6 +288,7 @@ static void widen(State &New, const State &Old) {
   }
   for (uint64_t K : Del)
     New.D.erase(K);
+  New.keepNonTermOf(Old);
 }
 
 //===--- Contracts
@@ -2987,6 +3003,11 @@ private:
         Term L = evalInt(BO->getLHS()), R = evalInt(BO->getRHS());
         if (!Truth)
           Op = BinaryOperator::negateComparisonOp(Op);
+        for (auto [H, Other] : {std::pair(BO->getLHS(), R), {BO->getRHS(), L}})
+          if (const VarDecl *VD = headOf(H);
+              VD && Other.isConst() &&
+              ((Op == BO_NE && Other.C == 0) || (Op == BO_EQ && Other.C != 0)))
+            St->setNonTerm(VD);
         switch (Op) {
         case BO_LT:
           return assertLE(L, R, -1);
@@ -3008,6 +3029,8 @@ private:
     }
     if (!E->getType()->isIntegralOrEnumerationType())
       return;
+    if (const VarDecl *VD = headOf(E); VD && Truth)
+      St->setNonTerm(VD);
     Term T = evalInt(E);
     if (Truth)
       assumeNE(T, Term::cst(0));
@@ -3015,6 +3038,148 @@ private:
       assertLE(T, Term::cst(0), 0);
       assertLE(Term::cst(0), T, 0);
     }
+  }
+  /// p++, p += 1 or p + 1 where p's current element is not the terminator.
+  bool proveTermStep(const Expr *E) {
+    const Expr *P = nullptr, *K = nullptr;
+    if (const auto *UO = dyn_cast<UnaryOperator>(E)) {
+      if (UO->getOpcode() != UO_PostInc && UO->getOpcode() != UO_PreInc)
+        return false;
+      P = UO->getSubExpr();
+    } else if (const auto *BO = dyn_cast<BinaryOperator>(E)) {
+      if (BO->getOpcode() != BO_Add && BO->getOpcode() != BO_AddAssign)
+        return false;
+      bool LP = BO->getLHS()->getType()->isPointerType();
+      P = LP ? BO->getLHS() : BO->getRHS();
+      K = LP ? BO->getRHS() : BO->getLHS();
+    }
+    if (!P || (K && constant(K) != std::optional<int64_t>(1)))
+      return false;
+    P = P->IgnoreParenImpCasts();
+    if (const auto *OVE = dyn_cast<OpaqueValueExpr>(P))
+      P = OVE->getSourceExpr()->IgnoreParenImpCasts();
+    const auto *DRE = dyn_cast<DeclRefExpr>(P);
+    const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+    return VD && St->nonTerm(VD);
+  }
+  /// The local E names, through '.' fields and subscripts of arrays (not
+  /// pointers): the object a store to E writes into.
+  static const VarDecl *localRoot(const Expr *E) {
+    while (true) {
+      E = E->IgnoreParens();
+      if (const auto *ME = dyn_cast<MemberExpr>(E)) {
+        const auto *FD = dyn_cast<FieldDecl>(ME->getMemberDecl());
+        if (ME->isArrow() || !FD || FD->getParent()->isUnion())
+          return nullptr;
+        E = ME->getBase();
+      } else if (const auto *ASE = dyn_cast<ArraySubscriptExpr>(E)) {
+        const Expr *B = ASE->getBase()->IgnoreParenImpCasts();
+        if (!B->getType()->isArrayType())
+          return nullptr;
+        E = B;
+      } else {
+        const auto *DRE = dyn_cast<DeclRefExpr>(E);
+        return DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+      }
+    }
+  }
+  /// Locals with an array in them that becomes a pointer other than to be
+  /// subscripted: memory a pointer may point into.
+  llvm::DenseSet<const VarDecl *> ArrayEscaped;
+  void findEscapes(const Stmt *S, const Stmt *Parent) {
+    if (!S)
+      return;
+    if (const auto *CE = dyn_cast<ImplicitCastExpr>(S);
+        CE && CE->getCastKind() == CK_ArrayToPointerDecay) {
+      const auto *ASE = dyn_cast_or_null<ArraySubscriptExpr>(Parent);
+      if (!ASE || ASE->getBase()->IgnoreParens() != CE)
+        if (const VarDecl *VD = localRoot(CE->getSubExpr()))
+          ArrayEscaped.insert(VD);
+    }
+    const Stmt *Self = isa<ParenExpr>(S) ? Parent : S;
+    // An opaque value's source is not among its children.
+    if (const auto *OVE = dyn_cast<OpaqueValueExpr>(S))
+      findEscapes(OVE->getSourceExpr(), Parent);
+    for (const Stmt *C : S->children())
+      findEscapes(C, Self);
+  }
+  /// The local null-terminated pointer p when E reads its current element
+  /// ('*p' or 'p[0]', converted only to a type that keeps every value).
+  const VarDecl *headOf(const Expr *E) {
+    E = E->IgnoreParens();
+    while (const auto *CE = dyn_cast<ImplicitCastExpr>(E)) {
+      if (CE->getCastKind() != CK_LValueToRValue &&
+          (CE->getCastKind() != CK_IntegralCast ||
+           Ctx.getIntWidth(CE->getType()) <
+               Ctx.getIntWidth(CE->getSubExpr()->getType())))
+        return nullptr;
+      E = CE->getSubExpr()->IgnoreParens();
+    }
+    const Expr *Base = nullptr;
+    if (const auto *UO = dyn_cast<UnaryOperator>(E);
+        UO && UO->getOpcode() == UO_Deref)
+      Base = UO->getSubExpr();
+    else if (const auto *ASE = dyn_cast<ArraySubscriptExpr>(E))
+      if (auto C = constant(ASE->getIdx()); C && *C == 0)
+        Base = ASE->getBase();
+    if (!Base)
+      return nullptr;
+    Base = Base->IgnoreParenImpCasts();
+    if (const auto *OVE = dyn_cast<OpaqueValueExpr>(Base))
+      Base = OVE->getSourceExpr()->IgnoreParenImpCasts();
+    const auto *DRE = dyn_cast<DeclRefExpr>(Base);
+    const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+    if (!isLocal(VD))
+      return nullptr;
+    const auto *VTT = VD->getType()->getAs<ValueTerminatedType>();
+    return VTT && VTT->getTerminatorValue(Ctx).isZero() ? VD : nullptr;
+  }
+  /// After the CFG element E: a write to a local pointer forgets its
+  /// element; a store anywhere else, or a call that may write, may write the
+  /// element itself. Stores to scalar locals (and '.' fields of them) whose
+  /// address is never taken cannot: a string never lies in their bytes.
+  void nonTermAfter(const Stmt *S) {
+    if (St->NonTerm.empty())
+      return;
+    if (const auto *DS = dyn_cast<DeclStmt>(S)) {
+      for (const Decl *Dc : DS->decls())
+        if (const auto *VD = dyn_cast<VarDecl>(Dc))
+          St->dropNonTerm(VD);
+      return;
+    }
+    const Expr *LHS = nullptr;
+    if (const auto *BO = dyn_cast<BinaryOperator>(S);
+        BO && BO->isAssignmentOp())
+      LHS = BO->getLHS();
+    else if (const auto *UO = dyn_cast<UnaryOperator>(S);
+             UO && UO->isIncrementDecrementOp())
+      LHS = UO->getSubExpr();
+    if (LHS) {
+      const VarDecl *VD = localRoot(LHS);
+      if (VD && isLocal(VD) && !ArrayEscaped.count(VD)) {
+        St->dropNonTerm(VD);
+        return;
+      }
+      St->NonTerm.clear();
+      return;
+    }
+    // A call anywhere in the element, unless the C library function writes
+    // nothing.
+    std::function<bool(const Stmt *)> MayWrite = [&](const Stmt *X) {
+      if (!X)
+        return false;
+      if (const auto *CE = dyn_cast<CallExpr>(X)) {
+        const FunctionDecl *FD = CE->getDirectCallee();
+        if (!FD || FD->getBuiltinID() == Builtin::BI__builtin_safec_take ||
+            libcWrites(FD) != LibcWrites::Nothing)
+          return true;
+      }
+      if (isa<GCCAsmStmt, MSAsmStmt>(X))
+        return true;
+      return llvm::any_of(X->children(), MayWrite);
+    };
+    if (MayWrite(S))
+      St->NonTerm.clear();
   }
   void assumeNE(Term L, Term R) {
     if (!L.Known || !R.Known)
@@ -3560,8 +3725,9 @@ private:
     }
     case OblKind::TermFromIndexable:
       return literalHoldsTerminator(cast<TerminatedByFromIndexableExpr>(E));
-    case OblKind::FlexCount:
     case OblKind::TermStep:
+      return proveTermStep(E);
+    case OblKind::FlexCount:
     case OblKind::TermAssign:
       return false;
     case OblKind::Pre:
@@ -3650,6 +3816,7 @@ private:
       if (St->Live) {
         transfer(Elt);
         armDone(Elt);
+        nonTermAfter(Elt);
       }
       dropTemps();
     }
@@ -3687,6 +3854,7 @@ void Analyzer::run() {
   Col.walk(D->getBody(), nullptr);
   findFreshVars(D->getBody());
   findArms(D->getBody());
+  findEscapes(D->getBody(), nullptr);
   const auto *FD = dyn_cast<FunctionDecl>(D);
   bool HasPost = FD && !contracts(FD).Post.empty();
   if (HasPost) {

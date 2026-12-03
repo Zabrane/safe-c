@@ -289,3 +289,34 @@ char pick_past(int c, size_t k) {
   const char *s = c ? "ab" : "abc";
   return k < 4 ? s[k] : 0; // expected-error {{Safe C cannot prove 's[k]' is in bounds}} expected-note {{}}
 }
+
+// The element may be the terminator: c may be 0.
+const char *__null_terminated skip_if(const char *__null_terminated a, char c) {
+  if (*a != c)
+    return a;
+  return a + 1; // expected-error {{Safe C cannot prove 'a + 1' does not step past the terminator}}
+}
+
+// A call may have written the terminator there.
+void rewrite(void);
+const char *__null_terminated skip_after_call(const char *__null_terminated a) {
+  if (!*a)
+    return a;
+  rewrite();
+  return a + 1; // expected-error {{Safe C cannot prove 'a + 1' does not step past the terminator}}
+}
+
+// The array is reachable through a pointer (it is passed below), so a store
+// to it may write the string.
+void use_seen(int *__counted_by(2) s);
+int count_flags_escaped(const char *__null_terminated a, size_t k) {
+  int seen[2] = {0, 0};
+  int n = 0;
+  for (const char *__null_terminated p = a; *p; p++) { // expected-error {{Safe C cannot prove 'p++' does not step past the terminator}}
+    if (k < 2)
+      seen[k] = 1;
+    n++;
+  }
+  use_seen(seen);
+  return n;
+}

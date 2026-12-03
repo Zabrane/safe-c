@@ -6817,7 +6817,7 @@ ACCEPT spatial/examples/r_readdir.c
 ACCEPT spatial/examples/r_setenv.c
 REJECT spatial/examples/r_sigaction.c
 REJECT spatial/examples/r_socket.c
-REJECT spatial/examples/r_stridx.c
+ACCEPT spatial/examples/r_stridx.c
 REJECT spatial/examples/r_strtab.c
 REJECT spatial/examples/r_strtol.c
 REJECT spatial/examples/r_thread_arg.c
@@ -8844,7 +8844,7 @@ ACCEPT spatial/p/w14/n027_a.c
 ACCEPT spatial/p/w14/n027_b.c
 ACCEPT spatial/p/w14/n028_a.c
 REJECT spatial/p/w14/n028_b.c
-REJECT spatial/p/w14/n029_a.c
+ACCEPT spatial/p/w14/n029_a.c
 ACCEPT spatial/p/w14/n029_b.c
 REJECT spatial/p/w14/n030_a.c
 REJECT spatial/p/w14/n030_b.c
@@ -9021,15 +9021,15 @@ ACCEPT spatial/p/w15/o065_b.c
 ACCEPT spatial/p/w15/o066_a.c
 REJECT spatial/p/w15/o066_b.c
 ACCEPT spatial/p/w16/q001_a.c
-REJECT spatial/p/w16/q001_b.c
+ACCEPT spatial/p/w16/q001_b.c
 ACCEPT spatial/p/w16/q002_a.c
-REJECT spatial/p/w16/q002_b.c
+ACCEPT spatial/p/w16/q002_b.c
 REJECT spatial/p/w16/q003_a.c
 REJECT spatial/p/w16/q003_b.c
 ACCEPT spatial/p/w16/q004_a.c
-REJECT spatial/p/w16/q004_b.c
+ACCEPT spatial/p/w16/q004_b.c
 ACCEPT spatial/p/w16/q005_a.c
-REJECT spatial/p/w16/q005_b.c
+ACCEPT spatial/p/w16/q005_b.c
 REJECT spatial/p/w16/q006_a.c
 ACCEPT spatial/p/w16/q006_b.c
 REJECT spatial/p/w16/q007_a.c

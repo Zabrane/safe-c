@@ -34,17 +34,24 @@ static void comm(FILE *a, FILE *b, const int *__counted_by(3) show) {
 }
 
 int main(int argc, const char *__null_terminated *__counted_by(argc) argv) {
-  int show[3] = {1, 1, 1};
+  /* Local until the flags are read: a store to an array a pointer may reach
+     could write the flag string, which the loop below relies on not changing. */
+  int hide[3] = {0, 0, 0};
   int i = 1;
-  for (; i < argc && args_flags(argv[i]); i++)
-    for (const char *__null_terminated p = argv[i] + 1; *p; p++) {
+  for (; i < argc && args_flags(argv[i]); i++) {
+    const char *__null_terminated a = argv[i];
+    if (!*a) /* args_flags said it starts with '-'; the check says so to the compiler */
+      continue;
+    for (const char *__null_terminated p = a + 1; *p; p++) {
       char c = *p;
       if (c < '1' || c > '3')
         return fputs("usage: comm [-123] file1 file2\n", stderr), 1;
-      show[c - '1'] = 0;
+      hide[c - '1'] = 1;
     }
+  }
   if (i + 2 != argc)
     return fputs("usage: comm [-123] file1 file2\n", stderr), 1;
+  int show[3] = {!hide[0], !hide[1], !hide[2]};
   FILE *_Owned _Nullable a = fopen(argv[i], "r");
   if (!a)
     return perror(argv[i]), 1;

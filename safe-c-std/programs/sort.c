@@ -109,24 +109,34 @@ static int column(int argc, const char *__null_terminated _Static const *__count
 
 int main(int argc, const char *__null_terminated *__counted_by(argc) argv) {
   struct options o = {0, 0, 0, 0, 1};
+  /* Locals until the flags are read: o's address is taken, so a store to it
+     could write the flag string, which the loop relies on not changing. */
+  int number = 0, reverse = 0, unique = 0;
   int i = 1;
   for (; i < argc && args_flags(argv[i]); i++) {
     if (strcmp(argv[i], "-k") == 0 && column(argc, argv, &o.column))
       i++;
     else if (strcmp(argv[i], "-t") == 0 && i + 1 < argc)
       o.separator = *argv[++i];
-    else
-      for (const char *__null_terminated p = argv[i] + 1; *p; p++) {
+    else {
+      const char *__null_terminated a = argv[i];
+      if (!*a) /* args_flags said it starts with '-'; the check says so to the compiler */
+        continue;
+      for (const char *__null_terminated p = a + 1; *p; p++) {
         if (*p == 'n')
-          o.number = 1;
+          number = 1;
         else if (*p == 'r')
-          o.reverse = 1;
+          reverse = 1;
         else if (*p == 'u')
-          o.unique = 1;
+          unique = 1;
         else
           return fputs("usage: sort [-nru] [-t c] [-k column] [file ...]\n", stderr), 2;
       }
+    }
   }
+  o.number |= number;
+  o.reverse |= reverse;
+  o.unique |= unique;
   struct text all = {0};
   struct spans lines = {0};
   int ok = 1;
