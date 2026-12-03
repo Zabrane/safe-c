@@ -54,7 +54,7 @@ jobs:
       - name: Install tools (Linux)
         if: runner.os == 'Linux'
         # clang: the plain reference build the hole judges run under ASan, and the ASan runtime the Safe C build links.
-        run: sudo apt-get update && sudo apt-get install -y ninja-build cmake ccache clang
+        run: sudo apt-get update && sudo apt-get install -y ninja-build cmake ccache clang lld
 
       - name: Install tools (macOS)
         if: runner.os == 'macOS'
@@ -68,6 +68,8 @@ jobs:
           max-size: 2G
 
       - name: Configure
+        # lld on Linux: clang is larger than an arm64 call can reach (128 MB), and GNU ld fails to add the
+        # branch stubs ("relocation truncated to fit: R_AARCH64_CALL26"); lld does.
         run: |
           cmake -G Ninja -S llvm -B build \
             -DCMAKE_BUILD_TYPE=Release \
@@ -78,7 +80,8 @@ jobs:
             -DLLVM_TARGETS_TO_BUILD="X86;AArch64" \
             -DLLVM_ENABLE_ASSERTIONS=ON \
             -DLLVM_OPTIMIZED_TABLEGEN=ON \
-            -DLLVM_INCLUDE_TESTS=ON
+            -DLLVM_INCLUDE_TESTS=ON \
+            $([ "$RUNNER_OS" = Linux ] && echo -DLLVM_USE_LINKER=lld)
 
       - name: Build
         # LTO: on macOS the driver always passes -lto_library <clang>/../lib/libLTO.dylib, and ld warns when it is missing.
