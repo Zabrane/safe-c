@@ -137,7 +137,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 
 **Type attributes** (24): `PtrBidiIndexable`, `PtrIndexable`, `PtrSingle`, `PtrUnsafeIndexable`, `PtrTerminatedBy`, `PtrEndedBy`, `CountedBy`, `CountedByOrNull`, `SizedBy`, `SizedByOrNull`, `TypeNonNull`, `TypeNullable`, `TypeNullableResult`, `TypeNullUnspecified`, `AnnotateType`, `LifetimeBound`, `NoEscape`, `VectorSize`, `ExtVectorType`, `NoReturn`, `MayAlias`, `Mode`, `CDecl`, `NoThrow`
 
-**Errors** (110; the bounds, null and lifetime errors of Clang itself are not listed):
+**Errors** (111; the bounds, null and lifetime errors of Clang itself are not listed):
 
 | Rule | Message |
 |---|---|
@@ -165,6 +165,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `count-behind` | a count behind a pointer can be changed through another name; pass the count by value and return the new one |
 | `count-group-base` | a pointer and its count are set together, through a plain variable ('p->n', 's.n'); make a pointer to the element first |
 | `count-group-between` | a pointer and its count are set together, with nothing between them; move this before or after them, or use '_Set' |
+| `escape-always` | %0 can switch off Safe C's checks wherever the declaration is used, so '__unsafe' does not allow it; %1 |
 | `flex-bytes` | %0 keeps the length of its own array, so writing its bytes can make the length wrong; assign its fields by name |
 | `flex-cast` | nothing says the memory behind this pointer has the array that %0 ends with, or its length; allocate a %0 and fill it field by field |
 | `flex-nested` | %0 ends in an array whose length is a field, and inside another struct that length is not checked; keep a pointer to it |
