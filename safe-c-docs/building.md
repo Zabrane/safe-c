@@ -4,8 +4,9 @@
 
 ## Install
 
-`brew install safe-c-project/tap/safe-c` (macOS arm64, Linux x86_64), or unpack a
-[release package](https://github.com/safe-c-project/safe-c/releases). Either gives two commands:
+`brew install safe-c-project/tap/safe-c` (macOS arm64, Linux x86_64 and arm64), and `brew upgrade safe-c` for each new
+release. Without Homebrew, unpack a [release package](https://github.com/safe-c-project/safe-c/releases), or run
+[install.sh](../clang/utils/safe-c/install.sh) (again to upgrade). Either gives two commands:
 
 | Command | Language | What it runs |
 |---|---|---|
@@ -19,8 +20,7 @@ pass `-stdlib=libc++`), since its bounds checks are libc++'s.
 
 - **Base:** Apple's [swiftlang/llvm-project](https://github.com/swiftlang/llvm-project)
   `next` branch, which is LLVM `main` plus Apple's patches, including `-fbounds-safety`.
-- **Null safety:** the [nullability-safety](https://github.com/cs01/llvm-project/tree/nullability-safety)
-  fork, applied on top. Its own docs are in [NULLSAFE.md](../NULLSAFE.md).
+- **Null safety:** the nullability-safety analysis, applied on top. Its own docs are in [NULLSAFE.md](../NULLSAFE.md).
 - **Safe C:** the `-fsafe-c` flag and the rules above.
 - **Safe C++:** the `-fsafe-cxx` flag: an allowlist, Clang's lifetime analysis in a strict mode, and hardened libc++
   ([Safe C++](safe-cxx.md)).
