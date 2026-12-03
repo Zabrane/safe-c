@@ -2,7 +2,8 @@
 /* comm [-123] file1 file2: ported from suckless sbase (MIT). */
 #include "../args.h"
 
-static void print(int column, struct str s, const int *__counted_by(3) show) {
+static void print(int column, struct str s, const int *__counted_by(3) show)
+    _Pre(column >= 0 && column < 3) {
   if (!show[column])
     return;
   for (int i = 0; i < column; i++)
@@ -37,11 +38,12 @@ int main(int argc, const char *__null_terminated *__counted_by(argc) argv) {
   int i = 1;
   for (; i < argc && args_flags(argv[i]); i++)
     for (const char *__null_terminated p = argv[i] + 1; *p; p++) {
-      if (*p < '1' || *p > '3')
+      char c = *p;
+      if (c < '1' || c > '3')
         return fputs("usage: comm [-123] file1 file2\n", stderr), 1;
-      show[*p - '1'] = 0;
+      show[c - '1'] = 0;
     }
-  if (argc - i != 2)
+  if (i + 2 != argc)
     return fputs("usage: comm [-123] file1 file2\n", stderr), 1;
   FILE *_Owned _Nullable a = fopen(argv[i], "r");
   if (!a)

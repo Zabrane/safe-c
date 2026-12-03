@@ -84,7 +84,10 @@ static inline size_t json_get(const struct json *j, size_t i, struct str key) {
 
 /* Parsing: s is the input, *at where we are. Each returns 0 if it is not JSON. */
 static inline int json_peek_(struct str s, const size_t *at) {
-  return *at < s.len ? (unsigned char)s.p[*at] : -1;
+  size_t i = *at;
+  if (i >= s.len)
+    return -1;
+  return (unsigned char)s.p[i];
 }
 static inline void json_space_(struct str s, size_t *at) {
   int c = json_peek_(s, at);
@@ -153,7 +156,13 @@ static inline int json_hex_(struct str s, size_t *at, unsigned long *out) {
 /* UTF-8. */
 static inline int json_rune_(struct text *t, unsigned long r) {
   char b[4] = {0, 0, 0, 0};
-  size_t n = r < 0x80 ? 1 : r < 0x800 ? 2 : r < 0x10000 ? 3 : 4;
+  size_t n = 4;
+  if (r < 0x10000)
+    n = 3;
+  if (r < 0x800)
+    n = 2;
+  if (r < 0x80)
+    n = 1;
   for (size_t i = n; i-- > 1; r >>= 6)
     b[i] = (char)(0x80 | (r & 0x3f));
   b[0] = (char)(n == 1 ? r : n == 2 ? 0xc0 | r : n == 3 ? 0xe0 | r : 0xf0 | r);
@@ -193,9 +202,9 @@ static inline int json_string_(struct json *j, struct str s, size_t *at, struct 
         continue;
       }
       size_t e = str_find(STR("\"\\/bfnrt"), (char)c);
-      if (c == 0 || e == 8)
+      if (c == 0 || e >= 8)
         return 0;
-      one = str_part(STR("\"\\/\b\f\n\r\t"), e, 1).p[0];
+      one = "\"\\/\b\f\n\r\t"[e];
     }
     if (!text_add(&j->text, &one, 1))
       return 0;

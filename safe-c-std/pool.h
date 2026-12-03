@@ -29,7 +29,7 @@
     uint32_t cap;                                                              \
     name##_slot *_Owned _Nullable __counted_by(cap) slots;                     \
     uint32_t used, first_free; /* 1 + a slot's number; 0 is none */            \
-  } name##_pool;                                                               \
+  } _Invariant(used <= cap) name##_pool;                                       \
   /* Odd generations are live. */                                              \
   static inline T *_Nullable name##_get(name##_pool *p, name##_id id) {        \
     if (!p->slots || id.slot >= p->used || !(id.gen & 1))                      \
@@ -58,22 +58,30 @@
     uint32_t i = p->first_free;                                                \
     if (i == 0 && p->used == p->cap && !name##_grow(p))                        \
       return false;                                                            \
-    if (!p->slots)                                                             \
+    /* Locals: the stores below may change p's fields, as far as the        \
+       compiler knows, but not these. */                                       \
+    uint32_t cap = p->cap;                                                     \
+    name##_slot *_Nullable __counted_by(cap) slots = p->slots;                 \
+    if (!slots)                                                                \
       return false;                                                            \
     if (i) {                                                                   \
       i--;                                                                     \
-      p->first_free = p->slots[i].next_free;                                   \
-      memset(&p->slots[i].value, 0, sizeof p->slots[i].value);                 \
+      if (i >= cap) /* a free list link is plain data */                       \
+        return false;                                                          \
+      p->first_free = slots[i].next_free;                                      \
+      memset(&slots[i].value, 0, sizeof slots[i].value);                       \
     } else {                                                                   \
+      if (p->used >= cap)                                                      \
+        return false;                                                          \
       i = p->used++;                                                           \
     }                                                                          \
-    p->slots[i].gen++;                                                         \
+    slots[i].gen++;                                                            \
     out->slot = i;                                                             \
-    out->gen = p->slots[i].gen;                                                \
+    out->gen = slots[i].gen;                                                   \
     return true;                                                               \
   }                                                                            \
   static inline bool name##_remove(name##_pool *p, name##_id id) {             \
-    if (!name##_get(p, id) || !p->slots)                                       \
+    if (!name##_get(p, id) || !p->slots || id.slot >= p->used)                 \
       return false;                                                            \
     name##_slot *s = &p->slots[id.slot];                                       \
     s->gen++;                                                                  \
@@ -85,9 +93,9 @@
   }                                                                            \
   static inline void name##_free(name##_pool *_Empties p) {                        \
     free(_Take(p->slots));                                                     \
+    p->used = 0;                                                               \
     p->slots = NULL;                                                           \
     p->cap = 0;                                                                \
-    p->used = 0;                                                               \
     p->first_free = 0;                                                         \
   }                                                                            \
   struct name##_pool_needs_a_semicolon

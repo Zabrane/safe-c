@@ -27,7 +27,7 @@ SAFEC_MUST_USE static inline int file_read(const char *__null_terminated path, s
     ok = 0, why = errno ? errno : EIO;
   fclose(f);
   if (!ok) {
-    out->len = before;
+    text_truncate(out, before);
     return why;
   }
   return 0;
