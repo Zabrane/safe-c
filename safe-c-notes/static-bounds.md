@@ -291,6 +291,12 @@ The value domain gained, for the same programs:
   becomes a pointer except to be subscripted, and by any call other than a
   C library function that writes nothing. Only such a store or call could
   write the byte p points to.
+- `__null_terminated_to_indexable(x)` points at offset 0 of bounds of some
+  length of at least 0. For a local byte string p, that length is a ghost
+  variable that `strlen(p)` also reads; the same writes and calls that drop
+  the fact above kill it, since only they could move p's terminator.
+  `__indexable` locals use the ghosts of `__bidi_indexable` ones: an
+  `__indexable` pointer is a bidi one whose lower bound is itself.
 
 ### Suggestions in errors
 

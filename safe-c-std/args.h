@@ -34,8 +34,9 @@ SAFEC_MUST_USE static inline enum str_number_error args_int(int argc, const char
   int i = args_value(argc, argv, name);
   if (i <= 0 || i >= argc)
     return STR_EMPTY;
-  size_t n = strlen(argv[i]);
-  struct str s = {__null_terminated_to_indexable(argv[i]), n};
+  const char *__null_terminated a = argv[i];
+  size_t n = strlen(a);
+  struct str s = {__null_terminated_to_indexable(a), n};
   return str_int(s, out);
 }
 

@@ -1007,7 +1007,10 @@ private:
     return It->second;
   }
   bool isPtrVar(const VarDecl *VD) const {
-    return isLocal(VD) && VD->getType()->isBidiIndexablePointerType();
+    // An __indexable pointer is a bidi one whose lower bound is itself: the
+    // same ghosts describe it.
+    return isLocal(VD) && (VD->getType()->isBidiIndexablePointerType() ||
+                           VD->getType()->isIndexablePointerType());
   }
   VarId ghost(llvm::DenseMap<const VarDecl *, VarId> &M, const VarDecl *VD) {
     auto [It, New] = M.try_emplace(VD, 0);
@@ -2420,6 +2423,14 @@ private:
                      evalInt(BO->getRHS()), Ty, E);
       }
     }
+    // strlen of a local string: the length its to-indexable bounds have.
+    if (const auto *CE = dyn_cast<CallExpr>(E)) {
+      const FunctionDecl *FD = CE->getDirectCallee();
+      if (FD && FD->getIdentifier() && FD->getName() == "strlen" &&
+          CE->getNumArgs() == 1 && libcWrites(FD) == LibcWrites::Nothing)
+        if (auto L = strLenOf(CE->getArg(0)))
+          return Term::var(*L);
+    }
     // A call whose _Post the call's transfer recorded.
     if (const auto *CE = dyn_cast<CallExpr>(E))
       if (auto It = CallResults.find(CE); It != CallResults.end()) {
@@ -2859,6 +2870,23 @@ private:
       return evalPtr(MSE->getWrappedExpr());
     if (const auto *FE = dyn_cast<FullExpr>(E))
       return evalPtr(FE->getSubExpr());
+    // The array up to its terminator: from here, some length of at least 0
+    // (strlen's, for a local string).
+    if (const auto *TIE = dyn_cast<TerminatedByToIndexableExpr>(E)) {
+      std::optional<VarId> SL;
+      if (!TIE->includesTerminator())
+        SL = strLenOf(TIE->getPointer());
+      VarId L = SL ? *SL : tempFor(E, Ctx.getSizeType());
+      if (!SL) {
+        St->kill(L);
+        addRange(L, Ctx.getSizeType());
+      }
+      P.Known = true;
+      P.Off = Term::cst(0);
+      P.Cnt = Term::var(L);
+      P.CountElem = pointeeSize(E->getType());
+      return P;
+    }
     if (const auto *PPE = dyn_cast<BoundsSafetyPointerPromotionExpr>(E))
       return promotion(PPE);
     if (const auto *CE = dyn_cast<CastExpr>(E)) {
@@ -3134,17 +3162,51 @@ private:
     const auto *VTT = VD->getType()->getAs<ValueTerminatedType>();
     return VTT && VTT->getTerminatorValue(Ctx).isZero() ? VD : nullptr;
   }
+  /// strlen(p) for a local null-terminated pointer p, while neither p nor
+  /// any memory changes: the same calls and stores that end NonTerm end it.
+  llvm::DenseMap<const VarDecl *, VarId> StrLen;
+  std::optional<VarId> strLenOf(const Expr *P) {
+    P = asWritten(P);
+    const auto *DRE = dyn_cast<DeclRefExpr>(P);
+    const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+    if (!isLocal(VD))
+      return std::nullopt;
+    const auto *VTT = VD->getType()->getAs<ValueTerminatedType>();
+    if (!VTT || !VTT->getTerminatorValue(Ctx).isZero() ||
+        pointeeSize(VD->getType()) != 1)
+      return std::nullopt;
+    auto [It, New] = StrLen.try_emplace(VD, 0);
+    if (New) {
+      It->second = newVar(Ctx.getSizeType());
+      addRange(It->second, Ctx.getSizeType());
+    }
+    return It->second;
+  }
+  void dropString(const VarDecl *VD) {
+    St->dropNonTerm(VD);
+    if (auto It = StrLen.find(VD); It != StrLen.end()) {
+      St->kill(It->second);
+      addRange(It->second, Ctx.getSizeType());
+    }
+  }
+  void dropStrings() {
+    St->NonTerm.clear();
+    for (auto &[VD, V] : StrLen) {
+      St->kill(V);
+      addRange(V, Ctx.getSizeType());
+    }
+  }
   /// After the CFG element E: a write to a local pointer forgets its
   /// element; a store anywhere else, or a call that may write, may write the
   /// element itself. Stores to scalar locals (and '.' fields of them) whose
   /// address is never taken cannot: a string never lies in their bytes.
   void nonTermAfter(const Stmt *S) {
-    if (St->NonTerm.empty())
+    if (St->NonTerm.empty() && StrLen.empty())
       return;
     if (const auto *DS = dyn_cast<DeclStmt>(S)) {
       for (const Decl *Dc : DS->decls())
         if (const auto *VD = dyn_cast<VarDecl>(Dc))
-          St->dropNonTerm(VD);
+          dropString(VD);
       return;
     }
     const Expr *LHS = nullptr;
@@ -3157,10 +3219,10 @@ private:
     if (LHS) {
       const VarDecl *VD = localRoot(LHS);
       if (VD && isLocal(VD) && !ArrayEscaped.count(VD)) {
-        St->dropNonTerm(VD);
+        dropString(VD);
         return;
       }
-      St->NonTerm.clear();
+      dropStrings();
       return;
     }
     // A call anywhere in the element, unless the C library function writes
@@ -3179,7 +3241,7 @@ private:
       return llvm::any_of(X->children(), MayWrite);
     };
     if (MayWrite(S))
-      St->NonTerm.clear();
+      dropStrings();
   }
   void assumeNE(Term L, Term R) {
     if (!L.Known || !R.Known)

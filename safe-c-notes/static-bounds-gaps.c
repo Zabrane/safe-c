@@ -55,7 +55,8 @@ int g4_step(const char *__null_terminated a) {
   a++;
   return *a;
 }
-/* ... nor indexed through __null_terminated_to_indexable (bounds unknown) ... */
+/* ... nor indexed through __null_terminated_to_indexable (bounds unknown;
+   fixed 2026-12-03, offset 0 of a length strlen also reads) ... */
 char g4_index(const char *__null_terminated a) {
   const char *__indexable s = __null_terminated_to_indexable(a);
   size_t n = __builtin_get_pointer_upper_bound(s) - s;

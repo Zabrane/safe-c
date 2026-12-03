@@ -320,3 +320,12 @@ int count_flags_escaped(const char *__null_terminated a, size_t k) {
   use_seen(seen);
   return n;
 }
+
+// A call between may have shortened the string.
+struct str3 { const char *__counted_by(len) p; size_t len; };
+struct str3 whole_after_call(const char *__null_terminated a) {
+  size_t n = strlen(a);
+  rewrite();
+  struct str3 s = {__null_terminated_to_indexable(a), n}; // expected-error {{Safe C cannot prove}} expected-note {{}}
+  return s;
+}

@@ -299,3 +299,10 @@ int count_flags(const char *__null_terminated a) {
   }
   return n + seen[0];
 }
+
+// strlen of a local string is the length its to-indexable bounds have.
+struct str2 whole(const char *__null_terminated a) {
+  size_t n = strlen(a);
+  struct str2 s = {__null_terminated_to_indexable(a), n};
+  return s;
+}
