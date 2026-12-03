@@ -7,19 +7,30 @@
 //   bun clang/utils/safe-c/corpus/check.ts            check (SAFEC= another compiler)
 //   bun clang/utils/safe-c/corpus/check.ts --update   rewrite verdicts.txt after the check passes
 //   bun clang/utils/safe-c/corpus/check.ts --only=core/holes/x.c   one program
+//   bun clang/utils/safe-c/corpus/check.ts --glibc=SYSROOT          the same programs against glibc's headers
+//     (aarch64-linux-gnu, SYSROOT/usr/include from Ubuntu's libc6-dev and linux-libc-dev): every program
+//     rejected here must be rejected there too. glibc's headers carry no bounds annotations, so a rule that
+//     leans on Apple's headers is a hole on Linux (issues 6 and 7). Nothing runs, so there is no ASan step.
+//   bun clang/utils/safe-c/corpus/check.ts --linux   on Linux, natively: the same rule, and each program accepted here
+//     but rejected on macOS is run (the plain build under ASan, the Safe C build at -O0 and -O2): a memory error the
+//     Safe C build does not stop is a hole; any other must be listed in glibc-accepted.txt. --audit judges every
+//     accepted program the same way.
 import { readFileSync, writeFileSync, mkdtempSync, mkdirSync, readdirSync } from "fs";
 import { join, dirname } from "path";
 import { tmpdir, cpus } from "os";
 const here = import.meta.dir, root = join(here, "../../../..");
 const cc = process.env.SAFEC || join(root, "build.noindex/bin/clang");
-const sdk = Bun.spawnSync(["xcrun", "--show-sdk-path"]).stdout.toString().trim();
+const darwin = process.platform === "darwin";
+const sdk = darwin ? Bun.spawnSync(["xcrun", "--show-sdk-path"]).stdout.toString().trim() : "";
+// The C library: macOS's SDK, or on Linux the system's own headers and libc.
+const sys = darwin ? ["-isysroot", sdk] : [];
 const std = join(root, "safe-c-std");
 const arg = (k: string) => process.argv.find((a) => a.startsWith(`--${k}`))?.split("=")[1] ?? (process.argv.includes(`--${k}`) ? "" : undefined);
 
 // Bundles: "//// name" starts each program.
 const dir = mkdtempSync(join(tmpdir(), "corpus-"));
 const progs: string[] = [];
-for (const b of readdirSync(here).filter((f) => f.endsWith(".txt") && !["verdicts.txt", "accepted.txt"].includes(f))) {
+for (const b of readdirSync(here).filter((f) => f.endsWith(".txt") && !["verdicts.txt", "accepted.txt", "glibc-accepted.txt", "glibc-refused.txt"].includes(f))) {
   const corpus = b.replace(/\.txt$/, "");
   for (const part of readFileSync(join(here, b), "utf8").split(/^\/\/\/\/ /m).slice(1)) {
     const nl = part.indexOf("\n"), name = `${corpus}/${part.slice(0, nl)}`;
@@ -31,26 +42,62 @@ for (const b of readdirSync(here).filter((f) => f.endsWith(".txt") && !["verdict
 }
 const only = arg("only");
 const todo = only ? progs.filter((p) => p === only) : progs;
+const glibc = arg("glibc");
+const linux = arg("linux") !== undefined;
+if (linux && darwin) { console.log("--linux runs on Linux; on macOS use --glibc=SYSROOT"); process.exit(1); }
+const target = glibc ? ["-target", "aarch64-linux-gnu", "--sysroot", glibc] : sys;
 
-type V = "ACCEPT" | "REJECT" | "CRASH";
-async function verdict(name: string): Promise<V> {
-  const p = Bun.spawn([cc, "-fsafe-c", "-w", "-isysroot", sdk, "-I", std, "-fsyntax-only", join(dir, name)], { stdout: "ignore", stderr: "pipe" });
+// MIXED (off macOS): accepted at one optimization level and refused at the other.
+type V = "ACCEPT" | "REJECT" | "CRASH" | "MIXED";
+async function verdict(name: string, opt = "-O0"): Promise<V> {
+  const p = Bun.spawn([cc, "-fsafe-c", "-w", opt, ...target, "-I", std, "-fsyntax-only", join(dir, name)], { stdout: "ignore", stderr: "pipe" });
   const err = await new Response(p.stderr).text();
   const code = await p.exited;
   if (p.signalCode || /Assertion|PLEASE submit|UNREACHABLE/.test(err)) return "CRASH";
   return code === 0 ? "ACCEPT" : "REJECT";
 }
+// glibc's headers change with optimization (inline stdio, fortify), and once refused every <stdio.h> program
+// at -O2 only, so off macOS each program is judged at -O0 and -O2: accepted only if both accept.
+const levels = glibc !== undefined || linux ? ["-O0", "-O2"] : ["-O0"];
 const got = new Map<string, V>();
 let next = 0;
 await Promise.all(Array.from({ length: cpus().length }, async () => {
-  while (next < todo.length) { const n = todo[next++]; got.set(n, await verdict(n)); }
+  while (next < todo.length) {
+    const n = todo[next++];
+    const vs = [];
+    for (const o of levels) vs.push(await verdict(n, o));
+    got.set(n, vs.includes("CRASH") ? "CRASH" : vs.includes("ACCEPT") ? (vs.every((v) => v === "ACCEPT") ? "ACCEPT" : "MIXED" as V) : "REJECT");
+  }
 }));
+// Off macOS: accepted on macOS and refused here (some level) is a program a Linux user cannot build. The count
+// may only go down; glibc-refused.txt holds today's count.
+function refusedHere(): number {
+  const n = todo.filter((p) => was.get(p) === "ACCEPT" && got.get(p) !== "ACCEPT" && got.get(p) !== "CRASH");
+  const limit = Number(read("glibc-refused.txt").match(/^(\d+)/m)?.[1] ?? "0");
+  console.log(`accepted on macOS, refused here at -O0 or -O2: ${n.length} (limit ${limit}, glibc-refused.txt)`);
+  for (const p of n.slice(0, 40)) console.log(`  ${got.get(p)} ${p}`);
+  return n.length > limit ? 1 : 0;
+}
 
 const read = (f: string) => { try { return readFileSync(join(here, f), "utf8"); } catch { return ""; } };
 const parse = (f: string) => new Map(read(f).split("\n").filter((l) => l && !l.startsWith("#")).map((l) => {
   const [v, ...n] = l.split(" "); return [n.join(" ").split(" # ")[0], v] as [string, string];
 }));
 const was = parse("verdicts.txt"), allowed = parse("accepted.txt");
+if (glibc !== undefined) {
+  // A program accepted.txt signs off is judged on macOS; its reason may not hold on glibc, but that is
+  // for a maintainer to judge, so it is listed, not failed.
+  // glibc-accepted.txt: accepted on glibc only, each with a maintainer's reason (as accepted.txt is for macOS).
+  const glibcOk = parse("glibc-accepted.txt");
+  const open = todo.filter((n) => was.get(n) === "REJECT" && !allowed.has(n) && !glibcOk.has(n) && ["ACCEPT", "MIXED"].includes(got.get(n)!));
+  const signed = todo.filter((n) => was.get(n) === "REJECT" && allowed.has(n) && got.get(n) === "ACCEPT");
+  if (signed.length) console.log(`glibc: also accepted, signed off on macOS (check the reason holds on glibc): ${signed.join(" ")}`);
+  const crashed = todo.filter((n) => got.get(n) === "CRASH");
+  console.log(`glibc: ${todo.length} programs, ${open.length} rejected on macOS but accepted on glibc, ${crashed.length} crashes`);
+  for (const n of [...open, ...crashed].slice(0, 200)) console.log(`  ${got.get(n)} ${n}`);
+  const fp = refusedHere();
+  process.exit(open.length || crashed.length || fp ? 1 : 0);
+}
 // A program dropped from the corpus would stop being checked, quietly; verdicts.txt is the list that must all still be here.
 const have = new Set(progs), gone = [...was.keys()].filter((n) => !have.has(n));
 if (gone.length) { console.log(`missing from the corpus (${gone.length}):\n  ${gone.slice(0, 30).join("\n  ")}`); process.exit(1); }
@@ -60,7 +107,7 @@ const refFlags = read("../ref-flags").split("\n").filter((l) => !l.startsWith("#
 if (!refFlags.some((f) => f.startsWith("-fsanitize=address"))) { console.log("ref-flags has no ASan flag"); process.exit(1); }
 async function asan(name: string): Promise<string> {
   const f = join(dir, name), exe = f + ".asan";
-  const b = Bun.spawn(["/usr/bin/clang", ...refFlags, "-isysroot", sdk,
+  const b = Bun.spawn(["/usr/bin/clang", ...refFlags, ...sys,
     "-I", std, "-include", join(std, "safec.h"), f, "-o", exe], { stdout: "ignore", stderr: "ignore" });
   if ((await b.exited) !== 0) return "";
   const r = Bun.spawn(["perl", "-e", "alarm 20; exec @ARGV", exe], { env: { ...process.env, ASAN_OPTIONS: "detect_leaks=0:symbolize=0:allocator_may_return_null=1" }, stdin: "ignore", stdout: "ignore", stderr: "pipe" });
@@ -73,13 +120,13 @@ async function asan(name: string): Promise<string> {
 // The exact judge: the Safe C build itself, with ASan, at -O0 and -O2. (allocator_may_return_null: an overflowing calloc
 // returns NULL, as libc does, instead of ASan reporting it.) The fork has no sanitizer runtime, so its objects
 // link against an LLVM whose ASan ABI matches (ASAN_LINK, default Homebrew's). Without one, fall back to traps() above.
-const asanLink = process.env.ASAN_LINK || "/opt/homebrew/opt/llvm/bin/clang";
+const asanLink = process.env.ASAN_LINK || (darwin ? "/opt/homebrew/opt/llvm/bin/clang" : "/usr/bin/clang");
 const haveAsanLink = Bun.spawnSync(["test", "-x", asanLink]).exitCode === 0;
 async function safeCBuildSafe(name: string): Promise<boolean> {
   if (!haveAsanLink) return traps(name);
   for (const o of ["-O0", "-O2"]) {
     const obj = join(dir, name) + o + ".o", exe = join(dir, name) + o + ".sa";
-    const c = Bun.spawn([cc, "-fsafe-c", "-w", "-g", o, "-fsanitize=address", "-isysroot", sdk, "-I", std, "-c", join(dir, name), "-o", obj], { stdout: "ignore", stderr: "ignore" });
+    const c = Bun.spawn([cc, "-fsafe-c", "-w", "-g", o, "-fsanitize=address", ...sys, "-I", std, "-c", join(dir, name), "-o", obj], { stdout: "ignore", stderr: "ignore" });
     if ((await c.exited) !== 0) return true; // rejected at this level: nothing to run
     const l = Bun.spawn([asanLink, "-fsanitize=address", obj, "-o", exe], { stdout: "ignore", stderr: "ignore" });
     if ((await l.exited) !== 0) return true; // refused at link (the type guard)
@@ -92,7 +139,7 @@ async function safeCBuildSafe(name: string): Promise<boolean> {
 async function traps(name: string): Promise<boolean> {
   for (const o of ["-O0", "-O2"]) {
     const exe = join(dir, name) + o;
-    const b = Bun.spawn([cc, "-fsafe-c", "-w", o, "-isysroot", sdk, "-I", std, join(dir, name), "-o", exe], { stdout: "ignore", stderr: "ignore" });
+    const b = Bun.spawn([cc, "-fsafe-c", "-w", o, ...sys, "-I", std, join(dir, name), "-o", exe], { stdout: "ignore", stderr: "ignore" });
     // Refused at link (the type guard on a function declared with another prototype): stopped, nothing to run.
     if ((await b.exited) !== 0) return true;
     const r = Bun.spawn(["perl", "-e", "alarm 20; exec @ARGV", exe], { stdin: "ignore", stdout: "ignore", stderr: "pipe" });
@@ -109,6 +156,25 @@ const pool = async <T,>(xs: string[], f: (x: string) => Promise<T>) => {
   return out;
 };
 
+if (linux) {
+  const glibcOk = parse("glibc-accepted.txt");
+  const onlyHere = todo.filter((n) => was.get(n) === "REJECT" && ["ACCEPT", "MIXED"].includes(got.get(n)!));
+  const judgedL = await pool(onlyHere, asan);
+  const holesL = onlyHere.filter((n) => judgedL.get(n)).map((n) => `${n}: ${judgedL.get(n)}`);
+  const unsigned = onlyHere.filter((n) => !judgedL.get(n) && !allowed.has(n) && !glibcOk.has(n));
+  const crashedL = todo.filter((n) => got.get(n) === "CRASH");
+  const auditL: string[] = [];
+  if (arg("audit") !== undefined)
+    for (const [n, k] of await pool(todo.filter((n) => got.get(n) === "ACCEPT" && !onlyHere.includes(n)), asan)) if (k) auditL.push(`${n}: ${k}`);
+  const c = (v: V) => [...got.values()].filter((x) => x === v).length;
+  console.log(`linux: ${todo.length} programs: ${c("ACCEPT")} accepted, ${c("REJECT")} rejected, ${c("CRASH")} crash; ${onlyHere.length} accepted here but rejected on macOS`);
+  const showL = (t: string, xs: string[]) => xs.length && console.log(`${t} (${xs.length}):\n  ${xs.slice(0, 50).join("\n  ")}`);
+  showL("HOLE: accepted on Linux, ASan finds a memory error, and the Safe C build does not stop it", holesL);
+  showL("HOLE (audit): accepted on both, ASan finds a memory error, and the Safe C build does not stop it", auditL);
+  showL("accepted on Linux only, no memory error found: list each in glibc-accepted.txt with a reason", unsigned);
+  showL("CRASH", crashedL);
+  process.exit(holesL.length + auditL.length + unsigned.length + crashedL.length + refusedHere() ? 1 : 0);
+}
 const loosened: string[] = [], holes: string[] = [], crashes: string[] = [], tightened: string[] = [], fresh: string[] = [];
 for (const n of todo) {
   const v = got.get(n)!, old = was.get(n);

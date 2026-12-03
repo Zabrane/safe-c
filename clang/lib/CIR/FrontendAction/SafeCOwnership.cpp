@@ -2895,11 +2895,18 @@ void FunctionCheck::call(cir::CallOp Op) {
       return NewOwner(Name == "malloc", Name != "malloc");
     case Lib::ZeroedOwner:
       return NewOwner(true, false);
-    case Lib::UntilNextCall:
-      setNode(Res, borrow(Value(), false));
+    case Lib::UntilNextCall: {
+      // readdir's entry is also inside its DIR, so closing or giving away the
+      // DIR ends it, in the same call too (issue 7: f(e, d) closes d, reads e).
+      Node N = borrow(Value(), false);
+      if (Name == "readdir" && !Args.empty())
+        if (std::optional<Value> B = base(Args[0], "passed"); B && *B)
+          N = borrow(*B, false);
+      setNode(Res, std::move(N));
       Temporaries.insert(Res);
       Vals[Res] = mk(Val::Pointer, Res);
       return;
+    }
     case Lib::EndOut:
     case Lib::OwnerOut: {
       if (ResPtr)

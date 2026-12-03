@@ -2857,6 +2857,22 @@ static void checkDeclAllowed(Sema &S, const Decl *D) {
       S.SafeCDiag(FD->getLocation(), "types-file")
           << ("this declaration of '" + FD->getName() + "'").str();
   }
+  // The same contract when the types file comes first: safec.h, which the
+  // driver includes before anything, restates libc functions that glibc's
+  // header declares only later (issue 5).
+  if (const auto *FD = dyn_cast<FunctionDecl>(D);
+      FD && !FD->isThisDeclarationADefinition() &&
+      // (Before it, at most the compiler's own declaration of a builtin.)
+      llvm::all_of(FD->redecls(),
+                   [&](const FunctionDecl *R) {
+                     return R == FD || R->isImplicit() ||
+                            !S.getSourceManager().isBeforeInTranslationUnit(
+                                R->getLocation(), FD->getLocation());
+                   }) &&
+      FD->isExternC() &&
+      S.getPreprocessor().isSafeCTypesFile(FD->getLocation()))
+    const_cast<FunctionDecl *>(FD)->addAttr(
+        AnnotateAttr::CreateImplicit(S.Context, "safec_types", nullptr, 0));
   if (const auto *FD = dyn_cast<FunctionDecl>(D);
       FD && SafeCRedeclared && FD->getIdentifier() && FD->isExternC() &&
       !S.getSourceManager().isInSystemHeader(FD->getLocation())) {

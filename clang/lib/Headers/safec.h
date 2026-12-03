@@ -154,12 +154,68 @@ __attribute__((__pure__)) char *strstr(const char *__null_terminated,
                                        const char *__null_terminated);
 char *strcpy(char *, const char *__null_terminated);
 char *strcat(char *, const char *__null_terminated);
-char *strdup(const char *__null_terminated);
+char *__null_terminated strdup(const char *__null_terminated);
 int puts(const char *__null_terminated);
 int atoi(const char *__null_terminated);
 long atol(const char *__null_terminated);
 double atof(const char *__null_terminated);
 char *getenv(const char *__null_terminated);
+#ifndef __APPLE__
+/* The functions Safe C trusts because the header ties each buffer to its size
+   (checkSafeCLibraryCall's sized list). glibc's and musl's headers do not, so
+   without these a size larger than the buffer went unchecked (issue 6). The
+   annotations are Apple's (_LIBC_COUNT, _LIBC_SIZE, _LIBC_CSTR). FILE is
+   'struct _IO_FILE' in both glibc and musl. */
+/* glibc's <ctype.h> macros index a table pointer that has no bounds
+   ('(*__ctype_b_loc())[c]'); this glibc switch makes isspace() and the rest
+   plain calls (issue 5). */
+#define __NO_CTYPE 1
+/* With optimization glibc adds inline versions of getc, putc and others
+   (<bits/stdio.h>) that step FILE's unbounded buffer pointers, so every
+   program using <stdio.h> was refused at -O2. Without them it calls the
+   library functions, as at -O0. */
+#ifndef __NO_INLINE__
+#define __NO_INLINE__ 1
+#endif
+__safec_size_t strnlen(const char *__counted_by(__n) __s, __safec_size_t __n);
+struct _IO_FILE;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wbuiltin-requires-header"
+void *__sized_by_or_null(__size) malloc(__safec_size_t __size);
+void *__sized_by_or_null(__count *__size)
+    calloc(__safec_size_t __count, __safec_size_t __size);
+void *__sized_by_or_null(__size)
+    realloc(void *__unsafe_indexable __ptr, __safec_size_t __size);
+void *__sized_by_or_null(__size)
+    aligned_alloc(__safec_size_t __alignment, __safec_size_t __size);
+void *memcpy(void *__sized_by(__n) __dst, const void *__sized_by(__n) __src,
+             __safec_size_t __n);
+void *memmove(void *__sized_by(__len) __dst,
+              const void *__sized_by(__len) __src, __safec_size_t __len);
+void *memset(void *__sized_by(__len) __b, int __c, __safec_size_t __len);
+int memcmp(const void *__sized_by(__n) __s1, const void *__sized_by(__n) __s2,
+           __safec_size_t __n);
+void *memchr(const void *__sized_by(__n) __s, int __c, __safec_size_t __n);
+void bzero(void *__sized_by(__n) __s, __safec_size_t __n);
+void bcopy(const void *__sized_by(__n) __src, void *__sized_by(__n) __dst,
+           __safec_size_t __n);
+char *__null_terminated strndup(const char *__counted_by(__n) __s1,
+                                __safec_size_t __n);
+int snprintf(char *__counted_by(__size) __str, __safec_size_t __size,
+             const char *__null_terminated __format, ...);
+int vsnprintf(char *__counted_by(__size) __str, __safec_size_t __size,
+              const char *__null_terminated __format, __builtin_va_list);
+char *fgets(char *__counted_by(__size) __str, int __size,
+            struct _IO_FILE *__stream);
+__safec_size_t fread(void *__sized_by(__size *__nitems) __ptr,
+                     __safec_size_t __size, __safec_size_t __nitems,
+                     struct _IO_FILE *__stream);
+__safec_size_t fwrite(const void *__sized_by(__size *__nitems) __ptr,
+                      __safec_size_t __size, __safec_size_t __nitems,
+                      struct _IO_FILE *__stream);
+char *__null_terminated strerror(int __errnum);
+#pragma clang diagnostic pop
+#endif /* __APPLE__ */
 #endif
 
 /* __unsafe marks a block or a function in which Safe C's own rules are not

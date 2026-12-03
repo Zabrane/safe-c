@@ -5043,6 +5043,30 @@ static StringRef safeCLibcName(const FunctionDecl *FD) {
   return N;
 }
 
+/// Safe C: a libc function, declared in a system header under /usr/include/
+/// (a directory the build marks with -isystem is not libc), and otherwise only
+/// in types files. glibc's declaration comes after safec.h's restatement, so
+/// the first declaration is not always the system header's (issue 5).
+static bool isSafeCLibcDecl(Sema &S, const FunctionDecl *FD) {
+  SourceManager &SM = S.getSourceManager();
+  bool InLibc = false;
+  for (const FunctionDecl *R : FD->redecls()) {
+    if (R->isImplicit()) // the compiler's own declaration of a builtin
+      continue;
+    if (SM.isInSystemHeader(R->getLocation())) {
+      InLibc |= SM.getFilename(SM.getSpellingLoc(R->getLocation()))
+                    .contains("/usr/include/");
+      continue;
+    }
+    if (!llvm::any_of(R->specific_attrs<AnnotateAttr>(),
+                      [](const AnnotateAttr *A) {
+                        return A->getAnnotation() == "safec_types";
+                      }))
+      return false;
+  }
+  return InLibc;
+}
+
 /// Safe C: raw bytes written into memory that holds pointers forge pointers.
 /// Any call that passes such memory to a writable 'void *' parameter is
 /// checked by what the callee does with it: a copy must come from the same
@@ -5085,35 +5109,33 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
   if (!FD->hasAttr<UnavailableAttr>() &&
       (!FD->getBuiltinID() || !FD->getIdentifier() ||
        !FD->getName().starts_with("__")))
-    if (S.getSourceManager().isInSystemHeader(
-            FD->getCanonicalDecl()->getLocation()) &&
-        FD->isExternC() &&
-        // (A directory the build marks with -isystem is trusted.)
-        S.getSourceManager()
-            .getFilename(S.getSourceManager().getSpellingLoc(
-                FD->getCanonicalDecl()->getLocation()))
-            .contains("/usr/include/")) {
+    if (FD->isExternC() && isSafeCLibcDecl(S, FD)) {
       static const llvm::StringSet<> Checked = {
           "malloc", "calloc", "realloc", "reallocf", "free", "aligned_alloc",
           "memcpy", "memmove", "memset", "memcmp", "memchr", "bzero", "bcopy",
           "printf", "fprintf", "dprintf", "snprintf", "vsnprintf", "vprintf",
           "vfprintf", "asprintf", "scanf", "fscanf", "sscanf", "perror",
           "qsort", "bsearch", "strtol", "strtoul", "strtoll", "strtoull",
-          "strtod", "strtof", "strtold", "fopen", "fdopen", "freopen",
-          "fclose", "popen", "pclose", "opendir", "closedir", "pthread_create",
+          "strtod", "strtof", "strtold", "fopen", "fdopen", "freopen", "fclose",
+          "popen", "pclose", "opendir", "closedir", "pthread_create",
           "pthread_join", "pthread_self", "pthread_equal", "time", "signal",
           "sigaction", "abort", "exit", "atexit", "setlocale", "strdup",
-          "strndup", "fgets", "fputs", "puts", "fputc", "fgetc",
-          "getc", "putc", "ungetc", "fread", "fwrite", "fflush", "feof",
-          "ferror", "clearerr", "fseek", "ftell", "rewind", "fileno", "remove",
-          "rename", "tmpfile", "system", "getenv", "strerror", "modf", "frexp",
-          "va_copy", "strftime", "localtime_r", "gmtime_r", "mktime", "timegm"};
+          // assert(): string literals and a line number (issue 5).
+          "__assert_fail", "__assert_rtn", "strndup", "fgets", "fputs", "puts",
+          "fputc", "fgetc", "getc", "putc", "ungetc", "fread", "fwrite",
+          "fflush", "feof", "ferror", "clearerr", "fseek", "ftell", "rewind",
+          "fileno", "remove", "rename", "tmpfile", "system", "getenv",
+          "strerror", "modf", "frexp", "va_copy", "strftime", "localtime_r",
+          "gmtime_r", "mktime", "timegm"};
       static const llvm::StringSet<> Never = {
           "setvbuf", "setbuf", "setbuffer", "setlinebuf", "setenv", "putenv",
           "unsetenv", "munmap", "mmap", "strtok", "strtok_r", "strsep",
-          "strfmon", "strfmon_l", "poll", "vm_deallocate", "mach_vm_deallocate",
-          "vm_protect", "mach_vm_protect", "vm_map", "mach_vm_map",
-          "vm_remap", "vm_write", "mach_vm_write", "getline", "getdelim", "vsprintf"};
+          // nfds says how many bits of each fd_set to read and write; an
+          // fd_set holds FD_SETSIZE (corpus i053 on glibc: select(5000, &f)).
+          "select", "pselect", "strfmon", "strfmon_l", "poll", "vm_deallocate",
+          "mach_vm_deallocate", "vm_protect", "mach_vm_protect", "vm_map",
+          "mach_vm_map", "vm_remap", "vm_write", "mach_vm_write", "getline",
+          "getdelim", "vsprintf"};
       // strerror writes the text of an unknown error into one buffer all
       // threads share, a race inside libc that TSan cannot see (blind thread
       // round 16, o13).
@@ -5122,6 +5144,26 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
         return;
       }
       bool Bad = Never.contains(FD->getName());
+      // Of the Checked list, these are trusted only because the declaration
+      // ties each buffer (-1: the result) to its size, as Apple's does and
+      // safec.h's restatement does on glibc; a libc whose header does not, and
+      // that safec.h does not cover, is refused rather than believed (issue
+      // 6: snprintf(b, 64) into char b[4] on glibc).
+      static const llvm::StringMap<llvm::SmallVector<int, 2>> Sized = {
+          {"malloc", {-1}},    {"calloc", {-1}},        {"realloc", {-1}},
+          {"reallocf", {-1}},  {"aligned_alloc", {-1}}, {"memcpy", {0, 1}},
+          {"memmove", {0, 1}}, {"memset", {0}},         {"memcmp", {0, 1}},
+          {"memchr", {0}},     {"bzero", {0}},          {"bcopy", {0, 1}},
+          {"snprintf", {0}},   {"vsnprintf", {0}},      {"strndup", {0}},
+          {"fgets", {0}},      {"fread", {0}},          {"fwrite", {0}}};
+      if (auto It = Sized.find(FD->getName()); It != Sized.end())
+        for (int I : It->second) {
+          QualType T = I < 0 ? FD->getReturnType()
+                       : unsigned(I) < FD->getNumParams()
+                           ? FD->getParamDecl(I)->getType()
+                           : QualType();
+          Bad |= T.isNull() || !T->isBoundsAttributedType();
+        }
       // What a system call does with '...' depends on its other arguments.
       if (FD->isVariadic() && !FD->hasAttr<FormatAttr>())
         for (unsigned I = FD->getNumParams(), N = TheCall->getNumArgs(); I < N;

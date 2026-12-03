@@ -4307,8 +4307,11 @@ static bool mergeFunctionDeclBoundsAttributes(FunctionDecl *New,
     BoundsSafetyPointerAttributes Attributes;
     if (auto *NewPTy = NewTy->getAs<PointerType>())
       Attributes = NewPTy->getPointerAttributes();
-    if (Attributes.isUnspecified())
-      if (auto *OldPTy = NewTy->getAs<PointerType>())
+    // An unannotated pointer takes the earlier declaration's kind, except a
+    // terminated one: mergeFunctionDeclTerminatedByAttribute merges that, and
+    // only into a pointer still unspecified.
+    if (Attributes.isUnspecified() && !OldTy->isValueTerminatedType())
+      if (auto *OldPTy = OldTy->getAs<PointerType>())
         Attributes = OldPTy->getPointerAttributes();
 
     QualType MergeTy = Self.Context.getPointerType(MergePointeeTy, Attributes);
@@ -4419,6 +4422,13 @@ static bool mergeFunctionDeclTerminatedByAttribute(FunctionDecl *New,
         << /*terminated_by_*/ 5 << 0;
     Self.Diag(OldLoc, diag::note_previous_declaration);
   };
+  // Safe C: a types file's declaration is the function's contract, and
+  // safec.h (a types file the driver includes first) comes before the libc
+  // header on glibc, whose declaration then gives its pointers the defaults.
+  const bool OldIsSafeCContract =
+      Self.getLangOpts().SafeC &&
+      Self.getPreprocessor().isSafeCTypesFile(Old->getLocation()) &&
+      Self.getSourceManager().isInSystemHeader(New->getLocation());
 
   std::function<QualType(QualType, QualType, QualType, QualType)>
       mergeTerminatedByAttributes = [&](QualType NewTy, QualType OldTy,
@@ -4450,7 +4460,7 @@ static bool mergeFunctionDeclTerminatedByAttribute(FunctionDecl *New,
 
     if (!NewVTTy && OldVTTy) {
       // Take the old type attribute
-      if (NewTy->isUnspecifiedPointerType()) {
+      if (NewTy->isUnspecifiedPointerType() || OldIsSafeCContract) {
         Attributes = OldTy->getAs<PointerType>()->getPointerAttributes();
         QualType MergeTy = Ctx.getPointerType(MergePointeeTy, Attributes);
         return Ctx.getValueTerminatedType(MergeTy,

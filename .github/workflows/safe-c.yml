@@ -40,6 +40,8 @@ jobs:
         include:
           - os: ubuntu-24.04
             name: linux-x86_64
+          - os: ubuntu-24.04-arm
+            name: linux-arm64
           - os: macos-15
             name: macos-arm64
     runs-on: ${{ matrix.os }}
@@ -51,14 +53,14 @@ jobs:
 
       - name: Install tools (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y ninja-build cmake ccache
+        # clang: the plain reference build the hole judges run under ASan, and the ASan runtime the Safe C build links.
+        run: sudo apt-get update && sudo apt-get install -y ninja-build cmake ccache clang
 
       - name: Install tools (macOS)
         if: runner.os == 'macOS'
         run: brew install ninja ccache
 
       - uses: oven-sh/setup-bun@v2
-        if: runner.os == 'macOS'
 
       - uses: hendrikmuhs/ccache-action@v1.2
         with:
@@ -82,7 +84,6 @@ jobs:
         # LTO: on macOS the driver always passes -lto_library <clang>/../lib/libLTO.dylib, and ld warns when it is missing.
         run: ninja -C build clang FileCheck count not split-file llvm-config $([ "$RUNNER_OS" = macOS ] && echo LTO)
 
-      # Linux has no annotated libc yet (overview.md, Limits): it is built and packaged, not tested.
       - name: Ownership checker is in this build
         if: runner.os == 'macOS'
         run: |
@@ -93,6 +94,13 @@ jobs:
       - name: Gates
         if: runner.os == 'macOS'
         run: SAFEC=$PWD/build/bin/clang clang/utils/safe-c/check-all.sh lit headers libc misuse docs corpus holes cve ports types std races cxx
+
+      # glibc's headers say nothing about sizes, so rules that lean on Apple's are holes here (issues 5 to 7, shipped
+      # in v0.3.5 when Linux was built and packaged but not tested). The corpus runs natively: what Linux accepts and
+      # macOS rejects is judged under ASan, as is every accepted program (--audit).
+      - name: Gates (Linux)
+        if: runner.os == 'Linux'
+        run: SAFEC=$PWD/build/bin/clang clang/utils/safe-c/check-all.sh linux
 
       - name: Ownership checker is built in
         run: |

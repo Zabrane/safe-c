@@ -1,0 +1,5 @@
+43
+# Programs accepted on macOS but refused against glibc's headers (at -O0 or -O2), by check.ts --glibc and --linux.
+# Each is a program a Linux user cannot build. The number on the first line may only go down; lower it when a fix lands.
+# 2026-12-03: 43. Largest groups: sscanf/scanf (glibc calls them __isoc99_*, no ownership contract), read/write/pread/
+# pwrite/getcwd/wmem*/mbstowcs and other functions Apple's headers size and glibc's do not, qsort's comparator type.

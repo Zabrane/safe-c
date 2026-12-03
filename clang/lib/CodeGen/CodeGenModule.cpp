@@ -1420,6 +1420,15 @@ void CodeGenModule::emitSafeCTypeSignatures() {
     if (SM.isInSystemHeader(Canon->getLocation()) ||
         SM.isInSystemHeader(VD->getLocation()))
       continue;
+    // A types file's declaration describes a library function, which no Safe
+    // C file defines (safec.h's libc restatements on glibc, issue 5).
+    if (llvm::any_of(VD->redecls(), [](const Decl *R) {
+          return llvm::any_of(R->specific_attrs<AnnotateAttr>(),
+                              [](const AnnotateAttr *A) {
+                                return A->getAnnotation() == "safec_types";
+                              });
+        }))
+      continue;
     QualType T = getContext().getCanonicalType(Canon->getType());
     // Both files describe the first declaration they saw (a shared header's).
     // An array's own size is left to the types above.
