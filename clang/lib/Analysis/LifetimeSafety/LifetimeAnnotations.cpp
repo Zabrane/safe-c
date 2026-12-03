@@ -18,6 +18,7 @@
 #include "clang/AST/TypeLoc.h"
 #include "clang/Analysis/AnyCall.h"
 #include "clang/Basic/OperatorKinds.h"
+#include "clang/Basic/SourceManager.h"
 #include "llvm/ADT/StringSet.h"
 
 namespace clang::lifetimes {
@@ -544,6 +545,68 @@ bool isSafeCXXElementAccessor(const CXXMethodDecl &MD) {
       "rbegin", "rend",  "cbegin",      "cend",        "data",
       "find",   "value", "lower_bound", "upper_bound", "equal_range"};
   return Accessors.contains(MD.getName());
+}
+
+static bool isSafeCXXSuppressAttr(const Attr *A) {
+  if (const auto *SA = dyn_cast<SuppressAttr>(A))
+    for (StringRef Id : SA->diagnosticIdentifiers())
+      if (Id == "safe-c" || Id == "safe-cxx")
+        return true;
+  return false;
+}
+
+bool isSafeCXXUnsafeDecl(const Decl *D) {
+  for (; D; D = dyn_cast_or_null<Decl>(D->getDeclContext())) {
+    if (llvm::any_of(D->attrs(), isSafeCXXSuppressAttr))
+      return true;
+    if (const auto *FD = dyn_cast<FunctionDecl>(D))
+      if (const FunctionDecl *P = FD->getTemplateInstantiationPattern())
+        if (llvm::any_of(P->attrs(), isSafeCXXSuppressAttr))
+          return true;
+  }
+  return false;
+}
+
+bool isSafeCXXRangeForAccessor(const CXXMethodDecl &MD) {
+  if (!MD.getIdentifier() || (MD.getName() != "begin" && MD.getName() != "end"))
+    return false;
+  const SourceManager &SM = MD.getASTContext().getSourceManager();
+  if (SM.isInSystemHeader(MD.getLocation()) || isSafeCXXUnsafeDecl(&MD))
+    return true;
+  // The body may not be instantiated yet when the caller is analyzed; the
+  // pattern's body says the same for a plain member return.
+  const FunctionDecl *Def = MD.getDefinition();
+  if (!Def || !Def->hasBody())
+    if (const FunctionDecl *P = MD.getTemplateInstantiationPattern())
+      Def = P->getDefinition();
+  if (!Def || !Def->hasBody())
+    return false;
+  const auto *Body = dyn_cast<CompoundStmt>(Def->getBody());
+  if (!Body || Body->size() != 1)
+    return false;
+  const auto *Ret = dyn_cast<ReturnStmt>(Body->body_front());
+  if (!Ret || !Ret->getRetValue())
+    return false;
+  auto IsThisField = [](const Expr *E) {
+    const auto *ME = dyn_cast<MemberExpr>(E->IgnoreParenImpCasts());
+    return ME && isa<FieldDecl>(ME->getMemberDecl()) &&
+           isa<CXXThisExpr>(ME->getBase()->IgnoreParenImpCasts());
+  };
+  const Expr *E = Ret->getRetValue()->IgnoreImplicit()->IgnoreParenImpCasts();
+  if (IsThisField(E))
+    return true;
+  // return v.begin(); with v a standard container member: that accessor does
+  // not change v's structure either.
+  if (const auto *MC = dyn_cast<CXXMemberCallExpr>(E))
+    if (const CXXMethodDecl *Callee = MC->getMethodDecl())
+      return MC->getNumArgs() == 0 && isSafeCXXElementAccessor(*Callee) &&
+             IsThisField(MC->getImplicitObjectArgument());
+  // Inside a class template a member of the current instantiation can stay
+  // dependent in the pattern.
+  if (const auto *DME = dyn_cast<CXXDependentScopeMemberExpr>(E))
+    return DME->isImplicitAccess() ||
+           isa<CXXThisExpr>(DME->getBase()->IgnoreParenImpCasts());
+  return false;
 }
 
 bool isInvalidationMethod(const CXXMethodDecl &MD) {

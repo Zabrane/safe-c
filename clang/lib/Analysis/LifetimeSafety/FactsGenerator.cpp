@@ -135,6 +135,34 @@ void FactsGenerator::run() {
   llvm::TimeTraceScope TimeProfile("FactGenerator");
   const CFG &Cfg = *AC.getCFG();
   llvm::SmallVector<Fact *> PlaceholderLoanFacts = issuePlaceholderLoans();
+  if (AC.getASTContext().getLangOpts().SafeCXX && AC.getBody()) {
+    struct RangeFors : RecursiveASTVisitor<RangeFors> {
+      llvm::SmallPtrSetImpl<const Expr *> &Calls;
+      RangeFors(llvm::SmallPtrSetImpl<const Expr *> &Calls) : Calls(Calls) {}
+      bool TraverseLambdaExpr(LambdaExpr *) { return true; }
+      static const CXXMemberCallExpr *accessorCall(const DeclStmt *DS) {
+        const auto *VD = DS && DS->isSingleDecl()
+                             ? dyn_cast<VarDecl>(DS->getSingleDecl())
+                             : nullptr;
+        const auto *Call =
+            VD && VD->getInit()
+                ? dyn_cast<CXXMemberCallExpr>(VD->getInit()->IgnoreImplicit())
+                : nullptr;
+        const CXXMethodDecl *MD = Call ? Call->getMethodDecl() : nullptr;
+        return MD && isSafeCXXRangeForAccessor(*MD) ? Call : nullptr;
+      }
+      bool VisitCXXForRangeStmt(CXXForRangeStmt *S) {
+        const auto *B = accessorCall(S->getBeginStmt());
+        const auto *E = accessorCall(S->getEndStmt());
+        if (B && E) {
+          Calls.insert(B);
+          Calls.insert(E);
+        }
+        return true;
+      }
+    } V(RangeForAccessorCalls);
+    V.TraverseStmt(const_cast<Stmt *>(AC.getBody()));
+  }
   // Iterate through the CFG blocks in reverse post-order to ensure that
   // initializations and destructions are processed in the correct sequence.
   for (const CFGBlock *Block : *AC.getAnalysis<PostOrderCFGView>()) {
@@ -1508,7 +1536,7 @@ void FactsGenerator::handleInvalidatingCall(const Expr *Call,
             L->getOuterOriginID(), Call, /*InteriorOnly=*/true));
     };
     if (MD && hasImplicitObjectArg(*MD) && !Args.empty() && !MD->isConst() &&
-        !isSafeCXXElementAccessor(*MD))
+        !isSafeCXXElementAccessor(*MD) && !RangeForAccessorCalls.contains(Call))
       Invalidate(Args[0]);
     // A view class's methods, const or not, can write through the
     // references it holds.

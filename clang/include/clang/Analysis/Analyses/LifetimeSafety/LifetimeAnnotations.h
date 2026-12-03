@@ -164,6 +164,19 @@ bool isInvalidationMethod(const CXXMethodDecl &MD);
 // invalidates borrows into the object.
 bool isSafeCXXElementAccessor(const CXXMethodDecl &MD);
 
+// Safe C++: true if \p D, or a class or namespace around it, is __unsafe
+// ([[clang::suppress("safe-c")]] or ("safe-cxx")), looking through template
+// instantiations to their pattern.
+bool isSafeCXXUnsafeDecl(const Decl *D);
+
+// Safe C++: true if the begin() or end() a range-for calls on its range
+// cannot change the container's structure, so the pair does not invalidate
+// each other's iterators: declared in a system header (trusted like the rest
+// of the standard library), __unsafe (trusted, as its body is unchecked), or
+// a body that only returns a member of *this. Anything else, such as a
+// copy-on-write container that detaches in begin(), keeps invalidating.
+bool isSafeCXXRangeForAccessor(const CXXMethodDecl &MD);
+
 // Safe C++: returns true if \p FD returns a borrow but names no lifetimebound
 // parameter, so the result is treated as borrowing from every reference,
 // pointer and view parameter and from 'this' (like Rust's lifetime elision,

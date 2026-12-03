@@ -112,17 +112,7 @@ static bool isSuppressed(const Attr *A) {
 }
 
 static bool isSuppressed(const Decl *D) {
-  for (; D; D = dyn_cast_or_null<Decl>(D->getDeclContext())) {
-    for (const Attr *A : D->attrs())
-      if (isSuppressed(A))
-        return true;
-    if (const auto *FD = dyn_cast<FunctionDecl>(D))
-      if (const FunctionDecl *P = FD->getTemplateInstantiationPattern())
-        for (const Attr *A : P->attrs())
-          if (isSuppressed(A))
-            return true;
-  }
-  return false;
+  return lifetimes::isSafeCXXUnsafeDecl(D);
 }
 
 static bool isTrusted(Sema &S, SourceLocation Loc) {
