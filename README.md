@@ -78,7 +78,8 @@ C has no words for who frees a pointer, how long a borrow lasts or which lock gu
 | `struct _View` | a struct holding borrows: lives in locals and parameters, and ends with what it borrows |
 | `_Until_next_call` | a result valid only until the next call into the library, as `getenv`'s is |
 | `T *_Nullable` | may be null, and is checked before use; every other pointer is never null |
-| `__counted_by(n)` | points to `n` elements, checked at every index |
+| `__counted_by(n)` | points to `n` elements; every index is proven in range at compile time |
+| `_Pre(c)`, `_Post(c)`, `_Invariant(c)` | what a function's callers prove, what it returns, what a struct's fields always satisfy |
 | `_Tagged_by(f)`, `_When(V)` | a union whose live member is named by field `f` |
 | `_Guarded_by(m)`, `_Requires(m)` | data used only while holding lock `m` |
 | `_Send` | an owner that can move to another thread, because it owns everything it reaches |
@@ -296,8 +297,9 @@ division by zero, shift range, VLA size).
   at compile time and emit no code.
 - **Bounds in C: zero inserted**, outside `__unsafe` code and inline functions from system headers, which keep
   run-time checks. The compiler proves each access or rejects it. The checks it asks for are written
-  in the source, where you can see them, and are usually ones the code needed anyway. `_Pre`, `_Post` and
-  `_Invariant` contracts are coming, so a function can state what its callers prove. This is on main, after release
+  in the source, where you can see them, and are usually ones the code needed anyway. Contracts move a check
+  to where it belongs: `_Pre` makes each caller prove it, `_Post` states what a function returns, and `_Invariant`
+  what a struct's fields always satisfy (heatshrink's decoder needs two invariants and no run-time checks). This is on main, after release
   0.4.2, which still inserts checks.
 - **Run-time bounds: it varies.** C++ (libc++'s hardening) and C built with `-fsafe-c-bounds=runtime` check at run
   time. Cheap or off the hot path, it costs little: puff 1.00x, json11 0.97x, zlib inflate 0.96x to 0.99x. In a hot
