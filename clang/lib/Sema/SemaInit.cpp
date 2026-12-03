@@ -109,7 +109,7 @@ static void checkValueTerminatedInit(Sema &S, SourceLocation Loc,
       Init = CLE->getInitializer();
   }
 
-  auto getInitAt = [&](unsigned Index) -> std::pair<Expr *, bool> {
+  auto getInitAt = [&](uint64_t Index) -> std::pair<Expr *, bool> {
     if (Init) {
       if (isa<ImplicitValueInitExpr>(Init))
         return {nullptr, true};
@@ -140,17 +140,24 @@ static void checkValueTerminatedInit(Sema &S, SourceLocation Loc,
   // Recursively check each element of an array.
   // If the array has a __terminated_by attribute, don't check the terminator
   // at the end. The element at the end cannot be used anyway.
-  // The per-element walk costs time linear in the declared size (issue 10:
+  // A per-element walk costs time linear in the declared size (issue 10:
   // `double a[1000000004]` took 31 s at -fsyntax-only), so skip it when no
-  // element can hold a value-terminated type.
+  // element can hold a value-terminated type, and otherwise stop one past the
+  // explicit initializers: every element after them gets the same arguments
+  // from getInitAt, so the first one stands for the rest. The size is 64-bit;
+  // narrowing it to unsigned skipped elements of arrays over 2^32.
   if (const auto *CAT = S.Context.getAsConstantArrayType(T)) {
     QualType ET = CAT->getElementType();
-    unsigned End = holdsValueTerminatedType(S.Context, ET)
+    uint64_t End = holdsValueTerminatedType(S.Context, ET)
                        ? CAT->getSize().getZExtValue()
                        : 0;
     if (VTT && End > 0)
       --End;
-    for (unsigned Index = 0; Index < End; ++Index) {
+    uint64_t Explicit = 0;
+    if (auto *ILE = dyn_cast_or_null<InitListExpr>(Init))
+      Explicit = ILE->getNumInits();
+    End = std::min(End, Explicit + 1);
+    for (uint64_t Index = 0; Index < End; ++Index) {
       Expr *I;
       bool ZI;
       std::tie(I, ZI) = getInitAt(Index);
