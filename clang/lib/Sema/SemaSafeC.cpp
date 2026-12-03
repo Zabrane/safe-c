@@ -631,6 +631,8 @@ const SafeCDiagInfo SafeCDiagTable[] = {
     {"invariant-note", true, "the invariant is written here"},
     {"invariant-note-check", true,
      "check the new value first, for example: %0"},
+    {"invariant-note-take", true,
+     "taking '%0' sets '%1' to 0; set %2 first"},
     {"invariant-init", false,
      "Safe C cannot prove '%0' for this initializer of %1, as its invariant "
      "requires"},

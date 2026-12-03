@@ -385,3 +385,32 @@ int through_local(const int *__counted_by(4) a, int v) {
   x = v;
   return a[*p]; // expected-error {{Safe C cannot prove}} expected-note {{}}
 }
+
+// A 4-byte store through a cast pointer changes part of an 8-byte field.
+struct wide_len { size_t len; };
+char punned_store(struct wide_len *v, const char *__counted_by(10) buf) {
+  if (v->len >= 10)
+    return 0;
+  int *ip = (int *)&v->len;
+  ip[1] = 1;
+  return buf[v->len]; // expected-error {{Safe C cannot prove 'v->len < 10' for 'buf[v->len]'}} expected-note {{}}
+}
+
+// _Take sets cap to 0 while len may be above it.
+struct tv { size_t cap; char *_Owned _Nullable __counted_by(cap) p; size_t len; } _Invariant(len <= cap); // expected-note 2 {{the invariant is written here}}
+char tv_take_then_read(struct tv *v, const char *__counted_by(10) buf) {
+  free(_Take(v->p)); // expected-error {{Safe C cannot prove 'v->len <= 0' after this write to 'v->cap', as the invariant of 'struct tv' requires}} \
+                        expected-note {{taking 'v->p' sets 'v->cap' to 0; set 'v->len = 0;' first}}
+  if (v->cap < 10)
+    return buf[v->cap - v->len];
+  return 0;
+}
+
+// _Set writes the count too: len may be above n.
+void tv_set(struct tv *v, char *_Owned __counted_by(n) q, size_t n) {
+  if (v->p) {
+    free(q);
+    return;
+  }
+  _Set(v->p, v->cap, q, n); // expected-error {{after this write to 'v->cap'}} expected-note {{}}
+}

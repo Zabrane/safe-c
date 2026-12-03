@@ -1,1 +1,2 @@
 s05, s06: _Noreturn added on a later declaration (or on a hand-written libc declaration) let -O2 drop a bounds check; now an error (model audit 2026-11-30)
+s07: a 4-byte store through '(int *)&v->len' changed part of an 8-byte field the prover still trusted; s08: _Take zeroed a count an _Invariant names (len <= cap) without proving it, and buf[cap - len] read before buf. Both now errors (2026-12-03)

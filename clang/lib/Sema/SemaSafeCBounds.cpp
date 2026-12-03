@@ -687,6 +687,25 @@ struct PtrVal {
   const void *Root = nullptr;
 };
 
+/// _Take(lv) where lv is a __counted_by field: lv, and the count fields
+/// the take sets to 0 (a write to each).
+static const MemberExpr *
+takenCounts(const CallExpr *CE,
+            llvm::SmallVectorImpl<const FieldDecl *> *Counts = nullptr) {
+  const FunctionDecl *FD = CE->getDirectCallee();
+  if (!FD || FD->getBuiltinID() != Builtin::BI__builtin_safec_take ||
+      CE->getNumArgs() != 1)
+    return nullptr;
+  const auto *ME = dyn_cast<MemberExpr>(CE->getArg(0)->IgnoreParens());
+  const auto *CAT = ME ? ME->getType()->getAs<CountAttributedType>() : nullptr;
+  if (!CAT)
+    return nullptr;
+  for (const TypeCoupledDeclRefInfo &I : CAT->dependent_decls())
+    if (const auto *F = dyn_cast<FieldDecl>(I.getDecl()); F && Counts)
+      Counts->push_back(F);
+  return ME;
+}
+
 static bool isCtypeCall(const CallExpr *CE) {
   const FunctionDecl *FD = CE->getDirectCallee();
   if (!FD || !FD->getIdentifier() || !FD->isExternC() ||
@@ -900,6 +919,11 @@ private:
       if (const FunctionDecl *FD = CE->getDirectCallee();
           FD && HasPre && HasPre(FD))
         Obls.push_back({E, OblKind::Pre});
+      // _Take zeroes the count: a write to a field an invariant may name.
+      llvm::SmallVector<const FieldDecl *, 2> Counts;
+      if (takenCounts(CE, &Counts) && IsInvField &&
+          llvm::any_of(Counts, IsInvField))
+        Obls.push_back({E, OblKind::InvWrite});
       return;
     }
     if (const auto *BO = dyn_cast<BinaryOperator>(E)) {
@@ -1862,15 +1886,29 @@ private:
   /// The field an invariant write writes, and its value after.
   struct InvWriteInfo {
     const MemberExpr *ME = nullptr;
+    /// The field written, an invariant names; ME's own field, except for
+    /// _Take, which writes ME's count fields (all of Counts, to 0).
     const FieldDecl *FD = nullptr;
+    const FieldDecl *Self = nullptr;
+    llvm::SmallVector<const FieldDecl *, 2> Counts;
   };
-  static InvWriteInfo invWriteOf(const Expr *E) {
+  InvWriteInfo invWriteOf(const Expr *E) {
+    InvWriteInfo I;
+    if (const auto *CE = dyn_cast<CallExpr>(E)) {
+      I.ME = takenCounts(CE, &I.Counts);
+      I.Self = cast<FieldDecl>(I.ME->getMemberDecl());
+      for (const FieldDecl *F : I.Counts)
+        if (isInvField(F)) {
+          I.FD = F;
+          break;
+        }
+      return I;
+    }
     const Expr *L = isa<BinaryOperator>(E)
                         ? cast<BinaryOperator>(E)->getLHS()
                         : cast<UnaryOperator>(E)->getSubExpr();
-    InvWriteInfo I;
     I.ME = cast<MemberExpr>(L->IgnoreParens());
-    I.FD = cast<FieldDecl>(I.ME->getMemberDecl());
+    I.FD = I.Self = cast<FieldDecl>(I.ME->getMemberDecl());
     return I;
   }
   bool proveInvWrite(const Expr *E, Failure &F) {
@@ -1879,7 +1917,9 @@ private:
     const VarDecl *Root = nullptr;
     std::optional<std::string> Key = pathKey(W.ME, Root);
     std::string Prefix =
-        Key ? Key->substr(0, Key->size() - fieldKey(W.FD).size()) : "";
+        Key ? Key->substr(0, Key->size() - fieldKey(W.Self).size()) : "";
+    if (Key)
+      Key = Prefix + fieldKey(W.FD);
     // The object's fields before the write: its path variables, or fresh
     // values that satisfy the invariant.
     auto Before = [&](const CLeaf &L) -> Term {
@@ -1907,7 +1947,15 @@ private:
     Self.K = CLeaf::Field;
     Self.FD = W.FD;
     Term Old = Before(Self), New;
-    if (const auto *BO = dyn_cast<BinaryOperator>(E)) {
+    if (isa<CallExpr>(E)) {
+      return proveCond(
+          C,
+          [&](const CLeaf &L) -> Term {
+            return llvm::is_contained(W.Counts, L.FD) ? Term::cst(0)
+                                                      : Before(L);
+          },
+          F, &Self);
+    } else if (const auto *BO = dyn_cast<BinaryOperator>(E)) {
       if (BO->getOpcode() == BO_Assign) {
         New = evalInt(BO->getRHS());
       } else {
@@ -3542,11 +3590,14 @@ private:
   void killRooted(const VarDecl *VD) {
     killPaths([&](const VarInfo &I) { return I.Root == VD; });
   }
-  /// The sizes of the integers a store of T writes, or false if it may
-  /// write any byte (a char, or something the prover does not look into).
-  /// A pointer writes no integer: Safe C never lets a pointer-typed lvalue
+  /// The sizes of the scalars a store of T writes, or false if it may write
+  /// any byte (a char, or something the prover does not look into). A
+  /// pointer writes no integer: Safe C never lets a pointer-typed lvalue
   /// name an integer's bytes (no cast between pointers to them, no union
   /// holding a pointer), so a pointer store leaves every integer path alone.
+  /// Any other store may write part of an integer of any size: a pointer to
+  /// a narrower integer can be cast from a wider one's address ('(int
+  /// *)&v->len'), so callers kill every size once one scalar is written.
   bool storeSizes(QualType T, llvm::SmallSet<uint64_t, 4> &Out) const {
     T = T.getCanonicalType();
     if (T->isPointerType() || T->isBlockPointerType() || T->isNullPtrType())
@@ -3620,7 +3671,7 @@ private:
         return false;
       if (isInvPath(I))
         return mayHold(T, I.Field->getParent());
-      return !Some || I.Deref || Sizes.count(Ctx.getTypeSize(I.Ty));
+      return !Some || I.Deref || !Sizes.empty();
     });
   }
 
@@ -3654,7 +3705,7 @@ private:
       // p->f += c: only this path keeps its facts, shifted.
       killPaths([&](const VarInfo &I) {
         return Other(I) && !(Fresh && outsideFresh(I)) &&
-               (I.Deref || Sizes.count(Ctx.getTypeSize(I.Ty)));
+               (I.Deref || !Sizes.empty());
       });
       St->shift(P, T.C);
       return;
@@ -3667,7 +3718,7 @@ private:
       bool Some = !InUnsafeCode && storeSizes(Ty, Sz);
       killPaths([&](const VarInfo &I) {
         return Other(I) && !(Fresh && !InUnsafeCode && outsideFresh(I)) &&
-               (!Some || I.Deref || Sz.count(Ctx.getTypeSize(I.Ty)));
+               (!Some || I.Deref || !Sz.empty());
       });
     }
     killVar(P);
@@ -4607,6 +4658,35 @@ void Analyzer::reportContract(const Obligation &O, const Failure &F) {
     if (I >= C.size() || !C[I].Src)
       return;
     std::string Self = Field(W.ME, W.FD), New;
+    if (isa<CallExpr>(E)) {
+      // _Take: the counts become 0; the other fields the condition names
+      // must allow that before it.
+      auto Leaf = [&](const CLeaf &L) -> std::string {
+        if (L.K != CLeaf::Field)
+          return "?";
+        return llvm::is_contained(W.Counts, L.FD) ? "0" : Field(W.ME, L.FD);
+      };
+      std::string Set;
+      for (const CAtom &A : C[I].Atoms)
+        for (const CLeaf *L : {&A.X, &A.Y})
+          if (L->K == CLeaf::Field && !llvm::is_contained(W.Counts, L->FD)) {
+            std::string One = Field(W.ME, L->FD) + " = 0";
+            if (Set.find(One) == std::string::npos)
+              Set += (Set.empty() ? "" : "; ") + One;
+          }
+      QualType RT = W.ME->getBase()->getType();
+      if (W.ME->isArrow())
+        RT = RT->getPointeeType();
+      S.SafeCDiag(E->getExprLoc(), "invariant-write")
+          << renderCond(C[I].Src, RD->getDefinition(),
+                        SafeCContractKind::Invariant, Leaf, false)
+          << Self << RT.getUnqualifiedType();
+      S.SafeCDiag(C[I].Src->getExprLoc(), "invariant-note");
+      S.SafeCDiag(E->getExprLoc(), "invariant-note-take")
+          << Field(W.ME, W.Self) << Self
+          << (Set.empty() ? std::string("the other fields") : "'" + Set + ";'");
+      return;
+    }
     if (const auto *BO = dyn_cast<BinaryOperator>(E)) {
       std::string RHS = text(BO->getRHS()->IgnoreImpCasts());
       New = BO->getOpcode() == BO_Assign

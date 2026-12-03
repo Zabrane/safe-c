@@ -244,8 +244,12 @@ int buf_grow(struct tbuf *b, size_t n) {
     return 0;
   if (b->p && b->len <= b->cap)
     memcpy(bigger, b->p, b->len);
+  // Taking p sets cap to 0, so len is 0 until the new buffer is in.
+  size_t len = b->len;
+  b->len = 0;
   free(_Take(b->p));
   _Set(b->p, b->cap, bigger, cap);
+  b->len = len;
   return 1;
 }
 
@@ -341,4 +345,11 @@ void fill_all(size_t n) {
 // *at, read through a local pointer, keeps what a check showed.
 char at_index(struct str2 s, const size_t *at) {
   return *at < s.len ? s.p[*at] : 0;
+}
+
+// _Take sets the count to 0: len goes to 0 first, so len <= cap holds.
+struct tv { size_t cap; char *_Owned _Nullable __counted_by(cap) p; size_t len; } _Invariant(len <= cap);
+void tv_free(struct tv *v) {
+  v->len = 0;
+  free(_Take(v->p));
 }

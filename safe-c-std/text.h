@@ -128,8 +128,8 @@ static inline struct str text_str(const struct text *t) {
 }
 
 static inline void text_free(struct text *_Empties t) {
+  t->len = 0; /* first: taking p leaves cap 0 */
   free(_Take(t->p));
-  t->len = 0;
 }
 
 /* Keeps the first n bytes: no change if it holds n or fewer. */
@@ -150,13 +150,19 @@ static inline int text_add(struct text *t, const char *__counted_by(n) from, siz
       return 0;
     if (t->p && t->len <= t->cap)
       memcpy(bigger, t->p, t->len);
+    /* Taking p leaves cap 0, so len is 0 until the new buffer is in. */
+    size_t len = t->len;
+    t->len = 0;
     free(_Take(t->p));
     _Set(t->p, t->cap, bigger, cap);
+    t->len = len;
   }
   if (!t->p || need > t->cap)
     return 0;
   size_t at = t->len; /* len first: after the copy the compiler no longer knows need <= cap */
-  t->len = need;
+  if (n > t->cap - at) /* never (need is at + n): says so to the compiler after the regrow */
+    return 0;
+  t->len = at + n;
   memcpy(t->p + at, from, n);
   return 1;
 }

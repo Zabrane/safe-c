@@ -219,7 +219,7 @@ match each libc's prototype, bounds annotations included.
 
 - A `p->f = v`, `p->f += v` or `p->f++` store gives the path `p->f` its new
   value (before, it only lost its facts); `p->f += c` keeps its facts,
-  shifted. Other paths of the same size still lose theirs.
+  shifted. Other paths, of every integer size, still lose theirs.
 - `x != y` where `x <= y` is known gives `x < y` (the `if (i == n) return;`
   idiom).
 - `x + y` and `x - y` (or `c - y`) of two variables, which a term cannot
@@ -242,10 +242,12 @@ when nothing the call or store writes can overlap it:
   `strtol`, ...) is a store of each non-const argument's pointee type,
   taken before `-fbounds-safety` turns it into `void *`. Any other call
   kills every path reached through a pointer.
-- A store of type T kills the paths of T's integer sizes (char or an opaque
-  type: all of them). Sound because Safe C bans pointer and integer
-  punning, and unions hold no pointers; integer punning of the same size
-  is why a size, not a type, decides.
+- A store that writes any scalar kills the paths of every integer size;
+  one that writes only pointers kills none. Safe C bans pointer and
+  integer punning, and unions hold no pointers, so a pointer store cannot
+  change an integer. Integer punning is allowed, and a narrower store can
+  change part of a wider field (`((int *)&v->len)[1] = 1` changes the high
+  half of a size_t), so a size does not decide (holes/audit/s07).
 - A field an `_Invariant` names survives any store whose type cannot hold
   its struct (see "Invariants: why they are sound": its address is never
   taken and its bytes are reached through no other type).
@@ -256,6 +258,10 @@ when nothing the call or store writes can overlap it:
   allocation (an alloc_size libc function without pointer arguments)
   leaves paths rooted elsewhere: that memory overlaps no other object.
 - `_Take(lv)` sets lv's count to 0 by a store: the count path is killed.
+  A count an `_Invariant` names makes the take an invariant write, proved
+  with the count at 0 right before it (`len <= cap` needs `len = 0`
+  first; holes/audit/s08). `_Set` writes the count by an assignment, which
+  is already checked.
 
 The value domain gained, for the same programs:
 

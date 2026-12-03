@@ -49,9 +49,13 @@
     if (p->slots)                                                              \
       for (uint32_t i = 0; i < p->used; i++)                                   \
         n[i] = p->slots[i];                                                    \
+    /* Taking slots leaves cap 0, so used is 0 until the new ones are in. */   \
+    uint32_t used = p->used;                                                   \
+    p->used = 0;                                                               \
     free(_Take(p->slots));                                                     \
     p->slots = n;                                                              \
     p->cap = cap;                                                              \
+    p->used = used;                                                            \
     return true;                                                               \
   }                                                                            \
   static inline bool name##_add(name##_pool *p, name##_id *out) {              \
@@ -92,8 +96,8 @@
     return true;                                                               \
   }                                                                            \
   static inline void name##_free(name##_pool *_Empties p) {                        \
+    p->used = 0; /* first: taking slots leaves cap 0 */                        \
     free(_Take(p->slots));                                                     \
-    p->used = 0;                                                               \
     p->slots = NULL;                                                           \
     p->cap = 0;                                                                \
     p->first_free = 0;                                                         \

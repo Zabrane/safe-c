@@ -60,8 +60,12 @@ static inline int VEC_(add)(struct VEC_NAME *v, VEC_TYPE x) {
       return 0;
     if (v->p && v->len <= v->cap)
       memcpy(bigger, v->p, v->len * sizeof(VEC_TYPE));
+    /* Taking p leaves cap 0, so len is 0 until the new buffer is in. */
+    size_t len = v->len;
+    v->len = 0;
     free(_Take(v->p));
     _Set(v->p, v->cap, bigger, cap);
+    v->len = len;
   }
   if (!v->p || v->len >= v->cap)
     return 0;
@@ -102,8 +106,8 @@ static inline int VEC_(pop)(struct VEC_NAME *v, VEC_TYPE *out) {
 }
 
 static inline void VEC_(free)(struct VEC_NAME *_Empties v) {
+  v->len = 0; /* first: taking p leaves cap 0 */
   free(_Take(v->p));
-  v->len = 0;
 }
 
 #else
@@ -117,8 +121,12 @@ static inline int VEC_(grow_)(struct VEC_NAME *v) {
     return 0;
   for (size_t i = 0; v->p && i < v->len && i < v->cap; i++)
     bigger[i] = _Take(v->p[i]);
+  /* Taking p leaves cap 0, so len is 0 until the new buffer is in. */
+  size_t len = v->len;
+  v->len = 0;
   free(_Take(v->p));
   _Set(v->p, v->cap, bigger, cap);
+  v->len = len;
   return 1;
 }
 
@@ -164,8 +172,8 @@ static inline VEC_TYPE VEC_(pop)(struct VEC_NAME *v) {
 static inline void VEC_(free)(struct VEC_NAME *_Empties v) {
   for (size_t i = 0; v->p && i < v->len && i < v->cap; i++)
     VEC_FREE(_Take(v->p[i]));
+  v->len = 0; /* first: taking p leaves cap 0 */
   free(_Take(v->p));
-  v->len = 0;
 }
 #endif
 
