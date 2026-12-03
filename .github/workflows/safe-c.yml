@@ -85,7 +85,8 @@ jobs:
 
       - name: Build
         # LTO: on macOS the driver always passes -lto_library <clang>/../lib/libLTO.dylib, and ld warns when it is missing.
-        run: ninja -C build clang FileCheck count not split-file llvm-config $([ "$RUNNER_OS" = macOS ] && echo LTO)
+        # opt: the gates (macOS only) run lit tests of the Safe C llvm passes.
+        run: ninja -C build clang FileCheck count not split-file llvm-config $([ "$RUNNER_OS" = macOS ] && echo LTO opt)
 
       - name: Ownership checker is in this build
         if: runner.os == 'macOS'

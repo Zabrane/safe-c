@@ -72,7 +72,7 @@ destructor and no assignment operator.
 
 ### Threads
 
-Threads are `std::jthread`. A thread receives only what it owns. To share data between threads, use one of these:
+Threads are `std::jthread`, which needs libc++ 20 or later (Xcode 16's libc++ has none). A thread receives only what it owns. To share data between threads, use one of these:
 
 - `std::shared_ptr<const T>`.
 - An atomic scalar.

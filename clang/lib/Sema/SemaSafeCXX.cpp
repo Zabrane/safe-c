@@ -136,6 +136,30 @@ static void ban(Sema &S, SourceLocation Loc, StringRef What, StringRef Fix) {
 
 static bool inStd(const Decl *D);
 
+// The name a library function is called by. libc++'s customization points
+// are objects: std::ranges::data is std::ranges::__data::__fn::operator(),
+// std::views::counted is std::ranges::views::__counted::__fn::operator().
+// Algorithms too: libc++ 20 names std::ranges::sort's class __sort, libc++ 19
+// (Xcode 16) names it __sort::__fn.
+static StringRef calledName(const FunctionDecl *FD) {
+  if (FD->getIdentifier())
+    return FD->getName();
+  const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+  if (!MD || MD->getOverloadedOperator() != OO_Call)
+    return StringRef();
+  // std::ranges::advance is the object std::ranges::__advance itself.
+  if (const IdentifierInfo *RI = MD->getParent()->getIdentifier()) {
+    StringRef R = RI->getName();
+    if (R.consume_front("__") && !R.empty() && R != "fn")
+      return R;
+  }
+  const auto *NS = dyn_cast<NamespaceDecl>(MD->getParent()->getParent());
+  if (!NS || !NS->getIdentifier())
+    return StringRef();
+  StringRef N = NS->getName();
+  return N.consume_front("__") ? N : StringRef();
+}
+
 // Library functions that call a by-reference lambda before they return.
 static bool callsArgumentSynchronously(const FunctionDecl *FD) {
   // A wait's predicate runs inside the wait, with the lock held.
@@ -144,14 +168,13 @@ static bool callsArgumentSynchronously(const FunctionDecl *FD) {
       MD->getParent()->getIdentifier() &&
       MD->getParent()->getName() == "condition_variable_any")
     return true;
-  // std::ranges::count_if is a function object (libc++ names its class
-  // __count_if); its call operator runs the lambda the same way.
+  // std::ranges::count_if is a function object; its call operator runs the
+  // lambda the same way.
   StringRef Name;
   if (const auto *MD = dyn_cast_or_null<CXXMethodDecl>(FD);
-      MD && MD->getOverloadedOperator() == OO_Call &&
-      MD->getParent()->getIdentifier() && inStd(MD->getParent()))
-    Name = MD->getParent()->getName();
-  if (!Name.consume_front("__")) {
+      MD && MD->getOverloadedOperator() == OO_Call && inStd(MD->getParent()))
+    Name = calledName(MD);
+  if (Name.empty()) {
     if (!FD || !FD->isInStdNamespace() || !FD->getIdentifier())
       return false;
     Name = FD->getName();
@@ -494,28 +517,6 @@ static bool hasAliasUnsafeCallableArg(QualType T) {
           RD && !inStd(RD) && isAliasUnsafeCallable(RD))
         return true;
   return false;
-}
-
-// The name a library function is called by. libc++'s customization points
-// are objects: std::ranges::data is std::ranges::__data::__fn::operator(),
-// std::views::counted is std::ranges::views::__counted::__fn::operator().
-static StringRef calledName(const FunctionDecl *FD) {
-  if (FD->getIdentifier())
-    return FD->getName();
-  const auto *MD = dyn_cast<CXXMethodDecl>(FD);
-  if (!MD || MD->getOverloadedOperator() != OO_Call)
-    return StringRef();
-  // std::ranges::advance is the object std::ranges::__advance itself.
-  if (const IdentifierInfo *RI = MD->getParent()->getIdentifier()) {
-    StringRef R = RI->getName();
-    if (R.consume_front("__") && !R.empty() && R != "fn")
-      return R;
-  }
-  const auto *NS = dyn_cast<NamespaceDecl>(MD->getParent()->getParent());
-  if (!NS || !NS->getIdentifier())
-    return StringRef();
-  StringRef N = NS->getName();
-  return N.consume_front("__") ? N : StringRef();
 }
 
 // Threads. A thread takes only what it owns (Send); what several threads
@@ -1839,8 +1840,8 @@ public:
              DC = DC->getParent())
           if (const auto *NS = dyn_cast<NamespaceDecl>(DC);
               NS && NS->getIdentifier() && NS->getName() == "ranges") {
-            StringRef Alg = stdRecordName(MD->getParent());
-            return Alg.consume_front("__") && isAllowedLibraryFunctionName(Alg);
+            StringRef Alg = calledName(MD);
+            return !Alg.empty() && isAllowedLibraryFunctionName(Alg);
           }
       return N.empty() || isAllowedStdType(N);
     }

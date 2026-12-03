@@ -13,9 +13,15 @@ if [ "$(uname)" = Darwin ]; then
 fi
 out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
 pass=0; fail=0; failed=()
+# libc++ before 20 (Xcode 16) has no std::jthread, which Safe C++ threads need:
+# there a jthread program would be rejected for the missing name, so skip them.
+skip=0; jthread=1
+printf '#include <thread>\n#ifndef __cpp_lib_jthread\n#error no\n#endif\n' |
+  "$CXX" "${flags[@]}" -fsyntax-only -x c++ - >/dev/null 2>&1 || jthread=0
 for f in "$here"/bad/*.cpp "$here"/good/*.cpp "$here"/trap/*.cpp; do
   n=$(basename "$(dirname "$f")")/$(basename "$f" .cpp)
   [ -n "$1" ] && [[ $n != *$1* ]] && continue
+  [ $jthread = 0 ] && grep -q jthread "$f" && { skip=$((skip+1)); continue; }
   case $n in
     bad/*)  if "$CXX" "${flags[@]}" -fsyntax-only "$f" >"$out/log" 2>&1; then ok=0
             else grep -q "error:" "$out/log" && ! grep -qE "fatal error:|frontend command failed|PLEASE submit" "$out/log" && ok=1 || ok=0; fi ;;
@@ -40,5 +46,5 @@ for d in "$here"/../ports/*/; do
   else fail=$((fail+1)); failed+=("$p"); fi
 done
 for n in "${failed[@]}"; do echo "FAIL $n"; done
-echo "safe-cxx spike: $pass passed, $fail failed"
+echo "safe-cxx spike: $pass passed, $fail failed$([ $skip = 0 ] || echo ", $skip skipped (no std::jthread)")"
 [ $fail = 0 ]
