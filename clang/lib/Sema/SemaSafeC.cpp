@@ -455,6 +455,7 @@ const SafeCDiagInfo SafeCDiagTable[] = {
     {"attr-not-in-safe-c", false,
      "Safe C has no rules for the attribute '%0', which may change what the "
      "compiler believes; remove it"},
+    {"counted-by-here", true, "declare the length here"},
     {"void-cast-fix", true,
      "keep the typed pointer instead of 'void *', or convert in a small "
      "function marked '__unsafe' that does only the cast (see 'void * "
@@ -2105,6 +2106,28 @@ public:
     const auto *D = dyn_cast<DeclRefExpr>(E);
     return D ? dyn_cast<VarDecl>(D->getDecl()) : nullptr;
   }
+  /// The variable a string argument points into: 'buf', 'buf + off',
+  /// '&buf[off]'. A slice reaches exactly what its array reaches, so it is
+  /// judged as the array (issue 8: inih passed 'line + off').
+  static const VarDecl *namedBase(const Expr *E) {
+    for (;;) {
+      E = plain(E);
+      if (const auto *B = dyn_cast<BinaryOperator>(E);
+          B && (B->getOpcode() == BO_Add || B->getOpcode() == BO_Sub)) {
+        E = B->getLHS()->getType()->isPointerType() ? B->getLHS()
+                                                    : B->getRHS();
+        continue;
+      }
+      if (const auto *U = dyn_cast<UnaryOperator>(E);
+          U && U->getOpcode() == UO_AddrOf)
+        if (const auto *A =
+                dyn_cast<ArraySubscriptExpr>(U->getSubExpr()->IgnoreParens())) {
+          E = A->getBase();
+          continue;
+        }
+      return named(E);
+    }
+  }
   static bool isOwner(const VarDecl *V) {
     return V->hasLocalStorage() && safeCPointerKind(V->getType()) == "owned";
   }
@@ -2193,7 +2216,7 @@ public:
             U->getSubExpr()->getType()->isValueTerminatedType())
           S.SafeCDiag(T->getExprLoc(), "string-result");
       }
-      const VarDecl *Buf = named(T->getPointer());
+      const VarDecl *Buf = namedBase(T->getPointer());
       bool Local = Buf && Buf->hasLocalStorage() && Buf->getType()->isArrayType();
       bool System = F && S.getSourceManager().isInSystemHeader(F->getLocation());
       if (Call->getType()->isAnyPointerType() &&

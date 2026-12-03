@@ -6161,9 +6161,16 @@ Sema::CreateBuiltinArraySubscriptExpr(Expr *Base, SourceLocation LLoc,
             << SourceRange(LHSExp->getBeginLoc(), RHSExp->getEndLoc());
         // Under -fsafe-c the pointer is single only because it is
         // unannotated; say so, and say what to write.
-        if (getLangOpts().SafeC && !Ty->isValueTerminatedType())
+        // The fix-it goes on its own note at the declaration: on the use's
+        // note, clang printed every line from the declaration down to the
+        // use, under the use's line number (issue 8: jsmn 292 vs 269).
+        if (getLangOpts().SafeC && !Ty->isValueTerminatedType()) {
           Diag(BaseExpr->getExprLoc(), diag::note_safe_c_single_pointer)
-              << BaseExpr << safeCCountedByFixIt(BaseExpr);
+              << BaseExpr;
+          FixItHint FH = safeCCountedByFixIt(BaseExpr);
+          if (!FH.isNull())
+            SafeCDiag(FH.RemoveRange.getBegin(), "counted-by-here") << FH;
+        }
         // A string parameter: say how to read it (usability round 2).
         else if (getLangOpts().SafeC)
           Diag(BaseExpr->getExprLoc(), diag::note_safe_c_terminated_subscript)
