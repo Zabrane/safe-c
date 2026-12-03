@@ -13,6 +13,10 @@ Safe C does not lock you in. Every annotation comes from one header, `safec.h`:
 - **With GCC or any Clang** (Xcode's, a stock one), `safec.h` defines every annotation
   as nothing, or as the plain GNU C it stands for. The same source compiles as ordinary
   C, without the checks. `_Take` needs GNU C (a statement expression): it does not build on MSVC.
+- **Stock Clang and `-Wnullability-completeness`.** Once a header has one `_Nullable`, stock Clang warns about
+  every other pointer in it that has no nullability. Wrap the header in `#pragma clang assume_nonnull begin` and
+  `#pragma clang assume_nonnull end`: the unmarked pointers become `_Nonnull`, which is what Safe C assumes anyway,
+  and Safe C accepts the pragma.
 
 `safec.h` is a single file with no dependencies. The Safe C compiler ships it; for other
 compilers, copy [`clang/lib/Headers/safec.h`](../clang/lib/Headers/safec.h) into your project
@@ -51,6 +55,32 @@ builds and ships at every step.
 - **Tooling** (planned): an annotator that proposes annotations from inference and
   compiler fix-its, each one checked by the compiler; a report of each file's level and
   `__unsafe` count; and a CI ratchet, so a file that reaches level 2 never goes back.
+
+## Callbacks that take a `void *user`
+
+Many C libraries hand your callback a `void *` that you passed in (inih's `ini_parse`, `qsort_r`,
+`sqlite3_exec`). The callback casts it back to its own struct. Safe C refuses that cast, since a `void *`
+can point at anything: `converting 'void *__single' to 'struct cfg *' can treat memory as the wrong type`.
+Passing a struct that holds pointers as the `void *` is refused too, at the call.
+
+The recommended way is two one-line `__unsafe` functions, one for each direction, so the unchecked part
+is two lines you can audit:
+
+```c
+typedef int (*cb_t)(void *user);
+int run(cb_t cb, void *user);
+
+struct cfg { int v; const char *_Static _Nullable name; };
+__unsafe static void *cfg_to_user(struct cfg *c) { return c; }
+__unsafe static struct cfg *cfg_from_user(void *user) { return user; }
+
+int my_cb(void *user) { struct cfg *c = cfg_from_user(user); return c->v; }
+int main(void) { struct cfg c = {1, 0}; return run(my_cb, cfg_to_user(&c)); }
+```
+
+The promise is that every call that passes `cfg_to_user(&c)` goes to a callback that uses
+`cfg_from_user`. If the struct has no pointers, only the second helper is needed. inih's tests do this
+in `user_value()` ([inih port](../safe-c-notes/ports/inih/PORT.md)).
 
 ## Why a fork and not a set of flags
 
