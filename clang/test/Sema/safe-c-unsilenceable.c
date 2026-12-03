@@ -2,9 +2,9 @@
 // them errors, and an earlier bounds error does not stop the analyses that
 // find later bugs (here the lock check in the last function). The control
 // run is plain C with -w: nothing is reported.
-// RUN: %clang_cc1 -fsyntax-only -fsafe-c -fsafe-c-bounds=runtime -fbounds-safety -fnullability-safety \
+// RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h -w -verify %s
-// RUN: %clang_cc1 -fsyntax-only -fsafe-c -fsafe-c-bounds=runtime -fbounds-safety -fnullability-safety \
+// RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h -Wno-lifetime-safety \
 // RUN:   -Wno-thread-safety -verify %s
 // RUN: %clang_cc1 -fsyntax-only -include safec.h -w -verify=off %s

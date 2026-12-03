@@ -508,7 +508,6 @@ public:
 
   Value *Visit(Expr *E) {
     ApplyDebugLocation DL(CGF, E);
-    CodeGenFunction::SafeCEmitScope SafeCScope(CGF, E);
     return StmtVisitor<ScalarExprEmitter, Value*>::Visit(E);
   }
 
@@ -1125,7 +1124,7 @@ public:
       // 16-byte elements is 128 bytes) the check passes and the callee is told
       // the real n. Every integer '*' and '+' in the check must not overflow.
       // (The condition has no side effects, so computing parts twice is safe.)
-      if (CGF.getLangOpts().SafeC && !CGF.safeCSkipBoundsCheck())
+      if (CGF.getLangOpts().SafeC)
         emitSafeCCountOverflowChecks(BCE->getCond());
       // TODO(dliew): We should have a more specific trap reason.
       CGF.EmitBoundsSafetyTrapCheck(BCE->getCond(), BNS_TRAP_GENERAL);
@@ -6852,11 +6851,6 @@ static llvm::Value *EmitTerminatedByFromIndexable(CodeGenFunction &CGF,
   assert(Upper);
   llvm::Value *Ptr = PtrAddr.getBasePointer();
   llvm::Type *ElemTy = PtrAddr.getElementType();
-
-  // Safe C static bounds proved the terminator is there (a string literal):
-  // no search, and no check.
-  if (CGF.getLangOpts().SafeC && CGF.safeCSkipBoundsCheck())
-    return Ptr;
 
   // Emit a loop to find the terminator.
 

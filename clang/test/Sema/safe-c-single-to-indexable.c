@@ -1,7 +1,7 @@
 // Under -fsafe-c, indexing a local initialized from a single-element pointer
 // (an unannotated field, return value or parameter) is an error, not a warning
 // followed by a trap: the fix is a __counted_by on that field or return.
-// RUN: %clang_cc1 -fsyntax-only -fsafe-c -fsafe-c-bounds=runtime -fbounds-safety -fnullability-safety \
+// RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -verify %s
 // RUN: %clang_cc1 -fsyntax-only -fbounds-safety -verify=plain %s
 

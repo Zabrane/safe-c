@@ -1,13 +1,13 @@
 // A failed run-time check under -fsafe-c prints where and why, then traps (a
 // Rust-style panic): __safec_panic_at is emitted into the module, flushes
 // stdio, prints the message to stderr, and ends in llvm.trap (SIGTRAP, not abort).
-// RUN: %clang_cc1 -triple arm64-apple-macosx -fsafe-c -fsafe-c-bounds=runtime -fbounds-safety -fnullability-safety \
+// RUN: %clang_cc1 -triple arm64-apple-macosx -fsafe-c -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h -O0 -debug-info-kind=line-tables-only \
 // RUN:   -emit-llvm -o - %s | FileCheck %s
-// RUN: %clang_cc1 -triple arm64-apple-macosx -fsafe-c -fsafe-c-bounds=runtime -fbounds-safety -fnullability-safety \
+// RUN: %clang_cc1 -triple arm64-apple-macosx -fsafe-c -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h -O0 -emit-llvm -o - %s \
 // RUN:   | FileCheck %s --check-prefix=NODEBUG
-// RUN: %clang_cc1 -triple arm64-apple-macosx -fsafe-c -fsafe-c-bounds=runtime -fbounds-safety -fnullability-safety \
+// RUN: %clang_cc1 -triple arm64-apple-macosx -fsafe-c -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h -O0 -emit-llvm \
 // RUN:   -mllvm -safec-panic-messages=false -o - %s | FileCheck %s --check-prefix=BARE
 

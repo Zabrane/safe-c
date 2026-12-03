@@ -11,12 +11,12 @@ awk -v d=$T/all 'BEGIN{h="#include <stdio.h>\n#include <stdlib.h>\n#include <str
 awk -v d=$T/uaf 'BEGIN{h="#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#ifdef GOOD\n#undef GOOD\n#define GOOD 1\n#else\n#define GOOD 0\n#endif\n"} /^\/\/\/\//{f=d"/"$2".c"; printf "%s",h > f; next}{print > f}' "$H/uaf.txt"
 . "$H/../trapped.sh"
 good() { # file: the fixed version compiles and exits 0
-  $C -fsafe-c -fsafe-c-bounds=runtime -w -O2 -DGOOD "$1" -o $T/g 2>/dev/null && $T/g >/dev/null 2>&1
+  $C -fsafe-c -w -O2 -DGOOD "$1" -o $T/g 2>/dev/null && $T/g >/dev/null 2>&1
 }
 for f in $T/all/*.c $T/uaf/*.c; do
   [ -f "$f" ] || continue
   n=$((n + 1)); id=$(basename $f .c); kind=$(basename $(dirname $f))
-  if ! $C -fsafe-c -fsafe-c-bounds=runtime -w -O2 $f -o $T/b 2>$T/e; then v="REJECTED $id: $(grep -m1 error: $T/e | sed 's/.*error: //' | cut -c1-90)"
+  if ! $C -fsafe-c -w -O2 $f -o $T/b 2>$T/e; then v="REJECTED $id: $(grep -m1 error: $T/e | sed 's/.*error: //' | cut -c1-90)"
   elif [ $kind = uaf ]; then v="MISSED   $id: accepted"; bad=1
   else $T/b >/dev/null 2>$T/b.err; x=$?; trapped $x $T/b.err && v="STOPPED  $id" || { v="MISSED   $id: bad input exit $x"; bad=1; }; fi
   if good $f; then echo "$v (good input runs)"; else echo "$v; FIXED VERSION FAILS"; bad=1; fi

@@ -2,7 +2,7 @@
 // value. glibc's isalpha indexes a table with whatever it gets (corpus i113:
 // isalpha(10000000) reads far out of bounds), so the call traps first, on any
 // libc.
-// RUN: %clang_cc1 -triple aarch64-linux-gnu -fsafe-c -fsafe-c-bounds=runtime -fbounds-safety -emit-llvm -o - %s | FileCheck %s
+// RUN: %clang_cc1 -triple aarch64-linux-gnu -fsafe-c -fbounds-safety -emit-llvm -o - %s | FileCheck %s
 int isalpha(int);
 int toupper(int);
 // CHECK-LABEL: define {{.*}} @f(

@@ -98,14 +98,14 @@ static int remember(struct history *h, size_t at, struct str removed, struct str
   while (h->changes.len > h->now) {
     struct change undone;
     changes_pop(&h->changes, &undone);
-    text_truncate(&h->bytes, undone.bytes);
+    h->bytes.len = undone.bytes;
     if (h->saved > h->changes.len)
       h->saved = (size_t)-1;
   }
   c.bytes = h->bytes.len;
   if (!text_add(&h->bytes, removed.p, removed.len) || !text_add(&h->bytes, added.p, added.len) ||
       !changes_add(&h->changes, c)) {
-    text_truncate(&h->bytes, c.bytes);
+    h->bytes.len = c.bytes;
     return 0;
   }
   h->now++;
@@ -218,9 +218,7 @@ static void draw(struct editor *e) {
       lines++, line += i < e->cursor;
   char where[64];
   int w = snprintf(where, sizeof where, "Ln %zu, Col %zu  %zu%%", line, column + 1, line * 100 / lines);
-  size_t right = 0;
-  if (w > 0 && (size_t)w < sizeof where && (size_t)w < wide)
-    right = (size_t)w;
+  size_t right = w > 0 && (size_t)w < sizeof where && (size_t)w < wide ? (size_t)w : 0;
   /* An if, not a ?: picking the message or the keys: through a ?: the checker
      cannot tell that the text added is not part of e->screen itself. */
   struct str bar = STR("\x1b[97;44m"), plain = STR("\x1b[m"); /* the bar: bright white on blue */

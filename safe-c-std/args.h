@@ -8,7 +8,10 @@
 
 /* Whether it is options ('-x', not '-' or a file). */
 static inline int args_flags(const char *__null_terminated a) {
-  return *a == '-' && strlen(a) > 1;
+  if (*a != '-')
+    return 0;
+  a++;
+  return *a != 0;
 }
 
 /* Where 'name' is. */
@@ -32,7 +35,7 @@ static inline int args_value(int argc, const char *__null_terminated _Static con
 SAFEC_MUST_USE static inline enum str_number_error args_int(int argc, const char *__null_terminated _Static const *__counted_by(argc) argv,
                                 const char *__null_terminated name, long *out) {
   int i = args_value(argc, argv, name);
-  if (i <= 0 || i >= argc)
+  if (i == 0)
     return STR_EMPTY;
   size_t n = strlen(argv[i]);
   struct str s = {__null_terminated_to_indexable(argv[i]), n};

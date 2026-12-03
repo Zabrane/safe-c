@@ -3,7 +3,7 @@
 H=$(cd "$(dirname "$0")" && pwd); R=$H/../../..; C=${SAFEC:-$R/build.noindex/bin/clang}; export SDKROOT=$(xcrun --show-sdk-path)
 T=$(mktemp -d /tmp/lwrb.XXXXXX)
 /usr/bin/clang -w -O1 -I"$H/original/lwrb" "$H/harness.c" "$H/original/lwrb.c" -o $T/original || exit 1
-"$C" -fsafe-c -fsafe-c-bounds=runtime -O1 -I"$H" -c "$H/lwrb.c" -o $T/port.o || exit 1
+"$C" -fsafe-c -O1 -I"$H" -c "$H/lwrb.c" -o $T/port.o || exit 1
 /usr/bin/clang -w -O1 -I"$H" "$H/harness.c" $T/port.o -o $T/port || exit 1
 same=0; bad=0
 for s in $(seq 1 ${1:-300}); do

@@ -1,7 +1,7 @@
 // A tagged union's members, and other annotated fields and variables, follow
 // the same ownership rules as any other.
 // REQUIRES: system-darwin
-// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -fsyntax-only -Xclang -verify %s
+// RUN: %clang -fsafe-c -fsyntax-only -Xclang -verify %s
 #include <stdlib.h>
 enum kind { NUM, ADD };
 struct e {

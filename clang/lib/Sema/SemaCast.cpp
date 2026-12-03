@@ -13,7 +13,6 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "SemaSafeCBounds.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/ASTStructuralEquivalence.h"
 #include "clang/AST/SafeCTypes.h"
@@ -3988,10 +3987,6 @@ bool Sema::isSafeCPlainData(const ASTContext &Ctx, QualType T,
   if (const auto *AT = Ctx.getAsArrayType(T))
     return isSafeCPlainData(Ctx, AT->getElementType(), VoidIsPlain);
   if (const auto *RD = T->getAsRecordDecl()) {
-    // Not every byte pattern satisfies an invariant.
-    if (const RecordDecl *Def = RD->getDefinition();
-        Def && Def->hasAttr<SafeCInvariantAttr>())
-      return false;
     for (const FieldDecl *F : RD->fields())
       if (!isSafeCPlainData(Ctx, F->getType(), VoidIsPlain))
         return false;
@@ -4148,8 +4143,6 @@ void Sema::checkSafeCVoidPointerConversion(const Expr *Src, QualType DestTy,
         case Builtin::BIcalloc:
         case Builtin::BI__builtin_malloc:
         case Builtin::BI__builtin_calloc:
-          // Zeroed (Safe C zeroes malloc's memory too).
-          checkSafeCInvariantZero(*this, CE->getExprLoc(), D);
           return;
         case Builtin::BIrealloc:
         case Builtin::BI__builtin_realloc: {
@@ -4158,20 +4151,16 @@ void Sema::checkSafeCVoidPointerConversion(const Expr *Src, QualType DestTy,
           const Expr *Old = unwrapBoundsSafety(CE->getArg(0));
           if (Old->isNullPointerConstant(Context,
                                          Expr::NPC_ValueDependentIsNotNull)) {
-            if (!isSafeCPlainData(Context, D, /*VoidIsPlain=*/true)) {
+            if (!isSafeCPlainData(Context, D, /*VoidIsPlain=*/true))
               SafeCDiag(CE->getExprLoc(), "realloc-pointers") << D;
-              noteSafeCInvariantBytes(*this, CE->getExprLoc(), D);
-            }
             return;
           }
           if (const auto *OldPT = Old->getType()->getAs<PointerType>())
             if (isSameTypeDeep(Context, OldPT->getPointeeType(), D)) {
               // The bytes realloc adds are whatever was there before: as
               // pointers they would be forged ones.
-              if (!isSafeCPlainData(Context, D, /*VoidIsPlain=*/true)) {
+              if (!isSafeCPlainData(Context, D, /*VoidIsPlain=*/true))
                 SafeCDiag(CE->getExprLoc(), "realloc-pointers") << D;
-                noteSafeCInvariantBytes(*this, CE->getExprLoc(), D);
-              }
               return;
             }
           break;
@@ -4183,13 +4172,8 @@ void Sema::checkSafeCVoidPointerConversion(const Expr *Src, QualType DestTy,
           if (Name == "aligned_alloc" || FD->hasAttr<AllocSizeAttr>()) {
             if ((Name == "aligned_alloc" ||
                  SourceMgr.isInSystemHeader(FD->getLocation())) &&
-                !isSafeCPlainData(Context, D, /*VoidIsPlain=*/true)) {
+                !isSafeCPlainData(Context, D, /*VoidIsPlain=*/true))
               SafeCDiag(CE->getExprLoc(), "alloc-pointers") << FD << D;
-              noteSafeCInvariantBytes(*this, CE->getExprLoc(), D);
-            } else {
-              // Safe C's own alloc_size functions return zeroed memory.
-              checkSafeCInvariantZero(*this, CE->getExprLoc(), D);
-            }
             return;
           }
         }
@@ -4211,5 +4195,4 @@ void Sema::checkSafeCVoidPointerConversion(const Expr *Src, QualType DestTy,
       << Src->getType() << DestTy << Src->getSourceRange();
   Diag(Loc, S->isVoidType() ? diag::note_safe_c_void_pointer_cast_fix
                             : diag::note_safe_c_pointer_cast_fix);
-  noteSafeCInvariantBytes(*this, Loc, safeCInvariantIn(Context, S) ? S : D);
 }

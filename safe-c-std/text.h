@@ -27,9 +27,7 @@ static inline int str_eq(struct str a, struct str b) {
 
 /* Below, at or above 0, in byte order; a shorter text comes first. */
 static inline int str_cmp(struct str a, struct str b) {
-  size_t n = a.len;
-  if (b.len < n)
-    n = b.len;
+  size_t n = a.len < b.len ? a.len : b.len;
   int r = n ? memcmp(a.p, b.p, n) : 0;
   return r ? r : (a.len > b.len) - (a.len < b.len);
 }
@@ -112,13 +110,14 @@ SAFEC_MUST_USE static inline enum str_number_error str_int(struct str s, long *o
 /* A growable byte buffer, like Rust's Vec<u8>. The compiler checks that p owns
    its memory (freed once, never copied), that p is set only together with cap,
    and that every p[i] is inside p[0..cap) (at compile time, or a trap when it
-   runs), and that every write keeps len <= cap (_Invariant), so every read
-   can rely on it. */
+   runs). len <= cap is kept by these functions, not by the compiler, so they
+   check it again before trusting it; a wrong len can stop the program but
+   cannot read past the buffer. */
 struct text {
   size_t cap;                                 /* bytes p points to */
   char *_Owned _Nullable __counted_by(cap) p; /* NULL until the first add */
   size_t len;                                 /* bytes in use, from p[0] */
-} _Invariant(len <= cap);
+};
 
 static inline struct str text_str(const struct text *t) {
   if (!t->p)
@@ -130,12 +129,6 @@ static inline struct str text_str(const struct text *t) {
 static inline void text_free(struct text *_Empties t) {
   free(_Take(t->p));
   t->len = 0;
-}
-
-/* Keeps the first n bytes: no change if it holds n or fewer. */
-static inline void text_truncate(struct text *t, size_t n) {
-  if (n < t->len)
-    t->len = n;
 }
 
 /* Adds n bytes: 1, or 0 and no change if there is no memory. */
@@ -153,11 +146,10 @@ static inline int text_add(struct text *t, const char *__counted_by(n) from, siz
     free(_Take(t->p));
     _Set(t->p, t->cap, bigger, cap);
   }
-  if (!t->p || need > t->cap)
+  if (!t->p)
     return 0;
-  size_t at = t->len; /* len first: after the copy the compiler no longer knows need <= cap */
+  memcpy(t->p + t->len, from, n);
   t->len = need;
-  memcpy(t->p + at, from, n);
   return 1;
 }
 
@@ -192,8 +184,8 @@ static inline int text_line(struct text *t, FILE *f) {
       return some;
     struct str all = {part, sizeof part};
     size_t n = str_find(all, '\n');
-    if (n >= sizeof part)
-      n = sizeof part - 1; /* no end of line yet (n is at most sizeof part) */
+    if (n == sizeof part)
+      n = sizeof part - 1; /* no end of line yet */
     else if (n + 1 < sizeof part && part[n + 1] == 0)
       return text_add(t, part, n);
     else
@@ -236,7 +228,7 @@ static inline int strings_add(struct strings *s, struct str x) {
     return 0;
   struct strings_span_ w = {at, x.len};
   if (!strings_spans__add(&s->where, w)) {
-    text_truncate(&s->bytes, at); /* no change */
+    s->bytes.len = at; /* no change */
     return 0;
   }
   return 1;

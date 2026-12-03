@@ -3,13 +3,13 @@
 // follow an '_Unchecked' pointer. '_Trusted', which these replaced, is gone.
 // Ownership runs only on a file Sema accepted, so each case is its own file.
 // RUN: rm -rf %t && split-file %s %t
-// RUN: %clang_cc1 -fsyntax-only -fsafe-c -fsafe-c-bounds=runtime -fbounds-safety -fnullability-safety \
+// RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -triple arm64-apple-macosx13 -include safec.h \
 // RUN:   -mllvm -safe-c-ownership=true -mllvm -safe-c-redeclared=false -verify %t/fn.c
-// RUN: %clang_cc1 -fsyntax-only -fsafe-c -fsafe-c-bounds=runtime -fbounds-safety -fnullability-safety \
+// RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -triple arm64-apple-macosx13 -include safec.h \
 // RUN:   -mllvm -safe-c-ownership=true -mllvm -safe-c-redeclared=false -verify %t/block.c
-// RUN: %clang_cc1 -fsyntax-only -fsafe-c -fsafe-c-bounds=runtime -fbounds-safety -fnullability-safety \
+// RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -triple arm64-apple-macosx13 -include safec.h \
 // RUN:   -mllvm -safe-c-ownership=true -mllvm -safe-c-redeclared=false -verify %t/trusted.c
 

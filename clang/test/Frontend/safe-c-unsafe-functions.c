@@ -1,6 +1,6 @@
 // Library functions with no safe use are errors that say what to use.
 // REQUIRES: system-darwin
-// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -fsyntax-only -Xclang -verify %s
+// RUN: %clang -fsafe-c -fsyntax-only -Xclang -verify %s
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>

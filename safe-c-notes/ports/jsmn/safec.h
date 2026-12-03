@@ -45,9 +45,6 @@
    @annotation `_Requires(m)`, `_Acquires(m)`, `_Releases(m)` | Safe C (Clang's thread-safety attributes) | a function's callers must hold `m`; or it takes or releases `m` | a `MutexGuard` held across a call | `void bump(void) _Requires(&stats_lock);`
    @annotation `_Until_next_call` | Safe C | on a function: its result is valid until the next call into the library, as `getenv`'s is; copy what you keep | a borrow of the library's buffer | `const char *dl_last_error(void) _Until_next_call;`
    @annotation `_Send` | Safe C | on an `_Owned` parameter: what it points to owns everything it reaches, so it can move to another thread (safe-c-std/thread.h) | `Send` | `struct job { int *_Owned _Nullable data; }; void spawn(struct job *_Owned _Send j);`
-   @annotation `_Pre(cond)` | Safe C | on a function: each call must prove `cond` (with the arguments for the parameters); the body starts knowing it | a check the callee would otherwise write, moved to the callers | `unsigned rd32(const unsigned char *__counted_by(n) p, size_t n, size_t off) _Pre(off + 4 <= n);`
-   @annotation `_Post(cond)` | Safe C | on a function: `return` names the result; each return must prove `cond`, and callers know it | a return type that carries a bound | `size_t find(const char *__counted_by(n) s, size_t n, char c) _Post(return < n);`
-   @annotation `_Invariant(cond)` | Safe C | after a struct's closing brace: each write to the fields it names must keep `cond`; every such struct is known to satisfy it | a type whose constructor and setters keep a bound | `struct ring { size_t pos; unsigned char buf[64]; } _Invariant(pos < 64);`
    @annotation `__unsafe` | Safe C | a block or function where Safe C's rules are lifted; a block's ownership is still checked, a function's is not (its callers are held to its signature, and a function whose body would pass is rejected) | `unsafe { }` | `int first(va_list ap) { int v; __unsafe { v = va_arg(ap, int); } return v; }`
    @annotation `#pragma clang safe_c legacy` | Safe C | in a header not yet ported: its declarations are trusted, its code unchecked | an `extern "C"` block over unaudited C | first line of a header not yet ported
    @annotation `_Slice(T, name, base, start, n)` | Safe C | declares `name`, `n` elements of `base` from index `start`, and its count `name_n`; checked once where it is made, so a loop over it has no check per element (a slice that does not fit stops the program there) | `&buf[start..start + n]` | `void tail(const unsigned char *__counted_by(n) out, size_t n, size_t at) { _Slice(const unsigned char, from, out, at, 4); (void)from; }`
@@ -254,32 +251,6 @@ __safec_size_t wcstombs(char *__sized_by_or_null(__n) __dst,
                              "vla-bound")))
 #else
 #define _No_bounds_checks
-#endif
-
-/* Contracts, proven at compile time (safe-c-notes/static-bounds.md):
-     _Pre(cond)        on a function: each caller proves cond, with its
-                       arguments for the parameters; the body starts with it.
-     _Post(cond)       on a function, 'return' naming the result: each return
-                       proves it; a caller knows it of the call's result.
-     _Invariant(cond)  after a struct's closing brace: each write to a field it
-                       names proves it still holds; every such struct (a
-                       parameter, a pointer's target) is known to satisfy it.
-   A condition is comparisons joined by '&&' of sums and differences of
-   parameters, 'return' or fields, and integer constants or sizeof, read as
-   mathematical integers ('off + 4 <= n' does not wrap). Contracts are checked
-   only by the static bounds prover; under -fsafe-c-bounds=runtime nothing
-   relies on them. Code in '__unsafe' is trusted to keep them.
-   Safe C also knows these C library results, as if they had a _Post: read,
-   pread, recv and recvfrom return at most their count and at least -1; fread
-   and fwrite at most their element count; strnlen at most its limit. */
-#if (defined(__SAFE_C__) && !defined(__SAFEC_EDITOR))
-#define _Pre(...) __attribute__((safec_pre(__VA_ARGS__)))
-#define _Post(...) __attribute__((safec_post(__VA_ARGS__)))
-#define _Invariant(...) __attribute__((safec_invariant(__VA_ARGS__)))
-#else
-#define _Pre(...)
-#define _Post(...)
-#define _Invariant(...)
 #endif
 
 /* Nullability qualifiers are Clang keywords; other compilers do not have them. */

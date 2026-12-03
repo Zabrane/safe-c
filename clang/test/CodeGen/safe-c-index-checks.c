@@ -2,9 +2,9 @@
 // '__counted_by' pointer, '&w[pos]' of one) is checked as 'i >= 0' and
 // 'i < n' after SafeCIndexChecksPass, so -O2 folds a check that is provably
 // true. Checks that are not provable stay, and an out-of-bounds index traps.
-// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -mllvm -safe-c-ownership=false -O2 -S -emit-llvm %s -o - | FileCheck %s
-// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -mllvm -safe-c-ownership=false -O2 -S -emit-llvm %s -o - -mllvm -safec-index-checks=false | FileCheck %s --check-prefix=OFF
-// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -mllvm -safe-c-ownership=false -DRUN -O2 %s -o %t
+// RUN: %clang -fsafe-c -mllvm -safe-c-ownership=false -O2 -S -emit-llvm %s -o - | FileCheck %s
+// RUN: %clang -fsafe-c -mllvm -safe-c-ownership=false -O2 -S -emit-llvm %s -o - -mllvm -safec-index-checks=false | FileCheck %s --check-prefix=OFF
+// RUN: %clang -fsafe-c -mllvm -safe-c-ownership=false -DRUN -O2 %s -o %t
 // RUN: %t fixed 0 && %t fixed 511
 // RUN: not --crash %t fixed 512
 // RUN: not --crash %t fixed -1

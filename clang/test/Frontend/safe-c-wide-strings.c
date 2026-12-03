@@ -2,7 +2,7 @@
 // it unchecked; Safe C rejects it and points at the bounded form. With the
 // real SDK headers (Sema tests cannot use them). Control: plain clang.
 // REQUIRES: system-darwin
-// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -fsyntax-only -Xclang -verify %s
+// RUN: %clang -fsafe-c -fsyntax-only -Xclang -verify %s
 // RUN: %clang -fsyntax-only -Xclang -verify=plain %s
 // plain-no-diagnostics
 #include <wchar.h>

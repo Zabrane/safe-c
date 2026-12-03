@@ -1,8 +1,8 @@
 // A subscript with a constant, non-negative offset gets 'nuw' so that
 // ConstraintElimination can drop checks implied by earlier ones; a variable or
 // negative offset does not (it could wrap, and the GEP comes before its checks).
-// RUN: %clang_cc1 -mllvm -safec-panic-messages=false -fsafe-c -fsafe-c-bounds=runtime -fbounds-safety -w -O0 -triple arm64-apple-macosx -emit-llvm %s -o - | FileCheck %s
-// RUN: %clang_cc1 -mllvm -safec-panic-messages=false -fsafe-c -fsafe-c-bounds=runtime -fbounds-safety -w -O2 -triple arm64-apple-macosx -emit-llvm %s -o - | FileCheck %s --check-prefix=OPT
+// RUN: %clang_cc1 -mllvm -safec-panic-messages=false -fsafe-c -fbounds-safety -w -O0 -triple arm64-apple-macosx -emit-llvm %s -o - | FileCheck %s
+// RUN: %clang_cc1 -mllvm -safec-panic-messages=false -fsafe-c -fbounds-safety -w -O2 -triple arm64-apple-macosx -emit-llvm %s -o - | FileCheck %s --check-prefix=OPT
 
 #include <ptrcheck.h>
 

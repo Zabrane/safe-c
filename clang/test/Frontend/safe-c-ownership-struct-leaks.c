@@ -3,7 +3,7 @@
 // stack ends with its owning fields empty, and an '_Empties' parameter is left
 // that way.
 // REQUIRES: system-darwin
-// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -fsyntax-only -Xclang -verify %s
+// RUN: %clang -fsafe-c -fsyntax-only -Xclang -verify %s
 #include <stdlib.h>
 #include <string.h>
 

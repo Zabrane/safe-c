@@ -52,8 +52,7 @@ static int uniq(FILE *f, struct options o) {
 }
 
 /* The number after argv[i]. */
-static int number(int argc, const char *__null_terminated _Static const *__counted_by(argc) argv, int i, long *out)
-    _Pre(i >= 0 && i < argc) {
+static int number(int argc, const char *__null_terminated _Static const *__counted_by(argc) argv, int i, long *out) {
   return args_int(argc, argv, argv[i], out) == STR_OK;
 }
 
@@ -74,7 +73,7 @@ int main(int argc, const char *__null_terminated *__counted_by(argc) argv) {
     else
       return fputs("usage: uniq [-c] [-d | -u] [-f n] [-s n] [file]\n", stderr), 1;
   }
-  if (i >= argc || strcmp(argv[i], "-") == 0)
+  if (i == argc || strcmp(argv[i], "-") == 0)
     return uniq(stdin, o);
   FILE *_Owned _Nullable f = fopen(argv[i], "r");
   if (!f)

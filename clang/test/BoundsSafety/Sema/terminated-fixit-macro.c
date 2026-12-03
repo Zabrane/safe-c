@@ -3,7 +3,7 @@
 // insert it, and the fix-it merger crashed (found compiling lz4 under -fsafe-c).
 // RUN: %clang_cc1 -fsyntax-only -fbounds-safety -verify=expected,plain %s
 // RUN: not %clang_cc1 -fsyntax-only -fbounds-safety -fdiagnostics-parseable-fixits %s 2>&1 | FileCheck %s
-// RUN: %clang_cc1 -fsyntax-only -fsafe-c -fsafe-c-bounds=runtime -fbounds-safety -verify %s
+// RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -verify %s
 #include <ptrcheck.h>
 #define KB *(1 << 10)
 

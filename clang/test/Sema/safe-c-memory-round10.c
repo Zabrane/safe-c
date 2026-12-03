@@ -1,6 +1,6 @@
 // Memory round 10: misalignment the checker missed, and two builtins that
 // carry no bounds.
-// RUN: %clang_cc1 -fsyntax-only -fsafe-c -fsafe-c-bounds=runtime -fbounds-safety -fnullability-safety \
+// RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -triple arm64-apple-macosx14 -include safec.h -verify %s
 
 struct __attribute__((packed)) S { char c; int a[2]; };

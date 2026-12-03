@@ -47,23 +47,19 @@ struct MAP_NAME {
 };
 /* The key's slot, or cap. */
 static inline size_t MAP_(find_)(const struct MAP_NAME *m, struct str key) {
-  /* Locals, not m->p and m->cap: the calls in the loop may change what m
-     points to, as far as the compiler knows, but not these. */
-  size_t cap = m->cap;
-  const struct MAP_(slot) *_Nullable __counted_by(cap) p = m->p;
-  if (!p || cap == 0)
-    return cap;
+  if (!m->p || m->cap == 0)
+    return m->cap;
   uint32_t h = map_hash_(key);
-  size_t i = h % cap;
-  for (size_t n = 0; n < cap; n++) {
-    if (p[i].state == 0)
-      return cap;
-    if (p[i].state == 1 && p[i].hash == h &&
-        str_eq(str_part(text_str(&m->keys), p[i].at, p[i].len), key))
+  size_t i = h % m->cap;
+  for (size_t n = 0; n < m->cap; n++) {
+    if (m->p[i].state == 0)
+      return m->cap;
+    if (m->p[i].state == 1 && m->p[i].hash == h &&
+        str_eq(str_part(text_str(&m->keys), m->p[i].at, m->p[i].len), key))
       return i;
-    i = (i + 1) % cap;
+    i = (i + 1) % m->cap;
   }
-  return cap;
+  return m->cap;
 }
 static inline int MAP_(grow_)(struct MAP_NAME *m) {
   if (m->len > SIZE_MAX / 8 / sizeof(struct MAP_(slot)))
@@ -100,16 +96,14 @@ static inline int MAP_(put)(struct MAP_NAME *m, struct str key, MAP_VALUE value)
   if (m->filled >= m->cap / 2 && !MAP_(grow_)(m))
     return 0;
   size_t at = m->keys.len;
-  size_t cap = m->cap; /* locals, as in find_ */
-  struct MAP_(slot) *_Nullable __counted_by(cap) p = m->p;
-  if (!p || cap == 0 || !text_add(&m->keys, key.p, key.len))
+  if (!m->p || m->cap == 0 || !text_add(&m->keys, key.p, key.len))
     return 0;
   uint32_t h = map_hash_(key);
-  i = h % cap;
-  while (p[i].state)
-    i = (i + 1) % cap;
+  i = h % m->cap;
+  while (m->p[i].state)
+    i = (i + 1) % m->cap;
   struct MAP_(slot) s = {1, h, at, key.len, value};
-  p[i] = s;
+  m->p[i] = s;
   m->len++;
   m->filled++;
   return 1;

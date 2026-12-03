@@ -57,13 +57,13 @@ error[E0502]: cannot borrow `*e` as mutable because it is also borrowed as immut
 
 ```
 $ safecc edit.c
-edit.c:338:18: error: 'doc.p' is passed to 'line_start' after the call to 'replace' on line 337
-  338 |     size_t was = line_start(doc, e->cursor - 1);
-edit.c:289:20: note: 'doc.p' points into what 'e' owns from here
-  289 |   struct str doc = text_str(&e->doc);
-edit.c:337:5: note: 'replace' may change what 'e' owns, which can move or free what 'doc.p' points to
-  337 |     replace(e, e->cursor, 0, STR("\n"));
-edit.c:338:18: note: get 'doc.p' again from 'e' after the call
+edit.c:336:18: error: 'doc.p' is passed to 'line_start' after the call to 'replace' on line 335
+  336 |     size_t was = line_start(doc, e->cursor - 1);
+edit.c:287:20: note: 'doc.p' points into what 'e' owns from here
+  287 |   struct str doc = text_str(&e->doc);
+edit.c:335:5: note: 'replace' may change what 'e' owns, which can move or free what 'doc.p' points to
+  335 |     replace(e, e->cursor, 0, STR("\n"));
+edit.c:336:18: note: get 'doc.p' again from 'e' after the call
 ```
 
 The Safe C editor is 361 lines, the C one 465, the Rust one 454. No lifetimes are written: `replace` takes `struct editor *e`,

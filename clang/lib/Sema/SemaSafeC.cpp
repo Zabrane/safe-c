@@ -14,7 +14,6 @@
 //===----------------------------------------------------------------------===//
 
 #include "SafeCState.h"
-#include "SemaSafeCBounds.h"
 #include "TreeTransform.h"
 #include "clang/Basic/TargetInfo.h"
 #include "clang/AST/Attr.h"
@@ -511,150 +510,6 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "and the pointer assigned here may outlive it; declare it as a named "
      "variable in the block where the pointer is used (as in "
      "'int vals[] = {1, 2};'), or initialize a new pointer with it"},
-    // Static bounds (SemaSafeCBounds.cpp): an access the compiler cannot
-    // prove in bounds; no check is inserted for it.
-    {"bounds-subscript", false, "Safe C cannot prove '%0' for '%1'%2"},
-    {"bounds-subscript-unknown", false,
-     "Safe C cannot prove '%0' is in bounds: %select{it does not know the "
-     "bounds of '%1' here|it does not know where '%1' points in its bounds "
-     "here}2"},
-    {"bounds-deref", false,
-     "Safe C cannot prove '%0' is in bounds: %select{it does not know the "
-     "bounds of '%1' here|'%1' may point outside its bounds here}2"},
-    {"bounds-member", false,
-     "Safe C cannot prove '%0' is in bounds: %select{it does not know the "
-     "bounds of '%1' here|'%1' may point outside its bounds here}2"},
-    {"bounds-single", false,
-     "Safe C cannot prove '%0' points to a whole element, as a pointer "
-     "without bounds must: %select{it does not know the bounds of '%1' "
-     "here|'%1' may point outside its bounds here}2"},
-    {"bounds-indexable", false,
-     "Safe C cannot prove '%0' does not move an '__indexable' pointer below "
-     "its start"},
-    {"bounds-call", false,
-     "Safe C cannot prove the buffer passed to %select{|the C library "
-     "function }0'%1' holds as much as the size or count passed with it"},
-    {"bounds-count-assign", false,
-     "Safe C cannot prove the pointer assigned here holds as many elements as "
-     "its count says"},
-    {"bounds-ctype", false,
-     "Safe C cannot prove the argument of '%0' is EOF or an unsigned char's "
-     "value (-1 to 255)"},
-    {"bounds-flex", false,
-     "Safe C cannot prove the count of the flexible array member fits the "
-     "memory the pointer has"},
-    {"bounds-term-step", false,
-     "Safe C cannot prove '%0' does not step past the terminator"},
-    {"bounds-term-assign", false,
-     "Safe C cannot prove '%0' does not overwrite the terminator"},
-    {"bounds-term-from", false,
-     "Safe C cannot prove a terminator lies within the pointer's bounds; "
-     "finding one would be a search at run time"},
-    {"bounds-note-check", true, "check it before the access, for example: %0"},
-    {"bounds-note-param", true,
-     "'%0' is a parameter: check it in this function, for example: %1 or "
-     "have the caller pass '&%2[%0]' instead of '%2' and '%0'"},
-    {"bounds-note-unknown", true,
-     "Safe C knows the bounds of arrays, of '__counted_by' and '__sized_by' "
-     "pointers, and of local pointers set from them at a known offset"},
-    {"bounds-note-offset", true,
-     "index the object from its start ('v[i]') and check the index, as in "
-     "'if (i >= n) return -1;'"},
-    {"bounds-note-call", true,
-     "compare the size or count with the buffer's before the call (for an "
-     "array, 'sizeof' gives it)"},
-    {"bounds-note-count-assign", true,
-     "assign a count the pointer is known to hold, such as the count it came "
-     "with"},
-    {"bounds-note-ctype", true,
-     "pass '(unsigned char)%0', or check that it is between -1 and 255 first"},
-    {"bounds-note-param-pre", true,
-     "'%0' is a parameter: check it in this function, for example: %1 or "
-     "have the caller pass '&%2[%0]' instead of '%2' and '%0', or have its "
-     "callers prove it: '_Pre(%3)' on the function"},
-    {"bounds-note-field", true,
-     "check it before the access, for example: %0 or keep it true for every "
-     "%1 with '_Invariant(%2)' after its closing brace"},
-    {"bounds-note-result", true,
-     "check it before the access, for example: %0 or have %1 promise a bound "
-     "on its result, as in '_Post(return < n)' for a parameter 'n'"},
-    // Contracts (SemaSafeCBounds.cpp): _Pre, _Post and _Invariant.
-    {"contract-cond", false,
-     "'%0' cannot be in a %select{_Pre|_Post|_Invariant}1 condition, which "
-     "compares %select{parameters|parameters and 'return'|fields of the "
-     "struct}1, integer constants and 'sizeof', added and subtracted, joined "
-     "by '&&'"},
-    {"contract-shape", false,
-     "each comparison in a %select{_Pre|_Post|_Invariant}0 may relate at most "
-     "two values, each used once, and constants (as in 'off + 4 <= n')"},
-    {"contract-type", false,
-     "'%0' is not an integer: contracts compare integers"},
-    {"contract-field", false,
-     "'%0' cannot be in an _Invariant: %select{it is a bit-field, which wraps "
-     "when written|it is volatile or atomic, so it can change between "
-     "reads}1"},
-    {"contract-big", false, "'%0' is too large for a contract"},
-    {"contract-unused", false,
-     "this comparison names no %select{parameter|parameter or 'return'|field}0"
-     ", so it says nothing about %select{a call|a call|the struct}0"},
-    {"contract-return-type", false,
-     "'return' in a _Post names the result of %0, which is not an integer"},
-    {"contract-main", false,
-     "main is called by the system, which proves no _Pre"},
-    {"contract-redecl", false,
-     "%0 gains a %select{_Pre|_Post}1 its first declaration does not have; "
-     "calls checked before here did not use it; put it on the first "
-     "declaration"},
-    {"contract-differs", false,
-     "this %select{_Pre|_Post}0 differs from the first declaration of %1; "
-     "repeat it exactly, or leave it out"},
-    {"contract-pre", false, "Safe C cannot prove '%0' for this call to %1"},
-    {"contract-note-pre", true, "the precondition is written here"},
-    {"contract-note-pre-check", true,
-     "check it before the call, for example: %0"},
-    {"contract-pre-pointer", false,
-     "%0 has a _Pre, which a call through a pointer would not prove; call it "
-     "directly, or call it from a function without one"},
-    {"contract-post", false, "Safe C cannot prove '%0' at this return from %1"},
-    {"contract-note-post", true, "the function promises it here"},
-    {"contract-note-post-check", true,
-     "return here only after a check that rules out '%0'"},
-    {"contract-post-param", false,
-     "%0 is named in the _Post of %1, a promise about the value the caller "
-     "passed, so the body may not %select{assign it|take its address}2"},
-    {"contract-post-end", false,
-     "%0 can reach the end of its body without a return, where its _Post is "
-     "not proven"},
-    {"invariant-write", false,
-     "Safe C cannot prove '%0' after this write to '%1', as the invariant of "
-     "%2 requires"},
-    {"invariant-note", true, "the invariant is written here"},
-    {"invariant-note-check", true,
-     "check the new value first, for example: %0"},
-    {"invariant-init", false,
-     "Safe C cannot prove '%0' for this initializer of %1, as its invariant "
-     "requires"},
-    {"invariant-init-unknown", false,
-     "Safe C cannot read this initializer of %0 to prove its invariant; "
-     "initialize each field by name"},
-    {"invariant-zero", false,
-     "%0 starts as zero bytes here, which break its invariant '%1'; give it "
-     "values that satisfy it"},
-    {"invariant-uninit", false,
-     "'%0' holds %1, which has an invariant: give it an initializer that "
-     "satisfies it"},
-    {"invariant-self-init", false,
-     "'%0' is read in its own initializer, before it holds a value its "
-     "invariant is true of"},
-    {"invariant-address", false,
-     "the address of '%0' would let it change without the check its struct's "
-     "invariant needs; copy it to a local"},
-    {"invariant-union", false,
-     "%0 holds %1, which has an invariant, so it cannot be in a union: a write "
-     "to another member would change its fields without the check"},
-    {"invariant-note-bytes", true,
-     "%0 has an invariant (_Invariant), so its bytes change only through "
-     "checked writes to its fields"},
 };
 } // namespace
 
@@ -1108,13 +963,9 @@ void clang::checkSafeCPointerStorage(Sema &S, Decl *D) {
           << S.Context.getBaseElementType(FD->getType());
   checkTaggedUnions(S, RD);
   if (RD->isUnion() && std::distance(RD->field_begin(), RD->field_end()) > 1)
-    for (const FieldDecl *FD : RD->fields()) {
+    for (const FieldDecl *FD : RD->fields())
       if (getSafeCAnnotation(FD, "safec_when") == nullptr && holdsOwner(FD->getType()))
         S.SafeCDiag(FD->getLocation(), "owned-in-union") << FD;
-      if (const RecordDecl *Inv = safeCInvariantIn(S.Context, FD->getType()))
-        S.SafeCDiag(FD->getLocation(), "invariant-union")
-            << FD << S.Context.getCanonicalTagType(Inv);
-    }
 }
 
 /// The field or variable an lvalue names directly (x, s.f, p->f), if any.
@@ -1759,10 +1610,6 @@ public:
          F->hasAttr<ReleaseCapabilityAttr>() ||
          F->hasAttr<TryAcquireCapabilityAttr>()))
       S.SafeCDiag(E->getExprLoc(), "fn-library-pointer") << F;
-    // Nor is a precondition: a call through the pointer would not prove it.
-    if (F && !DirectCallees.contains(E) &&
-        F->getFirstDecl()->hasAttr<SafeCPreAttr>())
-      S.SafeCDiag(E->getExprLoc(), "contract-pre-pointer") << F;
     if (!F || DirectCallees.contains(E) || !F->getIdentifier() ||
         !S.getSourceManager().isInSystemHeader(F->getLocation()))
       return true;
@@ -2057,10 +1904,8 @@ public:
       return true;
     // A pointer to nothing (null) or to pointer-free data is harmless.
     QualType T = From->getPointeeType();
-    if (!S.isSafeCPlainData(S.Context, T, /*VoidIsPlain=*/true)) {
+    if (!S.isSafeCPlainData(S.Context, T, /*VoidIsPlain=*/true))
       S.SafeCDiag(C->getExprLoc(), "void-over-pointers") << T;
-      noteSafeCInvariantBytes(S, C->getExprLoc(), T);
-    }
     return true;
   }
 
@@ -2080,33 +1925,8 @@ public:
       S.SafeCDiag(VD->getLocation(), "library-field") << VD->getType();
     if (const auto *VLA = S.Context.getAsVariableArrayType(VD->getType());
         VLA && VD->isLocalVarDecl() &&
-        !S.isSafeCPlainData(S.Context, VLA->getElementType(), true)) {
+        !S.isSafeCPlainData(S.Context, VLA->getElementType(), true))
       S.SafeCDiag(VD->getLocation(), "vla-pointers") << VLA->getElementType();
-      noteSafeCInvariantBytes(S, VD->getLocation(), VLA->getElementType());
-    }
-    // A struct with an invariant exists only with values that satisfy it.
-    if (VD->hasLocalStorage() && !isa<ParmVarDecl>(VD) && !VD->getInit())
-      if (const RecordDecl *RD = safeCInvariantIn(S.Context, VD->getType()))
-        S.SafeCDiag(VD->getLocation(), "invariant-uninit")
-            << VD->getName() << S.Context.getCanonicalTagType(RD);
-    // The prover assumes the invariant of every struct it reads, so a read of
-    // the variable in its own initializer would assume it of garbage.
-    if (const Expr *Init = VD->getInit();
-        Init && safeCInvariantIn(S.Context, VD->getType())) {
-      SmallVector<const Stmt *, 16> Work{Init};
-      while (!Work.empty()) {
-        const Stmt *St = Work.pop_back_val();
-        if (!St)
-          continue;
-        if (const auto *DRE = dyn_cast<DeclRefExpr>(St);
-            DRE && DRE->getDecl() == VD) {
-          S.SafeCDiag(DRE->getExprLoc(), "invariant-self-init")
-              << VD->getName();
-          break;
-        }
-        llvm::append_range(Work, St->children());
-      }
-    }
     return true;
   }
 
@@ -2181,14 +2001,6 @@ public:
     VisitGuardedAddress(UO);
     if (UO->getOpcode() == UO_AddrOf)
       checkNestedCount(UO->getSubExpr(), /*Address=*/true);
-    // A field an invariant names changes only by a checked write.
-    if (UO->getOpcode() == UO_AddrOf)
-      if (const auto *ME =
-              dyn_cast<MemberExpr>(UO->getSubExpr()->IgnoreParens()))
-        if (const auto *FD = dyn_cast<FieldDecl>(ME->getMemberDecl());
-            FD && safeCIsInvariantField(S.Context, FD))
-          S.SafeCDiag(UO->getOperatorLoc(), "invariant-address")
-              << FD->getName();
     if (UO->isIncrementDecrementOp())
       checkNestedCount(UO->getSubExpr());
     if (UO->getOpcode() == UO_AddrOf || UO->isIncrementDecrementOp())
@@ -2945,12 +2757,6 @@ static llvm::cl::opt<bool> SafeCRedeclared(
     llvm::cl::init(true));
 
 static void checkDeclAllowed(Sema &S, const Decl *D) {
-  if (S.getLangOpts().SafeC) {
-    if (const auto *FD = dyn_cast<FunctionDecl>(D))
-      checkSafeCContractRedecl(S, FD);
-    if (const auto *VD = dyn_cast<VarDecl>(D))
-      checkSafeCInvariantGlobal(S, VD, /*EndOfTU=*/true);
-  }
   // 'alloc_size' is checked against the body it is written on; a declaration
   // after the definition that adds or changes it would give callers bounds
   // the body never promised (blind round 7).

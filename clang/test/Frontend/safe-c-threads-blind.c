@@ -3,31 +3,31 @@
 // past the compiler.
 // REQUIRES: system-darwin
 // RUN: rm -rf %t && split-file %s %t
-// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/sema.c
-// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/main.c
-// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/kept.c
-// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/lockaddr.c
-// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/lockstore.c
-// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/round2.c
-// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/lockptr.c
-// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/round3.c
-// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/round4.c
-// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/round5.c
-// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/ctor.c
-// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/round6.c
-// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/round7.c
-// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/crash.c
-// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/locale.c
-// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/round8.c
-// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/argv.c
-// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/mainconst.c
-// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/mainhelper.c
-// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -c -o /dev/null -Xclang -verify %t/unavailable.c
-// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/search.c
-// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/apple.c
-// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/round11.c
-// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/bsearch.c
-// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/staticwrite.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/sema.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/main.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/kept.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/lockaddr.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/lockstore.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/round2.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/lockptr.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/round3.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/round4.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/round5.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/ctor.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/round6.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/round7.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/crash.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/locale.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/round8.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/argv.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/mainconst.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/mainhelper.c
+// RUN: %clang -fsafe-c -c -o /dev/null -Xclang -verify %t/unavailable.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/search.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/apple.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/round11.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/bsearch.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/staticwrite.c
 
 //--- common.h
 #define THREAD_NAME workers

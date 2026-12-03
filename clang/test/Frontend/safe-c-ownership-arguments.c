@@ -1,7 +1,7 @@
 // Main's arguments can be passed on as 'char *_Static const *'; '= {0}' fills a
 // nested struct; a result is kept past a temporary argument.
 // REQUIRES: system-darwin
-// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -fsyntax-only -Xclang -verify %s
+// RUN: %clang -fsafe-c -fsyntax-only -Xclang -verify %s
 #include <stdlib.h>
 #include <string.h>
 static int find(int argc, const char *__null_terminated _Static const *__counted_by(argc) argv,

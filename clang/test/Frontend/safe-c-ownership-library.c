@@ -1,7 +1,7 @@
 // Callbacks, constant tables, '_Static', realloc and the library's out
 // parameters under the ownership rules (SafeCOwnership.cpp).
 // RUN: rm -rf %t && split-file %s %t
-// RUN: %clang_cc1 -isystem %t/sys -fsyntax-only -fsafe-c -fsafe-c-bounds=runtime -fbounds-safety -fnullability-safety -fnullability-default=nonnull -triple arm64-apple-macosx13 \
+// RUN: %clang_cc1 -isystem %t/sys -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety -fnullability-default=nonnull -triple arm64-apple-macosx13 \
 // RUN: -mllvm -safe-c-ownership=true -mllvm -safe-c-redeclared=false -verify %t/a.c
 
 //--- sys/sig.h

@@ -26,7 +26,7 @@ for f in "$H"/tests/*.c; do
     F=$(pkg-config --cflags $P | sed 's/-I/-isystem /g'); L=$(pkg-config --libs $P)
   fi
   n=$((n + 1)); exe=$T/$(basename "$f" .c)
-  if ! "$CC" -fsafe-c -fsafe-c-bounds=runtime $SDK -I "$H" $F "$f" $L -o "$exe" 2>"$exe.build"; then
+  if ! "$CC" -fsafe-c $SDK -I "$H" $F "$f" $L -o "$exe" 2>"$exe.build"; then
     echo "FAIL $(basename "$f"): does not build"; sed 's/^/  /' "$exe.build" | head -5; bad=1; continue
   fi
   "$exe" >"$exe.out" 2>"$exe.err"; st=$?

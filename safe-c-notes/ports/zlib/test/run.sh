@@ -12,7 +12,7 @@ here=$(cd "$(dirname "$0")/.." && pwd); cd "$here"
 export SDKROOT=${SDKROOT:-$(xcrun --show-sdk-path)}
 case ${CONFIG:-safec} in
   safec) cc=${SAFEC:-$here/../../../build.noindex/bin/clang}
-         port="$cc -fsafe-c -fsafe-c-bounds=runtime -mllvm -safe-c-ownership=false" ;;
+         port="$cc -fsafe-c -mllvm -safe-c-ownership=false" ;;
   system) cc=/usr/bin/clang; port=$cc ;;
   asan) cc="/usr/bin/clang -fsanitize=address,undefined -fno-sanitize-recover=all"; port=$cc ;;
   *) echo "CONFIG: safec, system or asan"; exit 2 ;;

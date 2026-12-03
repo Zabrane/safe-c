@@ -13,7 +13,6 @@
 
 #include "CheckExprLifetime.h"
 #include "SafeCState.h"
-#include "SemaSafeCBounds.h"
 #include "clang/AST/APValue.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/ASTDiagnostic.h"
@@ -5069,8 +5068,7 @@ static const llvm::StringMap<llvm::SmallVector<int, 2>> &safeCSized() {
       {"memmove", {0, 1}}, {"memset", {0}},         {"memcmp", {0, 1}},
       {"memchr", {0}},     {"bzero", {0}},          {"bcopy", {0, 1}},
       {"snprintf", {0}},   {"vsnprintf", {0}},      {"strndup", {0}},
-      {"fgets", {0}},      {"fread", {0}},          {"fwrite", {0}},
-      {"strftime", {0}}};
+      {"fgets", {0}},      {"fread", {0}},          {"fwrite", {0}}};
   return Sized;
 }
 
@@ -5204,16 +5202,6 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
         return;
       }
       bool Bad = safeCNeverCalled().contains(FD->getName());
-      // strftime is checked by name (its struct tm argument), but a libc whose
-      // header says nothing (glibc, musl) would read any format: require a
-      // terminated one there, as Apple's header does. Its buffer must
-      // be sized (safeCSized; safec-libc.apinotes says so off Apple).
-      if (FD->getName() == "strftime" && FD->getNumParams() == 4 &&
-          TheCall->getNumArgs() == 4 &&
-          !FD->getParamDecl(2)->getType()->isValueTerminatedType()) {
-        const Expr *A = TheCall->getArg(2)->IgnoreParenImpCasts();
-        Bad |= !isa<StringLiteral>(A) && !A->getType()->isValueTerminatedType();
-      }
 
       if (auto It = safeCSized().find(FD->getName()); It != safeCSized().end())
         for (int I : It->second) {
@@ -5454,7 +5442,6 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
       };
       if (!Dest->isIncompleteType() && !Whole(Size)) {
         S.SafeCDiag(Size->getExprLoc(), "partial-pointer") << Dest;
-        noteSafeCInvariantBytes(S, Size->getExprLoc(), Dest);
         continue;
       }
     }
@@ -5469,7 +5456,6 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
              diag::warn_safe_c_byte_write)
           << Kind << Dest << (Src.isNull() ? S.Context.VoidTy : Src)
           << TheCall->getArg(I)->getSourceRange();
-      noteSafeCInvariantBytes(S, TheCall->getArg(SrcArg)->getExprLoc(), Dest);
       continue;
     }
     if (Kind == Fill) {
@@ -5479,17 +5465,14 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
           (TheCall->getNumArgs() > 1 &&
            TheCall->getArg(Name == "memset_s" ? 2 : 1)
                ->EvaluateAsInt(R, S.Context) &&
-           R.Val.getInt().isZero())) {
-        checkSafeCInvariantZero(S, TheCall->getArg(I)->getExprLoc(), Dest);
+           R.Val.getInt().isZero()))
         continue;
-      }
     }
     if (Kind == Copy)
       Kind = Read; // the destination is not the first argument
     S.Diag(TheCall->getArg(I)->getExprLoc(), diag::warn_safe_c_byte_write)
         << Kind << Dest << S.Context.VoidTy
         << TheCall->getArg(I)->getSourceRange();
-    noteSafeCInvariantBytes(S, TheCall->getArg(I)->getExprLoc(), Dest);
   }
 }
 

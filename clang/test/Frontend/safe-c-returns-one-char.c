@@ -2,7 +2,7 @@
 // a string stops at run time. Returning a pointer into a buffer through one is
 // an error at the return (usability round 2026-11-30). A counted result, or an
 // allocator marked 'alloc_size', keeps the size and is fine.
-// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -fsyntax-only -Xclang -verify %s
+// RUN: %clang -fsafe-c -fsyntax-only -Xclang -verify %s
 #include <stddef.h>
 #include <stdlib.h>
 static char *skip(char *__counted_by(n) s, size_t n) {

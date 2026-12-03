@@ -11,7 +11,7 @@
 set -e
 here=$(cd "$(dirname "$0")/.." && pwd); cd "$here"
 export SDKROOT=${SDKROOT:-$(xcrun --show-sdk-path)}
-safec="${SAFEC:-$here/../../../build.noindex/bin/clang} -fsafe-c -fsafe-c-bounds=runtime"
+safec="${SAFEC:-$here/../../../build.noindex/bin/clang} -fsafe-c"
 asan="/usr/bin/clang -fsanitize=address -fno-omit-frame-pointer -O1 -g -w -Wno-nullability-completeness"
 export ASAN_OPTIONS=detect_leaks=0
 out=$(mktemp -d)

@@ -1123,22 +1123,6 @@ Parser::ParseCastExpression(CastParseKind ParseKind, bool isAddressOfOperand,
     Res = Actions.ActOnGNUNullExpr(ConsumeToken());
     break;
 
-  case tok::kw_return: {
-    // Safe C: 'return' in a '_Post' condition is the function's result. It
-    // stands for an integer placeholder; Sema checks the result is one.
-    if (!SafeCContractResult)
-      goto ExpectedExpression;
-    SourceLocation Loc = ConsumeToken();
-    ASTContext &C = Actions.getASTContext();
-    auto *VD =
-        VarDecl::Create(C, C.getTranslationUnitDecl(), Loc, Loc,
-                        &C.Idents.get("__safec_return"), C.LongLongTy,
-                        C.getTrivialTypeSourceInfo(C.LongLongTy, Loc), SC_None);
-    VD->setImplicit();
-    Res = Actions.BuildDeclRefExpr(VD, C.LongLongTy, VK_LValue, Loc);
-    break;
-  }
-
   case tok::plusplus:      // unary-expression: '++' unary-expression [C99]
   case tok::minusminus: {  // unary-expression: '--' unary-expression [C99]
     if (NotPrimaryExpression)

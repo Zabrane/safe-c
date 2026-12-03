@@ -15,7 +15,6 @@
 #include "clang/Sema/AnalysisBasedWarnings.h"
 // TO_UPSTREAM(BoundsSafety)
 #include "SemaLifetimeSafety.h"
-#include "SemaSafeCBounds.h"
 #include "SemaSafeCXX.h"
 #include "TypeLocBuilder.h"
 #include "clang/AST/Decl.h"
@@ -4331,21 +4330,6 @@ void clang::sema::AnalysisBasedWarnings::IssueWarnings(
             std::max(MaxUninitAnalysisBlockVisitsPerFunction,
                      stats.NumBlockVisits);
       }
-    }
-  }
-
-  // Safe C static bounds: every bounds check is proven here or is an error.
-  // It needs every expression in the CFG, which the analyses above asked for
-  // under -fsafe-c (thread safety).
-  if (S.getLangOpts().SafeC && !S.getLangOpts().SafeCRuntimeBounds) {
-    if (P.enableThreadSafetyAnalysis || P.enableCheckUnreachable ||
-        P.enableConsumedAnalysis || EnableLifetimeSafetyAnalysis) {
-      checkSafeCStaticBounds(S, D, AC);
-    } else {
-      AnalysisDeclContext BoundsAC(/*AnalysisDeclContextManager=*/nullptr, D);
-      BoundsAC.getCFGBuildOptions() = AC.getCFGBuildOptions();
-      BoundsAC.getCFGBuildOptions().setAllAlwaysAdd();
-      checkSafeCStaticBounds(S, D, BoundsAC);
     }
   }
 

@@ -116,7 +116,6 @@ public:
 
   void Visit(Expr *E) {
     ApplyDebugLocation DL(CGF, E);
-    CodeGenFunction::SafeCEmitScope SafeCScope(CGF, E);
     StmtVisitor<AggExprEmitter>::Visit(E);
   }
 
@@ -805,8 +804,6 @@ void AggExprEmitter::VisitUnaryAddrOf(UnaryOperator *E) {
         if (Base->getType()->getAs<PointerType>()->hasRawPointerLayout()) {
           Ptr = CGF.EmitScalarExpr(Base);
         } else {
-          // The check belongs to the member access, as in EmitMemberExpr.
-          CodeGenFunction::SafeCEmitScope SafeCScope(CGF, ME);
           Ptr = CGF.EmitWideToRawPtr(
               Base, /*BoundsCheck=*/true,
               /*BoundsSafetyTrapCtx=*/BoundsSafetyTrapCtx::ADDR_OF_STRUCT_MEMBER);

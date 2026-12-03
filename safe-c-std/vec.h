@@ -47,7 +47,7 @@ struct VEC_NAME {
   size_t cap;
   VEC_TYPE *_Owned _Nullable __counted_by(cap) p;
   size_t len;
-} _Invariant(len <= cap);
+};
 
 #if !defined(VEC_OWNED) || !VEC_OWNED
 static inline int VEC_(add)(struct VEC_NAME *v, VEC_TYPE x) {
@@ -63,12 +63,10 @@ static inline int VEC_(add)(struct VEC_NAME *v, VEC_TYPE x) {
     free(_Take(v->p));
     _Set(v->p, v->cap, bigger, cap);
   }
-  if (!v->p || v->len >= v->cap)
+  if (!v->p)
     return 0;
-  /* len first: after the store of x the compiler no longer knows len < cap. */
-  size_t i = v->len;
+  v->p[v->len] = x;
   v->len++;
-  v->p[i] = x;
   return 1;
 }
 
@@ -95,9 +93,8 @@ static inline int VEC_(set)(struct VEC_NAME *v, size_t i, VEC_TYPE x) {
 static inline int VEC_(pop)(struct VEC_NAME *v, VEC_TYPE *out) {
   if (!v->p || v->len == 0)
     return 0;
-  VEC_TYPE x = v->p[v->len - 1]; /* before len changes, as in add */
   v->len--;
-  *out = x;
+  *out = v->p[v->len];
   return 1;
 }
 
@@ -128,13 +125,12 @@ static inline int VEC_(add)(struct VEC_NAME *v, VEC_TYPE x) {
     VEC_FREE(x);
     return 0;
   }
-  if (!v->p || v->len >= v->cap) {
+  if (!v->p) {
     VEC_FREE(x);
     return 0;
   }
-  size_t i = v->len; /* len first, as in the add above */
+  v->p[v->len] = x;
   v->len++;
-  v->p[i] = x;
   return 1;
 }
 

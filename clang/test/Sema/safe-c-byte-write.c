@@ -1,7 +1,7 @@
 // Under -fsafe-c, raw byte writes (memcpy, memset, read, ...) into memory that
 // holds pointers must not forge one: copy from the same type, fill with zero,
 // or read into a pointer-free buffer.
-// RUN: %clang_cc1 -fsyntax-only -fsafe-c -fsafe-c-bounds=runtime -fbounds-safety -fnullability-safety \
+// RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h -verify %s
 // RUN: %clang_cc1 -fsyntax-only -include safec.h -verify=plain %s
 // plain-no-diagnostics

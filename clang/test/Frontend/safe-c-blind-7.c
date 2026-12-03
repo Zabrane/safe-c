@@ -1,7 +1,7 @@
 // The fourth blind attack (2026-11-25): counts, strings, formats and the order
 // of evaluation. Each was accepted.
 // REQUIRES: system-darwin
-// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -mllvm -safe-c-ownership=false -ferror-limit=0 -fsyntax-only -Xclang -verify %s
+// RUN: %clang -fsafe-c -mllvm -safe-c-ownership=false -ferror-limit=0 -fsyntax-only -Xclang -verify %s
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

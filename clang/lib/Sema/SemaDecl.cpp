@@ -12,7 +12,6 @@
 
 #include "DynamicCountPointerAssignmentAnalysis.h"
 #include "SafeCState.h"
-#include "SemaSafeCBounds.h"
 #include "SemaSafeCXX.h"
 #include "TreeTransform.h"
 #include "TypeLocBuilder.h"
@@ -17030,7 +17029,6 @@ void Sema::FinalizeDeclaration(Decl *ThisDecl) {
     if (VD->hasGlobalStorage() && !VD->isLocalVarDecl() && VD->getInit() &&
         !SourceMgr.isInSystemHeader(VD->getLocation()))
       checkSafeCPointerKindsIn(*this, VD);
-    checkSafeCInvariantGlobal(*this, VD, /*EndOfTU=*/false);
     // A static local any thread can change (see sharedGlobal; the ownership
     // checker reports file-scope globals, beside its other global rules).
     // Inside '__unsafe' it may be anything (SafeCDiag is silent there).

@@ -5,9 +5,9 @@
 // out arguments). One rejected program per Lean counterexample.
 // REQUIRES: system-darwin
 // RUN: rm -rf %t && split-file %s %t
-// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -fsyntax-only -ferror-limit=0 -Xclang -verify %t/a.c
-// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -isystem %t/sys -fsyntax-only -ferror-limit=0 -Xclang -verify %t/lib.c
-// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -fsyntax-only -ferror-limit=0 -Xclang -verify %t/global.c
+// RUN: %clang -fsafe-c -fsyntax-only -ferror-limit=0 -Xclang -verify %t/a.c
+// RUN: %clang -fsafe-c -isystem %t/sys -fsyntax-only -ferror-limit=0 -Xclang -verify %t/lib.c
+// RUN: %clang -fsafe-c -fsyntax-only -ferror-limit=0 -Xclang -verify %t/global.c
 
 //--- a.c
 #include <stdlib.h>

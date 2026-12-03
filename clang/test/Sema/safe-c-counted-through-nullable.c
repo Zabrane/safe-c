@@ -1,6 +1,6 @@
 // A counted field read through a pointer that was checked for null: the count
 // is read through the same pointer (this crashed, with no place to report).
-// RUN: %clang_cc1 -fsyntax-only -fsafe-c -fsafe-c-bounds=runtime -fbounds-safety -fnullability-safety -fnullability-default=nonnull -verify %s
+// RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety -fnullability-default=nonnull -verify %s
 struct q { unsigned long n; int *_Nullable __attribute__((__counted_by__(n))) d; };
 int checked(struct q *_Nullable a) {
   if (!a)

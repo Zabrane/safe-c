@@ -1,7 +1,7 @@
 // Under -fsafe-c a terminated string cast to another character type stays
 // terminated, so indexing it is checked against the terminator instead of
 // trapping as a one-character pointer. Found porting cJSON.
-// RUN: %clang_cc1 -fsyntax-only -fsafe-c -fsafe-c-bounds=runtime -fbounds-safety -fnullability-safety \
+// RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h -verify %s
 // RUN: %clang_cc1 -fsyntax-only -include safec.h -verify=plain %s
 // plain-no-diagnostics

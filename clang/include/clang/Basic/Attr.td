@@ -4049,40 +4049,6 @@ def DiagnoseIf : InheritableAttr {
   let Documentation = [DiagnoseIfDocs];
 }
 
-// Safe C contracts (safe-c-notes/static-bounds.md), spelled _Pre, _Post and
-// _Invariant by safec.h. Not inherited: the prover reads them from the first
-// declaration, and Safe C requires a redeclaration to repeat them or say none.
-def SafeCPre : Attr {
-  let Spellings = [GNU<"safec_pre">];
-  let Subjects = SubjectList<[Function]>;
-  let Args = [ExprArgument<"Cond">];
-  let ParseArgsInFunctionScope = 1;
-  let ParseArgumentsAsUnevaluated = 1;
-  let PragmaAttributeSupport = 0;
-  let Documentation = [Undocumented];
-}
-
-// 'return' in the condition names the function's result (Parser).
-def SafeCPost : Attr {
-  let Spellings = [GNU<"safec_post">];
-  let Subjects = SubjectList<[Function]>;
-  let Args = [ExprArgument<"Cond">];
-  let ParseArgsInFunctionScope = 1;
-  let ParseArgumentsAsUnevaluated = 1;
-  let PragmaAttributeSupport = 0;
-  let Documentation = [Undocumented];
-}
-
-// Written after the closing brace, where the fields are still in scope.
-def SafeCInvariant : Attr {
-  let Spellings = [GNU<"safec_invariant">];
-  let Subjects = SubjectList<[Struct]>;
-  let Args = [ExprArgument<"Cond">];
-  let ParseArgumentsAsUnevaluated = 1;
-  let PragmaAttributeSupport = 0;
-  let Documentation = [Undocumented];
-}
-
 def NoSpecializations : InheritableAttr {
   let Spellings = [Clang<"no_specializations", /*AllowInC*/0>];
   let Args = [StringArgument<"Message", 1>];

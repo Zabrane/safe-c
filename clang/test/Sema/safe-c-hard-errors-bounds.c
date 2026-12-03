@@ -1,6 +1,6 @@
 // Bounds-safety errors that are mappable warnings (DefaultError) cannot be
 // downgraded either.
-// RUN: %clang_cc1 -fsyntax-only -fsafe-c -fsafe-c-bounds=runtime -fbounds-safety -fnullability-safety \
+// RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -Wno-error=bounds-safety-strict-terminated-by-cast \
 // RUN:   -Wno-bounds-safety-strict-terminated-by-cast -verify %s
 // Without -fsafe-c the same flags downgrade and silence it.
