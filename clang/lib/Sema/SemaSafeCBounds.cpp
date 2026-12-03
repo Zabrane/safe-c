@@ -143,7 +143,13 @@ struct State {
   void dropNonTerm(const VarDecl *VD) { llvm::erase(NonTerm, VD); }
   void keepNonTermOf(const State &O) {
     llvm::erase_if(NonTerm, [&](const VarDecl *VD) { return !O.nonTerm(VD); });
+    llvm::erase_if(TermPaths, [&](const auto &P) {
+      return !llvm::is_contained(O.TermPaths, P);
+    });
   }
+  /// Pointer fields of locals (by path key, with the local) a branch showed
+  /// hold a terminator within their bounds ('s.p[s.len - 1] == 0').
+  llvm::SmallVector<std::pair<std::string, const VarDecl *>, 1> TermPaths;
 
   static uint64_t key(VarId X, VarId Y) { return (uint64_t(X) << 32) | Y; }
   static VarId fst(uint64_t K) { return VarId(K >> 32); }
@@ -242,7 +248,8 @@ struct State {
       return false;
     if (!Live)
       return true;
-    return D == O.D && Unit == O.Unit && NonTerm == O.NonTerm;
+    return D == O.D && Unit == O.Unit && NonTerm == O.NonTerm &&
+           TermPaths == O.TermPaths;
   }
 };
 
@@ -3062,11 +3069,15 @@ private:
         Term L = evalInt(BO->getLHS()), R = evalInt(BO->getRHS());
         if (!Truth)
           Op = BinaryOperator::negateComparisonOp(Op);
-        for (auto [H, Other] : {std::pair(BO->getLHS(), R), {BO->getRHS(), L}})
+        for (auto [H, Other] :
+             {std::pair(BO->getLHS(), R), {BO->getRHS(), L}}) {
           if (const VarDecl *VD = headOf(H);
               VD && Other.isConst() &&
               ((Op == BO_NE && Other.C == 0) || (Op == BO_EQ && Other.C != 0)))
             St->setNonTerm(VD);
+          if (Op == BO_EQ && Other.isConst() && Other.C == 0)
+            zeroElement(H);
+        }
         switch (Op) {
         case BO_LT:
           return assertLE(L, R, -1);
@@ -3162,6 +3173,40 @@ private:
     for (const Stmt *C : S->children())
       findEscapes(C, Self);
   }
+  /// E, a byte p[i] of a local's pointer field, is 0 and i is within p's
+  /// bounds: p holds a terminator (TermPaths).
+  void zeroElement(const Expr *E) {
+    E = E->IgnoreParens();
+    while (const auto *CE = dyn_cast<ImplicitCastExpr>(E)) {
+      if (CE->getCastKind() != CK_LValueToRValue &&
+          (CE->getCastKind() != CK_IntegralCast ||
+           Ctx.getIntWidth(CE->getType()) <
+               Ctx.getIntWidth(CE->getSubExpr()->getType())))
+        return;
+      E = CE->getSubExpr()->IgnoreParens();
+    }
+    const auto *ASE = dyn_cast<ArraySubscriptExpr>(E);
+    if (!ASE || Ctx.getTypeSize(ASE->getType()) != Ctx.getCharWidth())
+      return;
+    const Expr *Base = ASE->getBase()->IgnoreParenImpCasts();
+    if (const auto *OVE = dyn_cast<OpaqueValueExpr>(Base))
+      Base = OVE->getSourceExpr()->IgnoreParenImpCasts();
+    const auto *ME = dyn_cast<MemberExpr>(Base);
+    const VarDecl *Root = nullptr;
+    std::optional<std::string> Key = ME ? pathKey(ME, Root) : std::nullopt;
+    if (!Key || ME->isArrow() || !Root)
+      return;
+    PtrVal P = evalPtr(ASE->getBase());
+    Term I = evalInt(ASE->getIdx());
+    if (!P.Known || !I.Known)
+      return;
+    Term At = addTerms(P.Off, I);
+    if (!At.Known || !proveLE(Term::cst(0), At, 0) || !proveLE(At, P.Cnt, -1))
+      return;
+    if (!llvm::is_contained(St->TermPaths, std::pair(*Key, Root)))
+      St->TermPaths.push_back({*Key, Root});
+    llvm::sort(St->TermPaths);
+  }
   /// The local null-terminated pointer p when E reads its current element
   /// ('*p' or 'p[0]', converted only to a type that keeps every value).
   const VarDecl *headOf(const Expr *E) {
@@ -3215,6 +3260,8 @@ private:
   }
   void dropString(const VarDecl *VD) {
     St->dropNonTerm(VD);
+    llvm::erase_if(St->TermPaths,
+                   [&](const auto &P) { return P.second == VD; });
     if (auto It = StrLen.find(VD); It != StrLen.end()) {
       St->kill(It->second);
       addRange(It->second, Ctx.getSizeType());
@@ -3224,6 +3271,7 @@ private:
   }
   void dropStrings() {
     St->NonTerm.clear();
+    St->TermPaths.clear();
     for (auto &[VD, V] : StrLen) {
       St->kill(V);
       addRange(V, Ctx.getSizeType());
@@ -3279,7 +3327,8 @@ private:
   /// element itself. Stores to scalar locals (and '.' fields of them) whose
   /// address is never taken cannot: a string never lies in their bytes.
   void nonTermAfter(const Stmt *S) {
-    if (St->NonTerm.empty() && StrLen.empty() && ArrTerm.empty())
+    if (St->NonTerm.empty() && StrLen.empty() && ArrTerm.empty() &&
+        St->TermPaths.empty())
       return;
     if (const auto *DS = dyn_cast<DeclStmt>(S)) {
       for (const Decl *Dc : DS->decls())
@@ -3933,6 +3982,16 @@ private:
         P = CE->getSubExpr();
       else
         break;
+    }
+    if (const auto *ME = dyn_cast<MemberExpr>(P->IgnoreParenImpCasts())) {
+      const VarDecl *Root = nullptr;
+      if (auto Key = pathKey(ME, Root);
+          Key && !ME->isArrow() && ME->getType()->isPointerType() &&
+          Ctx.getTypeSize(E->getType()->getPointeeType()) ==
+              Ctx.getCharWidth() &&
+          Ctx.getTypeSize(ME->getType()->getPointeeType()) ==
+              Ctx.getCharWidth())
+        return llvm::is_contained(St->TermPaths, std::pair(*Key, Root));
     }
     if (const VarDecl *VD = arrayOf(P))
       if (auto It = ArrTerm.find(VD); It != ArrTerm.end())

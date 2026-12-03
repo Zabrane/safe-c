@@ -131,8 +131,10 @@ static inline int json_number_(struct str s, size_t *at, double *out) {
   struct text t = {0};
   struct str n = str_part(s, from, *at - from);
   int ok = text_add(&t, n.p, n.len) && text_add(&t, "\0", 1) && t.p;
-  if (ok && t.p)
-    *out = strtod(t.p, NULL);
+  /* The '\0' just added ends it; the check says so to the compiler. */
+  struct str z = text_str(&t);
+  if (ok && z.len > 0 && z.p[z.len - 1] == 0)
+    *out = strtod(z.p, NULL);
   text_free(&t);
   return ok;
 }

@@ -317,3 +317,10 @@ int remove_tmp(const char *__null_terminated path, FILE *f) {
   fclose(f);
   return remove(tmp);
 }
+
+// A view whose last byte was checked to be 0 is a string.
+int remove_view(struct str2 z) {
+  if (z.len > 0 && z.p[z.len - 1] == 0)
+    return remove(z.p);
+  return -1;
+}

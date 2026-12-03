@@ -30,8 +30,12 @@ static struct str key(struct str s, struct options o) {
 static double number(struct str s) {
   struct text t = {0};
   double d = 0;
-  if (text_add(&t, s.p, s.len) && text_add(&t, "\0", 1) && t.p)
-    d = strtod(t.p, NULL);
+  if (text_add(&t, s.p, s.len) && text_add(&t, "\0", 1) && t.p) {
+    /* The '\0' just added ends it; the check says so to the compiler. */
+    struct str z = text_str(&t);
+    if (z.len > 0 && z.p[z.len - 1] == 0)
+      d = strtod(z.p, NULL);
+  }
   text_free(&t);
   return d;
 }

@@ -346,3 +346,12 @@ int remove_after_store(const char *__null_terminated path, size_t k) {
   tmp[k] = 'x';
   return remove(tmp); // expected-error {{Safe C cannot prove a terminator lies within the pointer's bounds}}
 }
+
+// A call after the check may have written the byte.
+int remove_view_after_call(struct str3 z) {
+  if (z.len > 1 && z.p[z.len - 1] == 0) {
+    rewrite();
+    return remove(z.p); // expected-error {{Safe C cannot prove a terminator lies within the pointer's bounds}}
+  }
+  return -1;
+}

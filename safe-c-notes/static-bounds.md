@@ -307,6 +307,10 @@ The value domain gained, for the same programs:
   Safe C never lets point into a byte array. `fwrite`, `fread`, `fclose`,
   `fflush`, `fputs`, `fputc` and `putc` write only through their arguments;
   `__error` and `__errno_location` (errno) write nothing.
+- A branch showing `s.p[i] == 0` for a byte pointer field of a local
+  struct whose address is never taken, with i proven within s.p's bounds,
+  lets `s.p` be passed as a string. Any write to s (which could change the
+  bounds) and the stores and calls above end it.
 
 ### Suggestions in errors
 
