@@ -153,7 +153,11 @@ Sema::SemaDiagnosticBuilder SemaBase::Diag(SourceLocation Loc,
   if (getLangOpts().SafeCXX && isSafeCXXDiag(DiagID) &&
       !(Loc.isValid() && SemaRef.getSourceManager().isInSystemHeader(Loc)))
     ++SemaRef.NumSafeCSafetyErrors;
-  if (getLangOpts().SafeC) {
+  // A note attached to a Safe C error is not another error: counting it made
+  // the count exceed the errors issued, or match them when another error was
+  // not a safety one.
+  if (getLangOpts().SafeC &&
+      !getDiagnostics().getDiagnosticIDs()->isNote(DiagID)) {
     DiagnosticIDs &IDs = *getDiagnostics().getDiagnosticIDs();
     if (isSafeCSafetyDiag(IDs, DiagID) &&
         !(Loc.isValid() && SemaRef.getSourceManager().isInSystemHeader(Loc))) {

@@ -6168,7 +6168,12 @@ Sema::CreateBuiltinArraySubscriptExpr(Expr *Base, SourceLocation LLoc,
         else if (getLangOpts().SafeC)
           Diag(BaseExpr->getExprLoc(), diag::note_safe_c_terminated_subscript)
               << BaseExpr;
-        return false;
+        // Safe C counts this error as one that leaves the AST valid, so the
+        // analyses keep running (Sema::hasUncompilableErrorOccurred). Keep the
+        // subscript, a plain C one, in the AST: dropping it dropped the
+        // enclosing return too, and the fall-off check then reported a
+        // missing return.
+        return getLangOpts().SafeC;
       }
     } else if (getLangOpts().SafeC && PTy->isUnsafeIndexable()) {
       Diag(LLoc, diag::warn_safe_c_escape)
