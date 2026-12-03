@@ -30,13 +30,14 @@ containers, `std::move`), so Safe C++ adds none and makes C++ strict instead.
 |---|---|---|
 | Ownership | new annotations: `_Owned`, `_Take`, `struct _View`, ... | C++'s own: `std::unique_ptr`, containers, `std::move` |
 | What makes it strict | a borrow checker (on ClangIR) and null checks on `_Nullable` | an allowlist of language features and library calls, and Clang's lifetime analysis (from Google) in a strict mode |
-| Bounds | Apple's `-fbounds-safety`: proven at compile time, or checked at run time | libc++'s hardening, checked at run time |
+| Bounds | Apple's `-fbounds-safety` annotations, proven at compile time: an access it cannot prove does not compile | libc++'s hardening, checked at run time |
 | What you change | add annotations | keep the file inside the allowed subset (no `new`, pointer arithmetic, unions, ...) |
 | Escape hatch | `__unsafe` | `__unsafe` |
 
 **You do not have to build with it.** `safecc -fsyntax-only file.c` and `safec++ -fsyntax-only file.cpp` check a file
 and write nothing: run them in CI and keep building with the compiler you use today. Every compile-time check runs
-this way; only the run-time bounds checks need a build with Safe C.
+this way, Safe C's bounds proofs included; only the run-time traps need a build (libc++'s bounds checks, and integer
+errors in both).
 
 ## Motivation
 
@@ -166,12 +167,12 @@ literal or `c_str()` (so `memcpy`, `strlen(&c)`, `std::fill_n(v.data(), ...)`).
 | | C | C++ | Rust | Fil-C | Safe C / Safe C++ |
 |---|---|---|---|---|---|
 | Use after free, double free | unchecked | unchecked (smart pointers help) | compile time | impossible: a garbage collector owns memory | compile time |
-| Out of bounds | unchecked | hardened libc++ checks containers; raw pointers unchecked | run time | run time | compile time, or trapped at run time |
+| Out of bounds | unchecked | hardened libc++ checks containers; raw pointers unchecked | run time | run time | compile time (C), run time (C++, libc++) |
 | Null dereference | unchecked | unchecked | compile time (`Option`) | run time | compile time (`_Nullable` checked before use) |
 | Data races | unchecked | unchecked | compile time (`Send`, `Sync`) | allowed on plain data, cannot break memory | compile time |
 | Escape hatch | | | `unsafe` | none | `__unsafe` |
 | Runtime | none | none | none | garbage collector, its own libc | none, stock libc |
-| Speed | 1x | 1x | about C's | up to about 4x slower | 0.67x to 1.00x of plain C, 0.97x of plain C++ ([performance](#performance)) |
+| Speed | 1x | 1x | about C's | up to about 4x slower | C: no inserted bounds checks; C++: 0.97x ([performance](#performance)) |
 | Existing code | | | rewrite | compiles mostly unchanged | annotate (C), or keep to a subset (C++) |
 | Proof | none | none | RustBelt, of a model | | Lean, of a model of each rule |
 
@@ -185,8 +186,9 @@ literal or `c_str()` (so `memcpy`, `strlen(&c)`, `std::fill_n(v.data(), ...)`).
   pointer-heavy code. Fil-C also changes the ABI (every pointer carries a capability), so it cannot link with code
   built by other compilers: every library, libc included, must be rebuilt with Fil-C.
 - **Safe C and Safe C++** reject use after free, double free, null and data races when they compile, so developers
-  find those bugs before users do, and the checks cost nothing at run time. The only run-time checks are bounds checks
-  the compiler cannot prove away. There is no collector, the ABI is unchanged, and safe files link with any C or C++
+  find those bugs before users do, and the checks cost nothing at run time. Safe C proves bounds at compile time too:
+  an access it cannot prove is an error that shows the check to write. Safe C++ leaves bounds to libc++'s run-time
+  checks. There is no collector, the ABI is unchanged, and safe files link with any C or C++
   code and stock libc. The cost moves to the source: annotations in C, staying in the safe subset in C++.
 
 Fil-C fits a large program you want to run safely without touching it. Safe C fits code you maintain.
@@ -238,15 +240,15 @@ Fil-C fits a large program you want to run safely without touching it. Safe C fi
 | | Fil-C | Safe C |
 |---|---|---|
 | Existing code | Compiles mostly unchanged | Needs annotations (`_Owned`, `__counted_by`, ...) and some rewrites |
-| When errors are found | At run time: the program panics | At compile time, for ownership, null and races; bounds the compiler cannot prove trap at run time |
+| When errors are found | At run time: the program panics | At compile time, bounds included: an access the compiler cannot prove does not compile |
 | Use after free | Impossible: a garbage collector (FUGC) owns all memory | Rejected at compile time; `free` stays deterministic, no collector |
-| Speed | Up to about 4x slower on pointer-heavy code, often much less | 0.97x of C's speed (zlib) to 0.67x (stb_image, a decoder that indexes byte by byte); marking its 7 hottest functions `__unsafe _No_bounds_checks` brings that to 0.81x, and those 7 are then what is left to audit |
+| Speed | Up to about 4x slower on pointer-heavy code, often much less | No inserted bounds checks: the only ones are those in the source. With run-time checks turned on (`-fsafe-c-bounds=runtime`), 0.97x of C's speed (zlib) to 0.67x (stb_image) |
 | Threads | Racing on a pointer cannot break memory safety, but data races on plain data are allowed | Data races rejected at compile time (`_Guarded_by`, `_Atomic`, owned jobs) |
 | Rest of the system | Its own libc and runtime; every C library a program links is built with Fil-C too | Stock libc; one file at a time, and the file stays C for any compiler |
 | Platforms | Linux x86_64 | macOS arm64 (tested), Linux builds |
 
 Fil-C is the better fit for running a large existing C program safely today, without touching it. Safe C is for code you
-maintain: the mistakes are reported where you write them, with no collector or runtime, and the shipped binary is plain C with checks compiled in.
+maintain: the mistakes are reported where you write them, with no collector or runtime, and the shipped binary is plain C.
 
 </details>
 
@@ -269,7 +271,7 @@ You can try it on one file and walk away at any point: nothing about the code lo
   stock Clang or MSVC they compile to nothing, so the file still builds everywhere (except `_Take`, which needs
   GNU C). [Which annotations are which](safe-c-docs/status.md#which-annotations-mean-something-without-safe-c).
 - **Check without building: no risk.** Run `safecc -fsyntax-only file.c` in CI and keep building with the compiler you use
-  today. That enforces ownership, borrows, nulls and races; the run-time bounds checks need a `safecc` build.
+  today. That enforces ownership, borrows, bounds, nulls and races; only the traps on integer errors need a `safecc` build.
 - **Code that is not ready** goes in `__unsafe { }`, or its header gets `#pragma clang safe_c legacy`: one searchable
   line per trusted header.
 
@@ -283,18 +285,26 @@ The order, the four levels a file goes through and the tooling: [adoption](safe-
 
 ## Performance
 
-Safe C and Safe C++ are mostly compile-time checks, which cost nothing at run time. The only run-time cost is bounds
-checks the compiler cannot prove away (libc++'s hardening, in C++), and traps on a few kinds of undefined behavior.
+Safe C and Safe C++ are primarily compile-time checks, which cost nothing at run time. Safe C inserts no bounds
+checks: an access the compiler cannot prove in bounds is a compile error that shows the check to write. The run-time
+cost is libc++'s hardening in C++, and in both, traps on a few kinds of undefined behavior (signed overflow, division
+by zero, shift range).
 
 **Run time.**
 
 - **Everything but bounds: zero.** Ownership, borrows, use after free, double free, null and data races are checked
   at compile time and emit no code.
-- **Bounds the compiler proves: zero.** A check proven in range is removed. Checks that stay but are cheap or off the
-  hot path cost little: puff 1.00x, json11 0.97x, zlib inflate 0.96x to 0.99x with every access checked.
-- **Bounds it cannot prove: it varies.** A check left in a hot loop costs the most. Measured so far: 0.92x to 0.67x of
-  plain C's speed (up to 1.5x slower), with stb_image and parson the worst. A hot function can opt out with
+- **Bounds in C: zero inserted.** The compiler proves each access or rejects it. The checks it asks for are written
+  in the source, where you can see them, and are usually ones the code needed anyway. `_Pre`, `_Post` and
+  `_Invariant` contracts are coming, so a function can state what its callers prove. This is on main, after release
+  0.4.2, which still inserts checks.
+- **Run-time bounds: it varies.** C++ (libc++'s hardening) and C built with `-fsafe-c-bounds=runtime` check at run
+  time. Cheap or off the hot path, it costs little: puff 1.00x, json11 0.97x, zlib inflate 0.96x to 0.99x. In a hot
+  loop it costs the most: down to 0.67x of plain C's speed (stb_image, parson). A hot function can opt out with
   `__unsafe _No_bounds_checks`, which puts it on the audit list: lz4 goes from 0.58x to 1.02x with two such loops.
+
+The ports below still build with run-time checks while they move to static bounds (cJSON has 324 accesses left to
+prove, lz4 13), so their numbers are run-time mode:
 
 | Code | Speed | Notes |
 |---|---|---|
@@ -308,7 +318,7 @@ checks the compiler cannot prove away (libc++'s hardening, in C++), and traps on
 | json11 (C++) | 0.97x | parse and print a 4.7 MB file; checks are libc++'s hardening |
 
 **Compile time.** Building with Safe C takes 1.3x to 2.1x as long for C: the ownership checker works on a second
-form of each function (ClangIR), and the bounds checks give the optimizer more code. As a checker only, it adds tens of
+form of each function (ClangIR), and run-time bounds checks give the optimizer more code. As a checker only, it adds tens of
 milliseconds per file. Safe C++ adds 3% to 10%, since its checks run on the syntax tree Clang already has.
 
 | File | Build (`-O2`) | Check only (`-fsyntax-only`) |
@@ -339,7 +349,7 @@ is closed and kept as a test. Now we are asking you to try: [report a hole](http
 | Programs written to break it (memory) | 10,394, no holes |
 | Blind attack rounds on threads | 16 rounds; the last two (about 450 programs) found no holes. Every earlier hole is closed and kept as a test (1,373 programs) |
 | Blind attack rounds on memory | 13 rounds; the last (242 programs, single- and two-file) found no holes in the compiler |
-| NIST Juliet suite, ported | 8,330 cases, none missed: 645 of 645 rejected at compile time, 7,371 of 7,371 trapped at the bad access |
+| NIST Juliet suite, ported | 8,330 cases, none missed: 645 of 645 rejected at compile time, 7,371 of 7,371 trapped at the bad access (measured with run-time bounds checks) |
 | Rules proved sound in Lean | 46 of 46, and each model's "not modeled" list audited against the compiler |
 
 Safe C++: the core borrow rules are proved in Lean ([safe-c-lean/SafeCxx](safe-c-lean/SafeCxx)), and every hole found by its rounds and by the API generator is closed and kept as a test (see [Safe C++](#safe-c) above).
