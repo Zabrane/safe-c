@@ -20,8 +20,7 @@ pass `-stdlib=libc++`), since its bounds checks are libc++'s.
 
 - **Base:** Apple's [swiftlang/llvm-project](https://github.com/swiftlang/llvm-project)
   `next` branch, which is LLVM `main` plus Apple's patches, including `-fbounds-safety`.
-- **Null safety:** the [nullability-safety](https://github.com/cs01/llvm-project/tree/nullability-safety)
-  fork, applied on top. Its own docs are in [NULLSAFE.md](../NULLSAFE.md).
+- **Null safety:** the nullability-safety analysis, applied on top. Its own docs are in [NULLSAFE.md](../NULLSAFE.md).
 - **Safe C:** the `-fsafe-c` flag and the rules above.
 - **Safe C++:** the `-fsafe-cxx` flag: an allowlist, Clang's lifetime analysis in a strict mode, and hardened libc++
   ([Safe C++](safe-cxx.md)).
