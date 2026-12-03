@@ -8,3 +8,6 @@ void *__sized_by(n) memcpy(void *__sized_by(n) dst, const void *__sized_by(n) sr
 void *__sized_by(n) memmove(void *__sized_by(n) dst, const void *__sized_by(n) src, __SIZE_TYPE__ n);
 __SIZE_TYPE__ strlen(const char *__null_terminated s);
 void *__sized_by(n) memset(void *__sized_by(n) dst, int c, __SIZE_TYPE__ n);
+typedef struct FILE FILE;
+int getc(FILE *f);
+int isspace(int c);

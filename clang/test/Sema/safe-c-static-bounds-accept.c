@@ -267,3 +267,9 @@ int buf_splice(struct tbuf *b, size_t at, size_t n, struct str2 with) {
   b->len = old - n + with.len;
   return 1;
 }
+
+// getc returns an unsigned char's value or EOF.
+int next_is_space(FILE *f) {
+  int c = getc(f);
+  return isspace(c);
+}

@@ -546,6 +546,26 @@ static void libraryPost(const ASTContext &Ctx, const FunctionDecl *FD,
       {"recvfrom", 6, 2, true}, {"fread", 4, 2, false}, {"fwrite", 4, 2, false},
       {"strnlen", 2, 1, false},
   };
+  // A byte read as unsigned char, or EOF (-1 in each of those libcs).
+  static const std::pair<const char *, unsigned> Bytes[] = {
+      {"getc", 1},
+      {"fgetc", 1},
+      {"getchar", 0},
+      {"getc_unlocked", 1},
+      {"getchar_unlocked", 0},
+  };
+  for (auto [Name, NParams] : Bytes) {
+    if (FD->getName() != Name || FD->getNumParams() != NParams ||
+        !Ctx.hasSameType(FD->getReturnType(), Ctx.IntTy))
+      continue;
+    CLeaf R{CLeaf::Result, 0, nullptr};
+    CCmp Lo, Hi;
+    Lo.Atoms.push_back({CLeaf(), R, 1, false});   // return >= -1
+    Hi.Atoms.push_back({R, CLeaf(), 255, false}); // return <= 255
+    C.Post.push_back(Lo);
+    C.Post.push_back(Hi);
+    return;
+  }
   for (const Fact &F : Facts) {
     if (FD->getName() != F.Name || FD->getNumParams() != F.NParams ||
         !FD->getParamDecl(F.Count)->getType()->isUnsignedIntegerType())

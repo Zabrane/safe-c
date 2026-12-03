@@ -19,7 +19,8 @@ struct v {
   size_t len;
 } _Invariant(len <= cap);
 
-/* G1: a slice at an offset: off + count <= len needs three values. */
+/* G1 (fixed 2026-12-03, derived variables hold a sum or difference of two
+   values): a slice at an offset: off + count <= len needs three values. */
 struct str g1_tail(struct str s, size_t from) {
   if (from > s.len)
     return s;
@@ -37,7 +38,8 @@ int g2_min(struct str a, struct str b) {
   size_t n = a.len < b.len ? a.len : b.len;
   return memcmp(a.p, b.p, n);
 }
-/* G3: a local pointer set from a __single value has unknown bounds. */
+/* G3 (fixed 2026-12-03, a __single value made wide holds one element): a
+   local pointer set from a __single value has unknown bounds. */
 int g3_file(const char *__null_terminated path) {
   FILE *_Nullable f = fopen(path, "rb");
   if (!f)
@@ -65,21 +67,24 @@ FILE *_Nullable g4_array(const char *__null_terminated path) {
     return NULL;
   return fopen(tmp, "wb");
 }
-/* G5: x * 2 (and x / 2) is never related to x. */
+/* G5 (fixed 2026-12-03, k * x is a scaled term of x): x * 2 (and x / 2) is
+   never related to x. */
 void g5_mul(struct ints *v) {
   if (v->len > 1000)
     return;
   size_t cap = v->len * 2 + 8; /* v->len + v->len + 8 is proven */
   v->cap = cap;
 }
-/* G6: calloc's result has unknown bounds. */
+/* G6 (fixed 2026-12-03, alloc_size(1, 2) gives the product): calloc's
+   result has unknown bounds. */
 int g6_calloc(size_t n) {
   int *_Nullable p = calloc(n, sizeof(int));
   if (!p || n == 0)
     return 0;
   return p[0];
 }
-/* G7: a call that cannot write *v (free) drops the facts on v's fields. */
+/* G7 (fixed 2026-12-03, known libc calls kill only what they write): a call
+   that cannot write *v (free) drops the facts on v's fields. */
 void g7_call(struct ints *v) {
   if (v->len > 1000)
     return;
@@ -87,7 +92,9 @@ void g7_call(struct ints *v) {
   free(NULL);
   v->cap = cap;
 }
-/* G8: a store of a whole struct element drops every field fact, and a store
+/* G8 (fixed 2026-12-03, a store kills only paths it can overlap; invariant
+   fields only through their struct): a store of a whole struct element drops
+   every field fact, and a store
    to one field drops facts on the object's other fields of the same size. */
 void g8_struct_store(struct v *v, struct str x) {
   if (!v->p || v->len >= v->cap)
@@ -106,7 +113,8 @@ struct str g8_pop(struct v *v) {
 char g9_deref(struct str s, const size_t *at) {
   return *at < s.len ? s.p[*at] : 0;
 }
-/* G10: x - y == c is not a fact on x and y. */
+/* G10 (fixed 2026-12-03, x - y is a derived variable): x - y == c is not a
+   fact on x and y. */
 const char *__null_terminated g10_diff(int argc, const char *__null_terminated *__counted_by(argc) argv, int i) {
   if (i < 0 || argc - i != 2)
     return "";
@@ -120,7 +128,8 @@ int g11_const_count(void) {
   int show[3] = {1, 1, 1};
   return use3(show);
 }
-/* G12: getc's result is not known to be in -1..255. */
+/* G12 (fixed 2026-12-03, a library fact): getc's result is not known to be
+   in -1..255. */
 int g12_getc(FILE *__single f) {
   int c = getc(f);
   return c != EOF && isspace(c);

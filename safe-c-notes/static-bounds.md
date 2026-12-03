@@ -206,7 +206,9 @@ C library results Safe C knows, as if declared with `_Post`, for a function
 declared in a system header (by name and parameter count, in the prover):
 `read`, `pread`, `recv`, `recvfrom` return at most their count and at least
 -1; `fread` and `fwrite` at most their element count; `strnlen` at most its
-limit. Each holds for glibc, musl, picolibc and Apple's libc (POSIX and C
+limit; `getc`, `fgetc`, `getchar` and their `_unlocked` forms return -1
+to 255 (C 7.21.7.1: an unsigned char converted to int, or EOF, which is -1
+in all four). Each holds for glibc, musl, picolibc and Apple's libc (POSIX and C
 say so). `snprintf` gets nothing: it returns the length it would have
 written, which can exceed the buffer, and only "a negative value" on error.
 `strlen`'s result relates to nothing the prover tracks. They are in the

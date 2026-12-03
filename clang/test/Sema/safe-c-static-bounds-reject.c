@@ -269,3 +269,11 @@ char scaled_wrap(const char *__counted_by(4) buf, size_t x) {
     return buf[x]; // expected-error {{Safe C cannot prove 'x < 4' for 'buf[x]'}} expected-note {{}}
   return 0;
 }
+
+// One past getc's range.
+int next_plus_is_space(FILE *f, int k) {
+  int c = getc(f);
+  if (k != 1)
+    return 0;
+  return isspace(c + k); // expected-error {{Safe C cannot prove the argument of 'isspace' is EOF or an unsigned char's value (-1 to 255)}} expected-note {{}}
+}
