@@ -52,7 +52,7 @@ struct VEC_NAME {
 #if !defined(VEC_OWNED) || !VEC_OWNED
 static inline int VEC_(add)(struct VEC_NAME *v, VEC_TYPE x) {
   if (!v->p || v->len >= v->cap) {
-    if (v->len > SIZE_MAX / 4 / sizeof(VEC_TYPE))
+    if (v->len > SIZE_MAX / 32 / sizeof(VEC_TYPE))
       return 0;
     size_t cap = v->len * 2 + 8;
     VEC_TYPE *_Owned _Nullable bigger = calloc(cap, sizeof(VEC_TYPE));
@@ -109,7 +109,7 @@ static inline void VEC_(free)(struct VEC_NAME *_Empties v) {
 #else
 /* Owners: moved one at a time, since copying an owner's bytes would make two. */
 static inline int VEC_(grow_)(struct VEC_NAME *v) {
-  if (v->len > SIZE_MAX / 4 / sizeof(VEC_TYPE))
+  if (v->len > SIZE_MAX / 32 / sizeof(VEC_TYPE))
     return 0;
   size_t cap = v->len * 2 + 8;
   VEC_TYPE *_Owned _Nullable bigger = calloc(cap, sizeof(VEC_TYPE));

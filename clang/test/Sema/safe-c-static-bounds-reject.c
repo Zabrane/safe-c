@@ -229,3 +229,43 @@ int past_calloc(size_t n) {
   free(p);
   return x;
 }
+
+// Any call may write a field reached through a pointer.
+struct tbuf { size_t cap; char *_Owned _Nullable __counted_by(cap) p; size_t len; } _Invariant(len <= cap); // expected-note {{the invariant is written here}}
+void touch_tbuf(struct tbuf *b);
+void buf_put_after_call(struct tbuf *b, char c) {
+  if (!b->p || b->len >= b->cap)
+    return;
+  touch_tbuf(b);
+  b->p[b->len] = c; // expected-error {{Safe C cannot prove 'b->len < b->cap' for 'b->p[b->len]'}} expected-note {{}}
+}
+
+// A size_t store may write a size_t field of a struct with no invariant.
+struct cbox { size_t n; int a[4]; };
+void count_store(struct cbox *c, size_t *out) {
+  if (c->n >= 4)
+    return;
+  memset(out, 0, sizeof *out);
+  c->a[c->n] = 1; // expected-error {{Safe C cannot prove 'c->n < 4' for 'c->a[c->n]'}} expected-note {{}}
+}
+
+// The grown length is old + w, so old - n + w + 1 may pass the capacity.
+int buf_add(struct tbuf *b, const char *__counted_by(n) from, size_t n);
+int buf_splice_one_more(struct tbuf *b, size_t n, const char *__counted_by(w) with, size_t w) {
+  if (n > b->len)
+    return 0;
+  size_t old = b->len;
+  if (!buf_add(b, with, w))
+    return 0;
+  if (b->len < old || b->len - old != w)
+    return 0;
+  b->len = old - n + w + 1; // expected-error {{after this write to 'b->len'}} expected-note {{}}
+  return 1;
+}
+
+// x * 1000 < 500 says nothing when the product may wrap.
+char scaled_wrap(const char *__counted_by(4) buf, size_t x) {
+  if (x <= (__SIZE_MAX__ >> 4) && x * 1000 < 500)
+    return buf[x]; // expected-error {{Safe C cannot prove 'x < 4' for 'buf[x]'}} expected-note {{}}
+  return 0;
+}

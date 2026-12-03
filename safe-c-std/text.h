@@ -140,7 +140,7 @@ static inline void text_truncate(struct text *t, size_t n) {
 
 /* Adds n bytes: 1, or 0 and no change if there is no memory. */
 static inline int text_add(struct text *t, const char *__counted_by(n) from, size_t n) {
-  if (n > SIZE_MAX / 4 || t->len > SIZE_MAX / 4)
+  if (n > SIZE_MAX / 64 || t->len > SIZE_MAX / 64)
     return 0;
   size_t need = t->len + n;
   if (!t->p || need > t->cap) {
@@ -174,6 +174,9 @@ static inline int text_splice(struct text *t, size_t at, size_t n, struct str wi
   size_t old = t->len, tail = old - at - n;
   /* Adding it first makes room, and is all there is to do at the end. */
   if (!text_add(t, with.p, with.len) || !t->p)
+    return 0;
+  /* text_add added exactly with.len bytes; the check says so to the compiler. */
+  if (t->len < old || t->len - old != with.len)
     return 0;
   memmove(t->p + at + with.len, t->p + at + n, tail);
   memcpy(t->p + at, with.p, with.len);

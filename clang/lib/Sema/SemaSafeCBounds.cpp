@@ -30,12 +30,14 @@
 #include "clang/AST/StmtVisitor.h"
 #include "clang/Analysis/AnalysisDeclContext.h"
 #include "clang/Analysis/CFG.h"
+#include "clang/Basic/Builtins.h"
 #include "clang/Basic/SourceManager.h"
 #include "clang/Lex/Lexer.h"
 #include "clang/Sema/Sema.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/ScopeExit.h"
+#include "llvm/ADT/SmallSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringMap.h"
@@ -636,9 +638,10 @@ struct PtrVal {
   int64_t CountElem = 0;
   /// Bytes from the pointer to where CountText starts counting.
   int64_t CountOff = 0;
-  /// The expression the bounds come from; two pointers compare only if both
-  /// come from the same one.
-  const Expr *Root = nullptr;
+  /// Where the bounds come from (an opaque value, or a local pointer read
+  /// in the current state); two pointers compare only if both come from the
+  /// same one.
+  const void *Root = nullptr;
 };
 
 static bool isCtypeCall(const CallExpr *CE) {
@@ -896,6 +899,10 @@ class Analyzer {
     QualType Ty;
     const VarDecl *Root = nullptr;
     bool Path = false;
+    /// '*p': an integer read through a local pointer, not a field.
+    bool Deref = false;
+    /// The field a path ends in.
+    const FieldDecl *Field = nullptr;
   };
   std::vector<VarInfo> Vars{VarInfo()};
   llvm::DenseMap<const VarDecl *, VarId> IntVars, GhostOff, GhostCnt;
@@ -1100,6 +1107,55 @@ private:
       return std::nullopt;
     return R;
   }
+  /// L <= 0 from facts on single variables and pairs: each term is bounded
+  /// by a constant bound of its variable, or paired with a term of opposite
+  /// sign through a difference fact 'x - y <= d'.
+  bool provePairs(const Lin &L, unsigned Subst = 0) {
+    if (L.T.empty())
+      return L.C <= 0;
+    if (L.T.size() > 5)
+      return false;
+    // A term bounded by a derived variable not in L ('w <= len - at'): the
+    // bound, expanded, in its place. Bounding a positive term from above (a
+    // negative one from below) keeps L an upper bound.
+    if (Subst < 2)
+      for (auto [V, KV] : L.T)
+        for (auto &[Key, C] : St->D) {
+          VarId Lo = State::fst(Key), Hi = State::snd(Key);
+          VarId W = KV > 0 ? Hi : Lo;
+          if ((KV > 0 ? Lo : Hi) != V || W == Zero || !DerivedOf.count(W) ||
+              L.coef(W) || dependsOn(W, V))
+            continue;
+          Lin R = L;
+          int64_t KC;
+          if (mulOv(C, KV > 0 ? KV : -KV, KC) || addOv(R.C, KC, R.C) ||
+              !linVar(R, V, -KV, false) || !linVar(R, W, KV, true))
+            continue;
+          if (provePairs(R, Subst + 1))
+            return true;
+        }
+    auto [X, A] = L.T[0];
+    Lin R = L;
+    R.T.erase(R.T.begin());
+    if (auto M = maxOf(X, A); M && !addOv(R.C, *M, R.C) && provePairs(R, Subst))
+      return true;
+    for (unsigned J = 1; J < L.T.size(); ++J) {
+      auto [Y, B] = L.T[J];
+      if ((A > 0) == (B > 0))
+        continue;
+      int64_t K = std::min(A > 0 ? A : -A, B > 0 ? B : -B), KD;
+      auto D = A > 0 ? St->get(X, Y) : St->get(Y, X);
+      if (!D || mulOv(*D, K, KD))
+        continue;
+      Lin P = L;
+      if (addOv(P.C, KD, P.C) || !linVar(P, X, A > 0 ? -K : K, false) ||
+          !linVar(P, Y, B > 0 ? -K : K, false))
+        continue;
+      if (provePairs(P, Subst))
+        return true;
+    }
+    return false;
+  }
   /// L <= 0 follows from the facts.
   bool proveLin(const Lin &L, unsigned Depth = 0) {
     if (L.T.empty())
@@ -1129,20 +1185,25 @@ private:
           return true;
       }
     }
-    // Through constant bounds.
-    int64_t Sum = L.C;
-    bool Bounded = true;
-    for (auto [V, K] : L.T) {
-      auto M = maxOf(V, K);
-      if (!M || addOv(Sum, *M, Sum)) {
-        Bounded = false;
-        break;
-      }
-    }
-    if (Bounded && Sum <= 0)
+    if (provePairs(L))
       return true;
+    if (Depth > 1)
+      return false;
+    // A variable equal to a derived one ('w == len - old'): its sum instead.
+    // Only at the top: each step scans every fact.
+    for (auto [V, KV] : Depth == 0 ? L.T : decltype(L.T)())
+      for (auto &[Key, C] : St->D) {
+        VarId W = State::snd(Key);
+        if (C != 0 || State::fst(Key) != V || !DerivedOf.count(W) ||
+            St->get(W, V) != 0 || dependsOn(W, V))
+          continue;
+        Lin R = L;
+        if (linVar(R, V, -KV, false) && linVar(R, W, KV, true) &&
+            proveLin(R, Depth + 1))
+          return true;
+      }
     // Put a derived variable back for two of the terms.
-    if (L.T.size() < 3 || Depth > 1)
+    if (L.T.size() < 3)
       return false;
     for (auto [V, KV] : L.T)
       for (auto [Dv, KDv] : Deps.lookup(V)) {
@@ -1312,10 +1373,13 @@ private:
   static std::string fieldKey(const FieldDecl *FD) {
     return "." + llvm::utohexstr(uintptr_t(FD));
   }
-  VarId pathVar(const std::string &K, QualType Ty, const VarDecl *Root) {
+  VarId pathVar(const std::string &K, QualType Ty, const VarDecl *Root,
+                const FieldDecl *FD) {
     auto [It, New] = Paths.try_emplace(K, 0);
-    if (New)
+    if (New) {
       It->second = newVar(Ty, Root, /*Path=*/true);
+      Vars[It->second].Field = FD;
+    }
     addRange(It->second, Ty);
     return It->second;
   }
@@ -1330,7 +1394,8 @@ private:
     assumeCond(C, [&](const CLeaf &L) -> Term {
       if (L.K != CLeaf::Field)
         return {};
-      return Term::var(pathVar(Prefix + fieldKey(L.FD), L.FD->getType(), Root));
+      return Term::var(
+          pathVar(Prefix + fieldKey(L.FD), L.FD->getType(), Root, L.FD));
     });
   }
   VarId fieldTemp(const Expr *E, const FieldDecl *FD) {
@@ -1342,13 +1407,232 @@ private:
     return It->second;
   }
 
+  //===--- What calls write
+  //------------------------------------------------===//
+
+  /// Locals that only ever hold null or what an allocator returned: memory
+  /// no other object overlaps (see freshTarget).
+  llvm::DenseSet<const VarDecl *> FreshVars;
+
+  /// A call to a C library allocator that hands out new memory: alloc_size,
+  /// and no pointer argument (realloc's result may be its argument's memory).
+  bool isFreshAlloc(const Expr *E) const {
+    while (true) {
+      E = E->IgnoreParens();
+      if (const auto *OVE = dyn_cast<OpaqueValueExpr>(E))
+        E = OVE->getSourceExpr();
+      else if (const auto *MSE = dyn_cast<MaterializeSequenceExpr>(E))
+        E = MSE->getWrappedExpr();
+      else if (const auto *PPE = dyn_cast<BoundsSafetyPointerPromotionExpr>(E))
+        E = PPE->getPointer();
+      else if (const auto *CE = dyn_cast<CastExpr>(E);
+               CE && (CE->getCastKind() == CK_NoOp ||
+                      CE->getCastKind() == CK_BitCast ||
+                      CE->getCastKind() == CK_BoundsSafetyPointerCast))
+        E = CE->getSubExpr();
+      else
+        break;
+    }
+    const auto *CE = dyn_cast<CallExpr>(E);
+    const FunctionDecl *FD = CE ? CE->getDirectCallee() : nullptr;
+    if (!FD || !FD->hasAttr<AllocSizeAttr>() ||
+        !isLibcDecl(Ctx.getSourceManager(), FD))
+      return false;
+    return llvm::none_of(FD->parameters(), [](const ParmVarDecl *P) {
+      return P->getType()->isPointerType();
+    });
+  }
+  /// Every value a local pointer is given (initializer or '=') is null or a
+  /// fresh allocation; any other write ('+=', '++', '= q') rules it out.
+  void findFreshVars(const Stmt *Body) {
+    llvm::DenseSet<const VarDecl *> Cand, Not;
+    auto Give = [&](const VarDecl *VD, const Expr *V) {
+      if (!VD || !VD->getType()->isPointerType())
+        return;
+      if (V && (isFreshAlloc(V) ||
+                V->isNullPointerConstant(Ctx, Expr::NPC_ValueDependentIsNull)))
+        Cand.insert(VD);
+      else
+        Not.insert(VD);
+    };
+    std::function<void(const Stmt *)> Walk = [&](const Stmt *S) {
+      if (!S)
+        return;
+      if (const auto *DS = dyn_cast<DeclStmt>(S))
+        for (const Decl *Dc : DS->decls())
+          if (const auto *VD = dyn_cast<VarDecl>(Dc); VD && isLocal(VD))
+            Give(VD, VD->getInit());
+      if (const auto *BO = dyn_cast<BinaryOperator>(S);
+          BO && BO->isAssignmentOp())
+        if (const VarDecl *VD = localDecl(BO->getLHS()))
+          Give(VD, BO->getOpcode() == BO_Assign ? BO->getRHS() : nullptr);
+      if (const auto *UO = dyn_cast<UnaryOperator>(S);
+          UO && UO->isIncrementDecrementOp())
+        if (const VarDecl *VD = localDecl(UO->getSubExpr()))
+          Not.insert(VD);
+      for (const Stmt *C : S->children())
+        Walk(C);
+    };
+    Walk(Body);
+    for (const VarDecl *VD : Cand)
+      if (!Not.count(VD) && isLocal(VD))
+        FreshVars.insert(VD);
+  }
+  /// The fresh local whose memory the lvalue (or pointer) E is in, if any:
+  /// 'b[i]', '*b', 'b->f', 'b + n' for b in FreshVars. A pointer stepped
+  /// out of b's object is caught by that access's own bounds check.
+  /// The pointer as written under the implicit conversions and bounds
+  /// wrappers -fbounds-safety adds for a call argument: its pointee is the
+  /// type of the memory the callee writes ('char', not the parameter's
+  /// 'void').
+  static const Expr *asWritten(const Expr *E) {
+    while (true) {
+      E = E->IgnoreParenImpCasts();
+      if (const auto *OVE = dyn_cast<OpaqueValueExpr>(E);
+          OVE && OVE->getSourceExpr())
+        E = OVE->getSourceExpr();
+      else if (const auto *MSE = dyn_cast<MaterializeSequenceExpr>(E))
+        E = MSE->getWrappedExpr();
+      else if (const auto *BCE = dyn_cast<BoundsCheckExpr>(E))
+        E = BCE->getGuardedExpr();
+      else if (const auto *PE = dyn_cast<BoundsSafetyPointerPromotionExpr>(E))
+        E = PE->getPointer();
+      else
+        return E;
+    }
+  }
+  const VarDecl *freshTarget(const Expr *E) const {
+    while (true) {
+      E = E->IgnoreParenCasts();
+      if (const auto *ASE = dyn_cast<ArraySubscriptExpr>(E))
+        E = ASE->getBase();
+      else if (const auto *UO = dyn_cast<UnaryOperator>(E);
+               UO && UO->getOpcode() == UO_Deref)
+        E = UO->getSubExpr();
+      else if (const auto *ME = dyn_cast<MemberExpr>(E))
+        E = ME->getBase();
+      else if (const auto *BO = dyn_cast<BinaryOperator>(E);
+               BO && (BO->getOpcode() == BO_Add || BO->getOpcode() == BO_Sub) &&
+               BO->getType()->isPointerType())
+        E = BO->getLHS()->getType()->isPointerType() ? BO->getLHS()
+                                                     : BO->getRHS();
+      else if (const auto *OVE = dyn_cast<OpaqueValueExpr>(E))
+        E = OVE->getSourceExpr();
+      else
+        break;
+    }
+    const auto *DRE = dyn_cast<DeclRefExpr>(E);
+    const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+    return VD && FreshVars.count(VD) && VD->getType()->isPointerType()
+               ? VD
+               : nullptr;
+  }
+
+  enum class LibcWrites { Unknown, Nothing, Args };
+  /// What a C library function writes besides errno and its own state.
+  /// Nothing: it reads or allocates or frees (free ends the object's life,
+  /// so nothing reads it after). Args: only what its pointer arguments
+  /// point to. Each calls no code of the program's (not stdio: funopen
+  /// streams call the program back), on glibc, musl, picolibc and Apple's
+  /// libc.
+  LibcWrites libcWrites(const FunctionDecl *FD) const {
+    if (!FD || !FD->getIdentifier() || !FD->isExternC() ||
+        !isLibcDecl(Ctx.getSourceManager(), FD))
+      return LibcWrites::Unknown;
+    StringRef N = FD->getName();
+    if (llvm::is_contained(
+            {"strlen",   "strnlen",       "strcmp",  "strncmp", "memcmp",
+             "memchr",   "strchr",        "strrchr", "strstr",  "malloc",
+             "calloc",   "aligned_alloc", "free",    "abs",     "labs",
+             "llabs",    "fopen",         "rename",  "remove",  "isalnum",
+             "isalpha",  "isblank",       "iscntrl", "isdigit", "isgraph",
+             "islower",  "isprint",       "ispunct", "isspace", "isupper",
+             "isxdigit", "tolower",       "toupper"},
+            N))
+      return LibcWrites::Nothing;
+    if (llvm::is_contained({"memcpy", "memmove", "memset", "snprintf", "strtol",
+                            "strtoul", "strtoll", "strtoull", "strtod",
+                            "strtof", "strtold"},
+                           N))
+      return LibcWrites::Args;
+    return LibcWrites::Unknown;
+  }
+  /// What a call writes, for the facts on paths. Every call may write errno
+  /// or a C library buffer a local pointer points into, so '*p' paths die.
+  void callEffect(const CallExpr *CE) {
+    const FunctionDecl *FD = CE->getDirectCallee();
+    if (FD && FD->getBuiltinID() == Builtin::BI__builtin_safec_take &&
+        CE->getNumArgs() == 1)
+      return takeEffect(CE->getArg(0));
+    LibcWrites W = libcWrites(FD);
+    // A local struct whose address is never taken is out of every callee's
+    // reach.
+    if (W == LibcWrites::Unknown || InUnsafeCode)
+      return killPaths([&](const VarInfo &I) {
+        return InUnsafeCode || !I.Root || I.Root->getType()->isPointerType() ||
+               I.Deref;
+      });
+    killPaths([](const VarInfo &I) { return I.Deref; });
+    if (W == LibcWrites::Nothing)
+      return;
+    for (const Expr *Arg : CE->arguments()) {
+      const Expr *A = asWritten(Arg);
+      QualType T = A->getType();
+      QualType Pointee = T->isPointerType() ? T->getPointeeType()
+                         : T->isArrayType()
+                             ? QualType(T->getPointeeOrArrayElementType(), 0)
+                             : QualType();
+      if (Pointee.isNull() || Pointee.isConstQualified())
+        continue;
+      killStore(Pointee, freshTarget(A));
+    }
+  }
+  /// _Take(lv): lv becomes null (a pointer store, which writes no integer)
+  /// and the count it is __counted_by becomes 0. The count is killed, not
+  /// set, because an invariant may name it: zero would contradict it.
+  void takeEffect(const Expr *LV) {
+    LV = LV->IgnoreParens();
+    if (const VarDecl *VD = localDecl(LV)) {
+      killRooted(VD);
+      if (isPtrVar(VD))
+        assignPtr(VD, PtrVal());
+    } else {
+      killStore(LV->getType(), freshTarget(LV));
+    }
+    const auto *CAT = LV->getType()->getAs<CountAttributedType>();
+    if (!CAT)
+      return;
+    const auto *ME = dyn_cast<MemberExpr>(LV);
+    const VarDecl *Root = nullptr;
+    std::optional<std::string> Key = ME ? pathKey(ME, Root) : std::nullopt;
+    for (const TypeCoupledDeclRefInfo &I : CAT->dependent_decls()) {
+      const auto *FD = dyn_cast<FieldDecl>(I.getDecl());
+      if (const auto *VD = dyn_cast<VarDecl>(I.getDecl())) {
+        if (auto X = intVar(VD)) {
+          St->kill(*X);
+          addRange(*X, VD->getType());
+        }
+        continue;
+      }
+      if (!FD || !Key) {
+        killStore(I.getDecl()->getType());
+        continue;
+      }
+      const auto *Self = cast<FieldDecl>(ME->getMemberDecl());
+      std::string CK =
+          Key->substr(0, Key->size() - fieldKey(Self).size()) + fieldKey(FD);
+      if (auto It = Paths.find(CK); It != Paths.end())
+        St->kill(It->second);
+    }
+  }
+
   /// A call's _Post, after it: about its result, and the values its arguments
   /// had (the call may change what an argument expression reads).
   void transferCall(const CallExpr *CE) {
     const FunctionDecl *FD = CE->getDirectCallee();
     const FnContracts *C = FD ? &contracts(FD) : nullptr;
     if (!C || C->Post.empty())
-      return killPaths([](const VarInfo &) { return true; });
+      return callEffect(CE);
     llvm::SmallDenseMap<unsigned, VarId, 4> Snap;
     for (const CCmp &Cmp : C->Post)
       for (const CAtom &A : Cmp.Atoms)
@@ -1368,7 +1652,7 @@ private:
           addRange(V, Arg->getType());
           Snap[L->Idx] = V;
         }
-    killPaths([](const VarInfo &) { return true; });
+    callEffect(CE);
     auto [It, New] = CallResults.try_emplace(CE, 0);
     if (New)
       It->second = newVar(CE->getType());
@@ -1446,7 +1730,7 @@ private:
         return {};
       if (Key)
         return Term::var(
-            pathVar(Prefix + fieldKey(L.FD), L.FD->getType(), Root));
+            pathVar(Prefix + fieldKey(L.FD), L.FD->getType(), Root, L.FD));
       auto It = FieldTemps.find({E, L.FD});
       return Term::var(It != FieldTemps.end() ? It->second
                                               : fieldTemp(E, L.FD));
@@ -1610,8 +1894,18 @@ private:
       return proveLE(T, Term::cst(*Hi), 0);
     // A type too wide for facts: T fits if it is at most a variable whose own
     // type is no wider.
-    if (T.V == Zero || T.S != 1)
-      return T.V == Zero || St->ub(T.V).has_value();
+    // A scaled value fits if its bounds, scaled, stay within what facts hold
+    // (2^61, well inside a 64-bit type); a bound alone says nothing of
+    // 1000 * x for x below 2^60.
+    if (T.V == Zero)
+      return true;
+    if (T.S != 1) {
+      auto U = St->ub(T.V), L = St->lb(T.V);
+      int64_t M;
+      return U && !mulOv(*U, T.S, M) && !addOv(M, T.C, M) &&
+             (!Ty->isSignedIntegerOrEnumerationType() ||
+              (L && !mulOv(*L, T.S, M) && !addOv(M, T.C, M)));
+    }
     if (T.C <= 0 && !Vars[T.V].Ty.isNull() &&
         typeMax(Vars[T.V].Ty) <= typeMax(Ty) &&
         isUnsignedOrSame(Vars[T.V].Ty, Ty))
@@ -1629,6 +1923,20 @@ private:
     }
     return false;
   }
+  /// Converting T, a value of type From, to To keeps it: To holds all of
+  /// From, or From is signed and T is not negative.
+  bool preserves(Term T, QualType From, QualType To) {
+    if (From->isBooleanType() || To->isBooleanType())
+      return false;
+    unsigned WF = Ctx.getIntWidth(From), WT = Ctx.getIntWidth(To);
+    bool SF = From->isSignedIntegerOrEnumerationType(),
+         ST = To->isSignedIntegerOrEnumerationType();
+    if (SF == ST)
+      return WT >= WF;
+    if (!SF)
+      return WT > WF;
+    return WT >= WF && proveLE(Term::cst(0), T, 0);
+  }
   bool isUnsignedOrSame(QualType A, QualType B) const {
     return Ctx.getIntWidth(A) <= Ctx.getIntWidth(B);
   }
@@ -1640,6 +1948,47 @@ private:
   }
   /// x + y, which a term cannot hold: a temp t with t - x in y's bounds and
   /// t - y in x's, when the sum cannot wrap.
+  /// L + R <= v for some variable v whose type is unsigned and no wider than
+  /// Ty: then the sum does not wrap in Ty ('old - n + w' where w == len - old
+  /// is at most len). The candidates are the sum's variables, what a fact
+  /// bounds them by, and the parts of derived ones.
+  bool sumBelowVar(Term L, Term R, QualType Ty) {
+    Lin F;
+    if (!linAdd(F, L, 1, true) || !linAdd(F, R, 1, true))
+      return false;
+    llvm::SmallVector<VarId, 16> Cand;
+    auto Push = [&](VarId V) {
+      if (V == Zero || Cand.size() >= 16 || llvm::is_contained(Cand, V))
+        return;
+      Cand.push_back(V);
+      if (auto It = DerivedOf.find(V); It != DerivedOf.end()) {
+        Cand.size() < 16 && !llvm::is_contained(Cand, It->second.X)
+            ? Cand.push_back(It->second.X)
+            : void();
+        Cand.size() < 16 && !llvm::is_contained(Cand, It->second.Y)
+            ? Cand.push_back(It->second.Y)
+            : void();
+      }
+    };
+    for (auto [V, K] : F.T)
+      if (K > 0) {
+        Push(V);
+        for (auto &[Key, C] : St->D)
+          if (State::fst(Key) == V)
+            Push(State::snd(Key));
+      }
+    for (VarId V : Cand) {
+      QualType VT = Vars[V].Ty;
+      if (VT.isNull() || !VT->isIntegralOrEnumerationType() ||
+          VT->isSignedIntegerOrEnumerationType() || VT->isBooleanType() ||
+          Ctx.getIntWidth(VT) > Ctx.getIntWidth(Ty))
+        continue;
+      Lin G = F;
+      if (linVar(G, V, -1, false) && proveLin(G))
+        return true;
+    }
+    return false;
+  }
   Term sumTemp(Term L, Term R, QualType Ty, const Expr *Key) {
     auto Lo = [&](Term X) -> std::optional<int64_t> {
       auto B = St->lb(X.V);
@@ -1658,9 +2007,15 @@ private:
         TLo = 0;
       int64_t Sum;
       // A type too wide for facts holds every sum of two tracked values.
-      if (!LH || !RH || addOv(*LH, *RH, Sum) || Sum > typeMax(Ty))
-        return rangeTemp(Key, Ty);
-      if (!LL || !RL || addOv(*LL, *RL, Sum) || Sum < (TLo ? *TLo : -Big - 1))
+      bool HiOk = LH && RH && !addOv(*LH, *RH, Sum) && Sum <= typeMax(Ty);
+      bool LoOk =
+          LL && RL && !addOv(*LL, *RL, Sum) && Sum >= (TLo ? *TLo : -Big - 1);
+      // Both operands are values of the unsigned type, so not negative.
+      if (!Ty->isSignedIntegerOrEnumerationType())
+        LoOk = true;
+      if (!HiOk && LoOk && !Ty->isSignedIntegerOrEnumerationType())
+        HiOk = sumBelowVar(L, R, Ty);
+      if (!HiOk || !LoOk)
         return rangeTemp(Key, Ty);
     }
     Term TT = add(L, R);
@@ -1868,9 +2223,10 @@ private:
                L->getType()->isIntegralOrEnumerationType()) {
       const VarDecl *Root = nullptr;
       if (auto K = pathKey(L, Root)) {
-        VarId V = pathVar(*K, L->getType(), Root);
-        if (const auto *FD =
-                dyn_cast<FieldDecl>(cast<MemberExpr>(L)->getMemberDecl()))
+        const auto *FD =
+            dyn_cast<FieldDecl>(cast<MemberExpr>(L)->getMemberDecl());
+        VarId V = pathVar(*K, L->getType(), Root, FD);
+        if (FD)
           assumeInvariantAt(*K, FD, Root);
         return Term::var(V);
       }
@@ -1911,7 +2267,8 @@ private:
       case CK_NoOp:
         if (CE->getSubExpr()->getType()->isIntegralOrEnumerationType()) {
           Term T = evalInt(CE->getSubExpr());
-          if (T.Known && fits(T, Ty))
+          if (T.Known &&
+              (fits(T, Ty) || preserves(T, CE->getSubExpr()->getType(), Ty)))
             return T;
         }
         return rangeTemp(E, Ty);
@@ -2214,6 +2571,8 @@ private:
     P.Off = Read(ghost(GhostOff, VD));
     P.Cnt = Read(ghost(GhostCnt, VD));
     P.CountElem = U;
+    // Two reads of the variable in one state have the same lower bound.
+    P.Root = VD;
     return P;
   }
 
@@ -2460,7 +2819,7 @@ private:
 
   /// One end of a pointer comparison in a bounds check: a position in bytes
   /// from the lower bound of the value Root.
-  Term position(const Expr *E, const Expr *&Root) {
+  Term position(const Expr *E, const void *&Root) {
     while (true) {
       E = E->IgnoreParens();
       const auto *CE = dyn_cast<CastExpr>(E);
@@ -2484,7 +2843,7 @@ private:
   }
 
   Term ptrDiff(const BinaryOperator *BO) {
-    const Expr *RA = nullptr, *RB = nullptr;
+    const void *RA = nullptr, *RB = nullptr;
     Term A = position(BO->getLHS(), RA), B = position(BO->getRHS(), RB);
     int64_t Es = pointeeSize(BO->getLHS()->getType());
     if (!RA || RA != RB || !Es || !A.Known || !B.Known)
@@ -2604,7 +2963,7 @@ private:
         return false;
       Term L, R;
       if (BO->getLHS()->getType()->isPointerType()) {
-        const Expr *RL = nullptr, *RR = nullptr;
+        const void *RL = nullptr, *RR = nullptr;
         L = position(BO->getLHS(), RL);
         R = position(BO->getRHS(), RR);
         if (!RL || RL != RR)
@@ -2639,33 +2998,151 @@ private:
   void killPaths(llvm::function_ref<bool(const VarInfo &)> Pred) {
     for (auto &[K, V] : Paths)
       if (Pred(Vars[V]))
-        St->kill(V);
+        killVar(V);
+  }
+  /// Kills X. A derived variable that reads X dies with it; when another
+  /// variable E holds X's value ('at = t->len' before 't->len = need'), the
+  /// same sum over E takes its facts first.
+  void killVar(VarId X) {
+    auto It = Deps.find(X);
+    if (It != Deps.end() && St->Live) {
+      VarId E = Zero;
+      for (auto &[K, C] : St->D)
+        if (C == 0 && State::fst(K) == X && State::snd(K) != Zero &&
+            St->get(State::snd(K), X) == 0 && !dependsOn(State::snd(K), X)) {
+          E = State::snd(K);
+          break;
+        }
+      if (E != Zero) {
+        auto Ds = It->second;
+        for (auto [Dv, C] : Ds) {
+          DerivedInfo I = DerivedOf.find(Dv)->second;
+          if (I.X == I.Y)
+            continue;
+          VarId D2 = I.X == X ? derived(E, I.Y, I.CY) : derived(I.X, E, I.CY);
+          assertLE(Term::var(D2), Term::var(Dv), 0);
+          assertLE(Term::var(Dv), Term::var(D2), 0);
+        }
+      }
+    }
+    St->kill(X);
   }
   void killRooted(const VarDecl *VD) {
     killPaths([&](const VarInfo &I) { return I.Root == VD; });
   }
-  /// A store of type T through memory.
-  void killStore(QualType T) {
+  /// The sizes of the integers a store of T writes, or false if it may
+  /// write any byte (a char, or something the prover does not look into).
+  /// A pointer writes no integer: Safe C never lets a pointer-typed lvalue
+  /// name an integer's bytes (no cast between pointers to them, no union
+  /// holding a pointer), so a pointer store leaves every integer path alone.
+  bool storeSizes(QualType T, llvm::SmallSet<uint64_t, 4> &Out) const {
     T = T.getCanonicalType();
-    if (InUnsafeCode || !T->isScalarType() ||
+    if (T->isPointerType() || T->isBlockPointerType() || T->isNullPtrType())
+      return true;
+    if (const auto *AT = Ctx.getAsArrayType(T))
+      return storeSizes(AT->getElementType(), Out);
+    if (const auto *RD = T->getAsRecordDecl()) {
+      RD = RD->getDefinition();
+      if (!RD)
+        return false;
+      for (const FieldDecl *F : RD->fields())
+        if (!storeSizes(F->getType(), Out))
+          return false;
+      return true;
+    }
+    if (!T->isScalarType() || T->isIncompleteType() ||
         Ctx.getTypeSize(T) == Ctx.getCharWidth())
-      return killPaths([](const VarInfo &) { return true; });
-    uint64_t Sz = Ctx.getTypeSize(T);
-    killPaths([&](const VarInfo &I) { return Ctx.getTypeSize(I.Ty) == Sz; });
+      return false;
+    Out.insert(Ctx.getTypeSize(T));
+    return true;
+  }
+  /// The path is in an object no fresh allocation (Fresh) can be: a local
+  /// struct, or the object a parameter pointed to on entry.
+  bool outsideFresh(const VarInfo &I) const {
+    const VarDecl *R = I.Root;
+    if (!R)
+      return false;
+    if (!R->getType()->isPointerType())
+      return true;
+    const auto *P = dyn_cast<ParmVarDecl>(R);
+    return P && !Col.ParamWrites.count(P);
+  }
+  /// The path is a field an _Invariant names. Only an lvalue of its struct
+  /// (or of one holding it) can write it: its address is never taken, and
+  /// no cast, union or 'void *' reaches the struct's bytes as another type
+  /// (static-bounds.md, "Invariants: why they are sound").
+  bool isInvPath(const VarInfo &I) {
+    return I.Field && !I.Deref && isInvField(I.Field);
+  }
+  /// A store of type T may write a struct RD: T is or holds RD, or says
+  /// nothing of what it writes (void, incomplete).
+  bool mayHold(QualType T, const RecordDecl *RD) const {
+    T = T.getCanonicalType();
+    if (T->isVoidType() || T->isIncompleteType())
+      return true;
+    if (const auto *AT = Ctx.getAsArrayType(T))
+      return mayHold(AT->getElementType(), RD);
+    const RecordDecl *R = T->getAsRecordDecl();
+    if (!R)
+      return false;
+    if (R->getCanonicalDecl() == RD->getCanonicalDecl())
+      return true;
+    R = R->getDefinition();
+    return !R || llvm::any_of(R->fields(), [&](const FieldDecl *F) {
+      return mayHold(F->getType(), RD);
+    });
+  }
+  /// A store of type T through memory, into what the fresh local Fresh
+  /// points to when that is known.
+  void killStore(QualType T, const VarDecl *Fresh = nullptr) {
+    llvm::SmallSet<uint64_t, 4> Sizes;
+    bool Some = !InUnsafeCode && storeSizes(T, Sizes);
+    killPaths([&](const VarInfo &I) {
+      if (InUnsafeCode)
+        return true;
+      // A field of a local struct whose address is never taken (isLocal):
+      // no pointer reaches its bytes.
+      if (!I.Deref && I.Root && !I.Root->getType()->isPointerType())
+        return false;
+      if (Fresh && outsideFresh(I))
+        return false;
+      if (isInvPath(I))
+        return mayHold(T, I.Field->getParent());
+      return !Some || I.Deref || Sizes.count(Ctx.getTypeSize(I.Ty));
+    });
   }
 
   /// A store to the field path Key: the other paths it may alias lose their
   /// facts; the path itself gets the value stored, when that is known and
   /// does not read another path (which the store may have changed).
-  void storePath(const std::string &Key, const VarDecl *Root, QualType Ty,
-                 Term T) {
-    VarId P = pathVar(Key, Ty, Root);
+  void storePath(const std::string &Key, const VarDecl *Root,
+                 const FieldDecl *FD, QualType Ty, Term T) {
+    VarId P = pathVar(Key, Ty, Root, FD);
+    // Another field of the same object is other bytes (a path never goes
+    // through a union), so a store here leaves it alone.
+    // A field an invariant names is only ever this field of its struct:
+    // only a store to the same field can write it, and a store to it writes
+    // nothing else.
+    bool Inv = !InUnsafeCode && isInvField(FD);
+    auto Other = [&](const VarInfo &I) {
+      if (&I == &Vars[P])
+        return false;
+      if (InUnsafeCode)
+        return true;
+      if (I.Root == Root && !I.Deref)
+        return false;
+      if (Inv || isInvPath(I))
+        return I.Field == FD;
+      return true;
+    };
+    llvm::SmallSet<uint64_t, 4> Sizes;
+    const VarDecl *Fresh = FreshVars.count(Root) ? Root : nullptr;
     if (T.Known && T.V == P && T.S == 1 && !InUnsafeCode &&
-        Ctx.getTypeSize(Ty.getCanonicalType()) != Ctx.getCharWidth()) {
+        storeSizes(Ty, Sizes)) {
       // p->f += c: only this path keeps its facts, shifted.
-      uint64_t Sz = Ctx.getTypeSize(Ty.getCanonicalType());
       killPaths([&](const VarInfo &I) {
-        return &I != &Vars[P] && Ctx.getTypeSize(I.Ty) == Sz;
+        return Other(I) && !(Fresh && outsideFresh(I)) &&
+               (I.Deref || Sizes.count(Ctx.getTypeSize(I.Ty)));
       });
       St->shift(P, T.C);
       return;
@@ -2673,8 +3150,15 @@ private:
     // The value stored was read before the store: held aside, it may read
     // the paths the store kills.
     T = snapshot(T, 0);
-    killStore(Ty);
-    St->kill(P);
+    {
+      llvm::SmallSet<uint64_t, 4> Sz;
+      bool Some = !InUnsafeCode && storeSizes(Ty, Sz);
+      killPaths([&](const VarInfo &I) {
+        return Other(I) && !(Fresh && !InUnsafeCode && outsideFresh(I)) &&
+               (!Some || I.Deref || Sz.count(Ctx.getTypeSize(I.Ty)));
+      });
+    }
+    killVar(P);
     assertEq(P, T);
     addRange(P, Ty);
     dropSnapshots();
@@ -2693,7 +3177,7 @@ private:
     }
     if (T.Known && dependsOn(T.V, X))
       T = snapshot(T, 0);
-    St->kill(X);
+    killVar(X);
     assertEq(X, T);
     addRange(X, Ty);
     dropSnapshots();
@@ -2827,7 +3311,9 @@ private:
       const VarDecl *Root = nullptr;
       if (auto Key = !VD ? intPath(LHS, Root) : std::nullopt) {
         QualType FT = LHS->getType();
-        Term Old = Term::var(pathVar(*Key, FT, Root)), T;
+        const auto *FD =
+            cast<FieldDecl>(cast<MemberExpr>(LHS)->getMemberDecl());
+        Term Old = Term::var(pathVar(*Key, FT, Root, FD)), T;
         if (BO->getOpcode() == BO_Assign) {
           T = evalInt(BO->getRHS());
         } else {
@@ -2839,10 +3325,10 @@ private:
           if (T.Known && !fits(T, FT))
             T = Term();
         }
-        return storePath(*Key, Root, FT, T);
+        return storePath(*Key, Root, FD, FT, T);
       }
       if (!VD)
-        killStore(LHS->getType());
+        killStore(LHS->getType(), freshTarget(LHS));
       return;
     }
     if (const auto *UO = dyn_cast<UnaryOperator>(E);
@@ -2872,16 +3358,19 @@ private:
       const VarDecl *Root = nullptr;
       if (auto Key = !VD ? intPath(Sub, Root) : std::nullopt) {
         QualType FT = Sub->getType();
-        Term New = addTerms(Term::var(pathVar(*Key, FT, Root)), Term::cst(K));
+        const auto *FD =
+            cast<FieldDecl>(cast<MemberExpr>(Sub)->getMemberDecl());
+        Term New =
+            addTerms(Term::var(pathVar(*Key, FT, Root, FD)), Term::cst(K));
         bool Exact = exactArith(FT) || fits(New, FT);
         if (Exact && UO->isPostfix())
           ExactIncs.insert(UO);
-        return storePath(*Key, Root, FT, Exact ? New : Term());
+        return storePath(*Key, Root, FD, FT, Exact ? New : Term());
       }
       if (VD)
         killRooted(VD);
       else
-        killStore(Sub->getType());
+        killStore(Sub->getType(), freshTarget(Sub));
     }
   }
 
@@ -3095,6 +3584,7 @@ private:
 
 void Analyzer::run() {
   Col.walk(D->getBody(), nullptr);
+  findFreshVars(D->getBody());
   const auto *FD = dyn_cast<FunctionDecl>(D);
   bool HasPost = FD && !contracts(FD).Post.empty();
   if (HasPost) {

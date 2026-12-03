@@ -229,6 +229,53 @@ match each libc's prototype, bounds annotations included.
   `__counted_by` parameters) is seen through, so its `_Post` reaches the
   result.
 
+### What a call or store kills
+
+A field path keeps its facts across a call or a store through a pointer
+when nothing the call or store writes can overlap it:
+
+- A call to a C library function the prover knows writes nothing
+  (`strlen`, `memcmp`, `malloc`, `free`, ...) kills no path; one known to
+  write only through its arguments (`memcpy`, `memset`, `snprintf`,
+  `strtol`, ...) is a store of each non-const argument's pointee type,
+  taken before `-fbounds-safety` turns it into `void *`. Any other call
+  kills every path reached through a pointer.
+- A store of type T kills the paths of T's integer sizes (char or an opaque
+  type: all of them). Sound because Safe C bans pointer and integer
+  punning, and unions hold no pointers; integer punning of the same size
+  is why a size, not a type, decides.
+- A field an `_Invariant` names survives any store whose type cannot hold
+  its struct (see "Invariants: why they are sound": its address is never
+  taken and its bytes are reached through no other type).
+- A field of a local struct whose address is never taken survives every
+  store through a pointer and every call: `isLocal` refuses a path rooted at
+  such a local otherwise.
+- A store or library call into a local that only ever held null or a fresh
+  allocation (an alloc_size libc function without pointer arguments)
+  leaves paths rooted elsewhere: that memory overlaps no other object.
+- `_Take(lv)` sets lv's count to 0 by a store: the count path is killed.
+
+The value domain gained, for the same programs:
+
+- When a variable is killed and another variable equal to it is known (`old
+  = t->len` before `t->len` changes), derived sums over it are rebased on
+  the other first. The facts moved hold for equal values, so this only
+  renames.
+- `proveLin` pairs opposite terms through one difference fact each and
+  bounds the rest by constants, and replaces a term by a derived variable
+  bounding it (`w <= len - at`), expanded. Each step uses a fact that holds,
+  on the side that keeps an upper bound.
+- `a + b` of unsigned type does not wrap when the sum is at most a variable
+  of an unsigned type no wider (`old - n + w` with `w == len - old` is at
+  most `len`).
+- A scaled value `k * x` fits its type only when x's bounds, scaled, do: an
+  upper bound alone said nothing of the product, a hole this fixed
+  (`x * 1000 < 500` with x near 2^60).
+- A conversion that keeps every value of the source type (or keeps a value
+  proved not negative) keeps the term.
+- Two reads of the same local pointer in one state compare and subtract:
+  they share its ghost offset and count.
+
 ### Suggestions in errors
 
 An unproven index that is a parameter suggests `_Pre(i < n)` beside the `if`

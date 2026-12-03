@@ -221,3 +221,49 @@ int first_of(size_t n) {
   free(p);
   return x;
 }
+
+// A field's facts last across calls that cannot write it: strlen writes
+// nothing, and a byte store cannot reach a field an invariant names.
+struct tbuf { size_t cap; char *_Owned _Nullable __counted_by(cap) p; size_t len; } _Invariant(len <= cap);
+void buf_put(struct tbuf *b, const char *__null_terminated s, char c) {
+  if (!b->p || b->len >= b->cap)
+    return;
+  (void)strlen(s);
+  memset(b->p, 0, b->cap);
+  b->p[b->len] = c;
+}
+
+// Copying into a fresh allocation leaves the old one's fields alone, and a
+// sum of sizes that cannot wrap is the sum.
+int buf_grow(struct tbuf *b, size_t n) {
+  if (n > 1000 || b->len > 1000)
+    return 0;
+  size_t cap = b->len + n + 16;
+  char *_Owned _Nullable bigger = calloc(cap, 1);
+  if (!bigger)
+    return 0;
+  if (b->p && b->len <= b->cap)
+    memcpy(bigger, b->p, b->len);
+  free(_Take(b->p));
+  _Set(b->p, b->cap, bigger, cap);
+  return 1;
+}
+
+// After a callee grew the buffer by exactly w bytes (checked), the old
+// length plus w is the new one; a struct parameter's fields are out of any
+// pointer's reach.
+struct str2 { const char *__counted_by(len) p; size_t len; };
+int buf_add(struct tbuf *b, const char *__counted_by(n) from, size_t n);
+int buf_splice(struct tbuf *b, size_t at, size_t n, struct str2 with) {
+  if (at > b->len || n > b->len - at)
+    return 0;
+  size_t old = b->len, tail = old - at - n;
+  if (!buf_add(b, with.p, with.len) || !b->p)
+    return 0;
+  if (b->len < old || b->len - old != with.len)
+    return 0;
+  memmove(b->p + at + with.len, b->p + at + n, tail);
+  memcpy(b->p + at, with.p, with.len);
+  b->len = old - n + with.len;
+  return 1;
+}
