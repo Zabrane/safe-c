@@ -61,6 +61,23 @@ public:
   }
 };
 
+// Whether a value of type T holds a __terminated_by type by value (itself, a
+// field, or an array element), so checkValueTerminatedInit has anything to
+// check. Pointers end the walk, so recursive structs terminate.
+static bool holdsValueTerminatedType(ASTContext &Ctx, QualType T) {
+  if (T->getAs<ValueTerminatedType>())
+    return true;
+  if (const auto *RT = T->getAs<RecordType>()) {
+    for (const FieldDecl *FD : RT->getDecl()->fields())
+      if (holdsValueTerminatedType(Ctx, FD->getType()))
+        return true;
+    return false;
+  }
+  if (const auto *AT = Ctx.getAsArrayType(T))
+    return holdsValueTerminatedType(Ctx, AT->getElementType());
+  return false;
+}
+
 // Check if value-terminated types are correctly initialized. InitListChecker
 // cannot be used, as it doesn't traverse all nested members.
 static void checkValueTerminatedInit(Sema &S, SourceLocation Loc,
@@ -123,9 +140,14 @@ static void checkValueTerminatedInit(Sema &S, SourceLocation Loc,
   // Recursively check each element of an array.
   // If the array has a __terminated_by attribute, don't check the terminator
   // at the end. The element at the end cannot be used anyway.
+  // The per-element walk costs time linear in the declared size (issue 10:
+  // `double a[1000000004]` took 31 s at -fsyntax-only), so skip it when no
+  // element can hold a value-terminated type.
   if (const auto *CAT = S.Context.getAsConstantArrayType(T)) {
     QualType ET = CAT->getElementType();
-    unsigned End = CAT->getSize().getZExtValue();
+    unsigned End = holdsValueTerminatedType(S.Context, ET)
+                       ? CAT->getSize().getZExtValue()
+                       : 0;
     if (VTT && End > 0)
       --End;
     for (unsigned Index = 0; Index < End; ++Index) {
