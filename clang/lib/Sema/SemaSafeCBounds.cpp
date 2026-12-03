@@ -1546,6 +1546,10 @@ private:
         return llvm::utohexstr(uintptr_t(VD)) + "->" + Key;
       }
       L = ME->getBase()->IgnoreParens();
+      // A struct value read through a counted field is bound once as an
+      // opaque value: the path still starts at the same local.
+      if (const auto *OVE = dyn_cast<OpaqueValueExpr>(L))
+        L = OVE->getSourceExpr()->IgnoreParens();
     }
     if (Key.empty())
       return std::nullopt;

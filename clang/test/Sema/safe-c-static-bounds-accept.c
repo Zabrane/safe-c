@@ -147,3 +147,18 @@ int classify(int c) { return isalpha((unsigned char)c); }
 // taken as a terminated string (printf's format on glibc): the literal holds
 // its terminator, so no search.
 int literal(void) { return printf("%d\n", 1); }
+
+// A struct passed by value: 's.p' and its count 's.len' are bound through an
+// opaque copy of 's', and the guard on 's.len' still proves the index.
+struct _View sv { const char *__counted_by(len) p; size_t len; };
+char by_value(struct sv s, size_t i) {
+  if (i < s.len)
+    return s.p[i];
+  return 0;
+}
+size_t by_value_loop(struct sv s, char c) {
+  size_t i = 0;
+  while (i < s.len && s.p[i] != c)
+    i++;
+  return i;
+}
