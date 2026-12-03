@@ -9343,10 +9343,30 @@ ProcessDeclAttribute(Sema &S, Decl *D, const ParsedAttr &AL,
     case ParsedAttr::AT_WeakImport:
     case ParsedAttr::AT_Alias:
     case ParsedAttr::AT_IFunc:
-    case ParsedAttr::AT_Naked:
-      S.Diag(AL.getLoc(), diag::warn_safe_c_escape)
-          << ("'" + AL.getAttrName()->getName() + "'").str();
+    case ParsedAttr::AT_Naked: {
+      StringRef Hint;
+      switch (AL.getKind()) {
+      case ParsedAttr::AT_ReturnsNonNull:
+        // The optimizer believes it unchecked and deletes null checks.
+        Hint = "write '_Nonnull' on the return type instead, which is checked";
+        break;
+      case ParsedAttr::AT_AssertCapability:
+        Hint = "remove it, and take the lock where the code needs it held";
+        break;
+      case ParsedAttr::AT_Naked:
+        Hint = "remove it, and write the function in an assembly file";
+        break;
+      case ParsedAttr::AT_Section:
+        Hint = "remove it";
+        break;
+      default: // weak, weakref, weak_import, alias, ifunc
+        Hint = "remove it, and call the function by its own name";
+        break;
+      }
+      S.SafeCDiag(AL.getLoc(), "escape-always")
+          << ("'" + AL.getAttrName()->getName() + "'").str() << Hint;
       break;
+    }
     // Known: checked by their own rules, or no promise about memory.
     case ParsedAttr::AT_Annotate:
     case ParsedAttr::AT_AnnotateType:

@@ -9321,7 +9321,9 @@ NamedDecl *Sema::ActOnVariableDeclarator(
     // Safe C: an asm label binds this declaration to any symbol, of any type,
     // bypassing the type the rest of the program sees.
     if (getLangOpts().SafeC && !SourceMgr.isInSystemHeader(E->getExprLoc()))
-      Diag(E->getExprLoc(), diag::warn_safe_c_escape) << "an asm label";
+      SafeCDiag(E->getExprLoc(), "escape-always")
+          << "an asm label"
+          << "remove it, and use the variable by its own name";
     // The parser guarantees this is a string.
     StringLiteral *SE = cast<StringLiteral>(E);
     StringRef Label = SE->getString();
@@ -11812,7 +11814,9 @@ Sema::ActOnFunctionDeclarator(Scope *S, Declarator &D, DeclContext *DC,
     // Safe C: an asm label binds this declaration to any symbol, of any type,
     // bypassing the type the rest of the program sees.
     if (getLangOpts().SafeC && !SourceMgr.isInSystemHeader(E->getExprLoc()))
-      Diag(E->getExprLoc(), diag::warn_safe_c_escape) << "an asm label";
+      SafeCDiag(E->getExprLoc(), "escape-always")
+          << "an asm label"
+          << "remove it, and use the name the function is declared with";
     // The parser guarantees this is a string.
     StringLiteral *SE = cast<StringLiteral>(E);
     NewFD->addAttr(
@@ -23598,7 +23602,9 @@ void Sema::ActOnPragmaWeakID(IdentifierInfo* Name,
                              SourceLocation PragmaLoc,
                              SourceLocation NameLoc) {
   if (getLangOpts().SafeC && !SourceMgr.isInSystemHeader(PragmaLoc))
-    Diag(PragmaLoc, diag::warn_safe_c_escape) << "'#pragma weak'";
+    SafeCDiag(PragmaLoc, "escape-always")
+        << "'#pragma weak'"
+        << "remove it, and call the function by its own name";
   NamedDecl *PrevDecl =
       LookupSingleName(TUScope, Name, NameLoc, LookupOrdinaryName);
 
@@ -23617,7 +23623,9 @@ void Sema::ActOnPragmaWeakAlias(IdentifierInfo* Name,
                                 SourceLocation NameLoc,
                                 SourceLocation AliasNameLoc) {
   if (getLangOpts().SafeC && !SourceMgr.isInSystemHeader(PragmaLoc))
-    Diag(PragmaLoc, diag::warn_safe_c_escape) << "'#pragma weak'";
+    SafeCDiag(PragmaLoc, "escape-always")
+        << "'#pragma weak'"
+        << "remove it, and call the function by its own name";
   Decl *PrevDecl = LookupSingleName(TUScope, AliasName, AliasNameLoc,
                                     LookupOrdinaryName);
   WeakInfo W = WeakInfo(Name, NameLoc);

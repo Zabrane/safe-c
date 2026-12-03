@@ -401,8 +401,9 @@ public:
       case AttributeCommonInfo::AT_PtrUnsafeIndexable:
         // Safe C: an unchecked default ABI for every pointer in the file.
         if (S->getLangOpts().SafeC)
-          S->Diag(Loc, diag::warn_safe_c_escape)
-              << "'#pragma clang abi_ptr_attr set(unsafe_indexable)'";
+          S->SafeCDiag(Loc, "escape-always")
+              << "'#pragma clang abi_ptr_attr set(unsafe_indexable)'"
+              << "remove it, and mark only the pointers that need it";
         FAttr.setUnsafeIndexable();
         break;
       case AttributeCommonInfo::AT_PtrSingle:

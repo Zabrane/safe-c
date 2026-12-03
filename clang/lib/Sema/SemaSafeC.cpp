@@ -149,6 +149,12 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "%0 is '_No_bounds_checks', which compiles it without run-time bounds "
      "checks; that is a promise only an audited function can make, so mark "
      "it '__unsafe' too (and say in a comment why every access is in bounds)"},
+    // The escapes on a declaration, not an expression: '__unsafe' marks code,
+    // and these change what a symbol is or what the optimizer believes about it
+    // wherever it is used, so no marking contains them.
+    {"escape-always", false,
+     "%0 can switch off Safe C's checks wherever the declaration is used, so "
+     "'__unsafe' does not allow it; %1"},
     {"constructor-needs-unsafe", false,
      "a '%0' function runs before or after 'main', in an order the linker "
      "picks, so it can run before the program's startup checks (that every "
