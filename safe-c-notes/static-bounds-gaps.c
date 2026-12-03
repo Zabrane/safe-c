@@ -112,8 +112,9 @@ const char *__null_terminated g10_diff(int argc, const char *__null_terminated *
     return "";
   return argv[i];
 }
-/* G11: a __counted_by(<constant>) parameter is never proven, even for an
-   array of exactly that size. */
+/* G11 (fixed 2026-12-03, ptrDiff refused a constant byte difference): a
+   __counted_by(<constant>) parameter was never proven, even for an array of
+   exactly that size. */
 static int use3(const int *__counted_by(3) show) { return show[0]; }
 int g11_const_count(void) {
   int show[3] = {1, 1, 1};

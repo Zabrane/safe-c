@@ -2140,7 +2140,8 @@ private:
       Diff = addTerms(A, Term::cst(-B.C));
     else if (A.V == B.V && A.S == B.S)
       Diff = Term::cst(A.C - B.C);
-    if (!Diff.Known || Diff.S % Es || Diff.C % Es)
+    // A constant difference has no scale to divide.
+    if (!Diff.Known || (Diff.V != Zero && Diff.S % Es) || Diff.C % Es)
       return rangeTemp(BO, BO->getType());
     Diff.S = Diff.V == Zero ? 1 : Diff.S / Es;
     Diff.C /= Es;

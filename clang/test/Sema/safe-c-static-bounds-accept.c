@@ -162,3 +162,12 @@ size_t by_value_loop(struct sv s, char c) {
     i++;
   return i;
 }
+
+// An array passed with a count it holds: the pointer difference behind the
+// count check is a constant number of bytes.
+int sum_n(const int *__counted_by(n) v, size_t n);
+int sum3(const int *__counted_by(3) v);
+int array_argument(void) {
+  int a[3] = {1, 2, 3};
+  return sum_n(a, 3) + sum_n(a, 2) + sum3(a);
+}

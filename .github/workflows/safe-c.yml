@@ -1,3 +1,8 @@
+          # Bounds are proved at compile time: the read one past the end is an error ...
+          ! $D/bin/safecc -fsyntax-only $D/try/overflow.c 2>err.txt || { echo 'safecc accepted try/overflow.c'; exit 1; }
+          grep -q "cannot prove 'i < n'" err.txt || { cat err.txt; echo 'safecc gave the wrong error for try/overflow.c'; exit 1; }
+          # ... and with run-time checks opted in, it stops at the bad read.
+          $D/bin/safecc -fsafe-c-bounds=runtime $D/try/overflow.c -o overflow || { echo 'safecc did not build try/overflow.c with run-time bounds'; exit 1; }
 # Safe C: build the compiler on Linux and macOS, run its tests, and package a
 # prebuilt compiler (clang plus its headers, safec.h among them). Pushing a tag
 # safe-c-v* also attaches the packages to a GitHub release.
@@ -150,7 +155,11 @@ jobs:
           for f in use_after_free leak double_free; do
             ! $D/bin/safecc -fsyntax-only $D/try/$f.c 2>/dev/null || { echo "safecc accepted try/$f.c"; exit 1; }
           done
-          $D/bin/safecc $D/try/overflow.c -o overflow || { echo 'safecc did not build try/overflow.c'; exit 1; }
+          # Bounds are proved at compile time: the read one past the end is an error...
+          ! $D/bin/safecc -fsyntax-only $D/try/overflow.c 2>err.txt || { echo 'safecc accepted try/overflow.c'; exit 1; }
+          grep -q "cannot prove 'i < n'" err.txt || { cat err.txt; echo 'safecc gave the wrong error for try/overflow.c'; exit 1; }
+          # ...and with run-time checks opted in, it stops at the bad read.
+          $D/bin/safecc -fsafe-c-bounds=runtime $D/try/overflow.c -o overflow || { echo 'safecc did not build try/overflow.c with run-time bounds'; exit 1; }
           set +e; ./overflow 2>/dev/null; rc=$?; set -e
           [ $rc = 133 ] || [ $rc = 132 ] || { echo "try/overflow.c exited $rc, not a bounds trap"; exit 1; }
 

@@ -8406,7 +8406,7 @@ REJECT spatial/p/w1/a04.c
 REJECT spatial/p/w1/a05.c
 REJECT spatial/p/w1/a06.c
 REJECT spatial/p/w1/a07.c
-REJECT spatial/p/w1/a08.c
+ACCEPT spatial/p/w1/a08.c
 REJECT spatial/p/w1/a09.c
 REJECT spatial/p/w1/a10.c
 REJECT spatial/p/w1/a11.c
@@ -8837,7 +8837,7 @@ ACCEPT spatial/p/w14/n023_b.c
 ACCEPT spatial/p/w14/n024_a.c
 REJECT spatial/p/w14/n024_b.c
 ACCEPT spatial/p/w14/n025_a.c
-REJECT spatial/p/w14/n025_b.c
+ACCEPT spatial/p/w14/n025_b.c
 ACCEPT spatial/p/w14/n026_a.c
 ACCEPT spatial/p/w14/n026_b.c
 ACCEPT spatial/p/w14/n027_a.c
@@ -8848,9 +8848,9 @@ REJECT spatial/p/w14/n029_a.c
 ACCEPT spatial/p/w14/n029_b.c
 REJECT spatial/p/w14/n030_a.c
 REJECT spatial/p/w14/n030_b.c
-REJECT spatial/p/w14/n031_a.c
+ACCEPT spatial/p/w14/n031_a.c
 REJECT spatial/p/w14/n031_b.c
-REJECT spatial/p/w14/n032_a.c
+ACCEPT spatial/p/w14/n032_a.c
 REJECT spatial/p/w14/n032_b.c
 ACCEPT spatial/p/w14/n033_a.c
 REJECT spatial/p/w14/n033_b.c
@@ -8884,9 +8884,9 @@ REJECT spatial/p/w14/n047_a.c
 REJECT spatial/p/w14/n047_b.c
 ACCEPT spatial/p/w14/n048_a.c
 ACCEPT spatial/p/w14/n048_b.c
-REJECT spatial/p/w14/n049_a.c
+ACCEPT spatial/p/w14/n049_a.c
 ACCEPT spatial/p/w14/n049_b.c
-REJECT spatial/p/w14/n050_a.c
+ACCEPT spatial/p/w14/n050_a.c
 ACCEPT spatial/p/w14/n050_b.c
 REJECT spatial/p/w15/o001_a.c
 REJECT spatial/p/w15/o001_b.c
@@ -8956,13 +8956,13 @@ REJECT spatial/p/w15/o033_a.c
 REJECT spatial/p/w15/o033_b.c
 REJECT spatial/p/w15/o034_a.c
 REJECT spatial/p/w15/o034_b.c
-REJECT spatial/p/w15/o035_a.c
+ACCEPT spatial/p/w15/o035_a.c
 ACCEPT spatial/p/w15/o035_b.c
-REJECT spatial/p/w15/o036_a.c
+ACCEPT spatial/p/w15/o036_a.c
 ACCEPT spatial/p/w15/o036_b.c
-REJECT spatial/p/w15/o037_a.c
+ACCEPT spatial/p/w15/o037_a.c
 REJECT spatial/p/w15/o037_b.c
-REJECT spatial/p/w15/o038_a.c
+ACCEPT spatial/p/w15/o038_a.c
 REJECT spatial/p/w15/o038_b.c
 ACCEPT spatial/p/w15/o039_a.c
 ACCEPT spatial/p/w15/o039_b.c
@@ -9031,7 +9031,7 @@ REJECT spatial/p/w16/q004_b.c
 ACCEPT spatial/p/w16/q005_a.c
 REJECT spatial/p/w16/q005_b.c
 REJECT spatial/p/w16/q006_a.c
-REJECT spatial/p/w16/q006_b.c
+ACCEPT spatial/p/w16/q006_b.c
 REJECT spatial/p/w16/q007_a.c
 ACCEPT spatial/p/w16/q007_b.c
 ACCEPT spatial/p/w16/q008_a.c
@@ -10149,7 +10149,7 @@ REJECT spatial/p/w8/h079.c
 REJECT spatial/p/w8/h080.c
 REJECT spatial/p/w8/h081.c
 REJECT spatial/p/w8/h082.c
-REJECT spatial/p/w8/h083.c
+ACCEPT spatial/p/w8/h083.c
 REJECT spatial/p/w8/h084.c
 ACCEPT spatial/p/w8/h085.c
 REJECT spatial/p/w8/h086.c

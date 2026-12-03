@@ -116,6 +116,9 @@ void counted_argument(void) {
   int a[4] = {0};
   takes_counted(a, index_of()); // expected-error {{Safe C cannot prove the buffer passed to 'takes_counted' holds as much as the size or count passed with it}} \
                                    expected-note {{compare the size or count with the buffer's before the call}}
+  int five = 5;
+  takes_counted(a, five); // expected-error {{Safe C cannot prove the buffer passed to 'takes_counted' holds as much as the size or count passed with it}} \
+                            expected-note {{compare the size or count with the buffer's before the call}}
 }
 
 int ctype(int c) {
