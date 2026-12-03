@@ -83,6 +83,7 @@ clang/utils/safe-c/check-all.sh lit corpus   # just these
 | `fuzz` | 200 generated programs on fixed seeds: none accepted with a memory error, and enough accepted that the run proves something |
 | `types` | Programs using `safe-c-types/` build against the library's own headers and run (or stop where they say they stop) |
 | `std` | Programs using `safe-c-std/` build and pass their own checks |
+| `everyday` | Ordinary programs changed the smallest way Safe C accepts (`clang/utils/safe-c/everyday`) still build and run |
 | `cxx` | Safe C++: every `bad/` program is valid C++ that `-fsafe-cxx` rejects, `good/` and the ports compile, `trap/` stops at run time |
 | `glibc`, `musl`, `picolibc`, `linux` | The corpus against other libcs' headers (`libc-headers.sh`), and natively on Linux under ASan; CI runs `linux` |
 
