@@ -18,6 +18,12 @@ pass=0; fail=0; failed=()
 skip=0; jthread=1
 printf '#include <thread>\n#ifndef __cpp_lib_jthread\n#error no\n#endif\n' |
   "$CXX" "${flags[@]}" -fsyntax-only -x c++ - >/dev/null 2>&1 || jthread=0
+# A bad/ program must be valid C++ without -fsafe-cxx (__unsafe expanded to nothing), so its rejection is Safe C++'s:
+# otherwise a typo or a missing include passes as "rejected".
+plain=("${flags[@]/-fsafe-cxx/-D__unsafe=}")
+notcxx=$(ls "$here"/bad/*.cpp | grep -- "${1:-}" | { [ $jthread = 1 ] && cat || xargs grep -L jthread; } |
+  xargs -P 8 -I{} bash -c '"$0" "$@" -fsyntax-only {} >/dev/null 2>&1 || echo {}' "$CXX" "${plain[@]}")
+shopt -s nullglob
 for f in "$here"/bad/*.cpp "$here"/good/*.cpp "$here"/trap/*.cpp; do
   n=$(basename "$(dirname "$f")")/$(basename "$f" .cpp)
   [ -n "$1" ] && [[ $n != *$1* ]] && continue
@@ -45,6 +51,9 @@ for d in "$here"/../ports/*/; do
   if (cd "$d" && "$CXX" "${flags[@]}" -fsyntax-only "$src" >"$out/log" 2>&1); then pass=$((pass+1))
   else fail=$((fail+1)); failed+=("$p"); fi
 done
+for f in $notcxx; do fail=$((fail+1)); echo "FAIL bad/$(basename "$f" .cpp): not valid C++ without -fsafe-cxx"; done
+# A glob that stops matching checks nothing: with no filter, expect at least as many programs as exist today.
+n=$((pass + fail + skip)); [ -z "$1" ] && [ $n -lt 984 ] && { fail=$((fail+1)); echo "FAIL only $n programs found, expected 984"; }
 for n in "${failed[@]}"; do echo "FAIL $n"; done
 echo "safe-cxx spike: $pass passed, $fail failed$([ $skip = 0 ] || echo ", $skip skipped (no std::jthread)")"
 [ $fail = 0 ]
