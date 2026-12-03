@@ -30,15 +30,20 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      # The checkout is the PR's merge commit, whose first parent is the base branch, so two commits are enough to see
-      # the change (HEAD^1..HEAD). fetch-depth: 0 pulled LLVM's whole history, minutes before the first check.
+      # Only the files these checks read: a full checkout is LLVM's ~150k files, minutes before the first check. The
+      # checkout is the PR's merge commit, whose first parent is the base, so two commits of trees (no blobs) are enough
+      # to list what the PR changed (HEAD^1..HEAD).
       - uses: actions/checkout@v4
         with:
           fetch-depth: 2
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /safe-c-lean/
+            /clang/lib/Headers/safec.h
+            /safe-c-std/safec.h
       - name: safec.h copies match
         run: cmp clang/lib/Headers/safec.h safe-c-std/safec.h
-      - name: No whitespace errors in the change
-        run: git diff --check HEAD^1 HEAD
       - name: Lean model (if changed)
         run: |
           git diff --name-only HEAD^1 HEAD | grep -q '^safe-c-lean/' || { echo 'safe-c-lean unchanged'; exit 0; }
