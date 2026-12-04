@@ -230,6 +230,11 @@ jobs:
             echo "== no #include:"; grep -E "^E\[|errors" clangd-bare.txt
             echo "== with <stdlib.h>, verbose:"; grep -vE "^V\[.*(indexed|Indexing|Dex)" clangd-move.txt | tail -40
             $D/bin/clangd --check=clang/utils/safe-c/smoke/move.c --compile-commands-dir=cdb --log=verbose 2>&1 | grep -iE "^E|preamble|error|ownership|cir" | head -30
+            # The pass skips a file once any error occurred; replay clangd's exact
+            # -cc1 command through the compiler to see errors clangd does not show.
+            echo "== clangd's -cc1 command, run by the compiler:"
+            args=$(grep -m1 "internal (cc1) args are:" clangd-bare.txt | sed 's/.*internal (cc1) args are: -cc1 //')
+            (cd cdb && eval "$D/bin/clang -cc1 $args" 2>&1 | head -30)
             echo 'clangd did not report the ownership error'; exit 1
           fi
           $D/bin/clang-scan-deps -- $D/bin/clang -fsafe-c -c cdb/index.c -o /dev/null > deps.txt ||
