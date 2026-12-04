@@ -342,7 +342,8 @@ public:
                              llvm::ArrayRef<const Expr *> ExprChain) override {
     reportUseAfterInvalidationImpl(
         IssueExpr->getExprLoc(), IssueExpr->getSourceRange(),
-        getDiagSubjectDescription(IssueExpr), InvalidationExpr, ExprChain, Use);
+        getDiagSubjectDescription(IssueExpr), InvalidationExpr, ExprChain, Use,
+        getShortSubject(IssueExpr));
   }
   void
   reportUseAfterInvalidation(const ParmVarDecl *PVD, const UseSite &Use,
@@ -350,7 +351,8 @@ public:
                              llvm::ArrayRef<const Expr *> ExprChain) override {
     reportUseAfterInvalidationImpl(
         PVD->getSourceRange().getBegin(), PVD->getSourceRange(),
-        getDiagSubjectDescription(PVD), InvalidationExpr, ExprChain, Use);
+        getDiagSubjectDescription(PVD), InvalidationExpr, ExprChain, Use,
+        "'" + PVD->getNameAsString() + "'");
   }
 
   void reportInvalidatedField(const Expr *IssueExpr,
@@ -833,7 +835,8 @@ private:
                                       StringRef InvalidatedSubject,
                                       const Expr *InvalidationExpr,
                                       llvm::ArrayRef<const Expr *> ExprChain,
-                                      const UseSite &Use) {
+                                      const UseSite &Use,
+                                      StringRef ShortSubject) {
     auto WarnDiag =
         getInvalidationWarnDiag(isFreeingExpr(InvalidationExpr), Use.getKind());
     // Don't enable this via -Weverything - see rdar://190623069.
@@ -842,7 +845,7 @@ private:
 
     if (S.getLangOpts().SafeCXX && Use.getKind() == UseKind::Explicit &&
         !isFreeingExpr(InvalidationExpr)) {
-      reportSafeCXXInvalidation(IssueLoc, IssueRange, InvalidatedSubject,
+      reportSafeCXXInvalidation(IssueLoc, IssueRange, ShortSubject,
                                 InvalidationExpr, ExprChain, Use);
       return;
     }
@@ -883,12 +886,11 @@ private:
                   "this call may move or free what %0 holds"))
         << Container << InvalidationExpr->getSourceRange();
     reportAliasingChain(ExprChain);
-    S.Diag(Use.getLoc(), Custom(DiagnosticIDs::CLASS_NOTE, "%0 is used here"))
-        << Borrow << Use.getRange();
-    S.Diag(IssueLoc,
+    S.Diag(Use.getLoc(),
            Custom(DiagnosticIDs::CLASS_NOTE,
-                  "keep an index instead of a reference, iterator or view, or "
-                  "take it again after the call"));
+                  "%0 is used here; keep an index instead of a reference, "
+                  "iterator or view, or take it again after the call"))
+        << Borrow << Use.getRange();
   }
 
   static unsigned getInvalidationWarnDiag(bool IsFree, UseKind Kind) {
@@ -1023,6 +1025,17 @@ private:
     VD->getNameForDiagnostic(OS, S.getPrintingPolicy(), /*Qualified=*/false);
     OS << "'";
     return Res;
+  }
+
+  // The container by name alone ('v', 'obj.items'), for Safe C++'s shorter
+  // wording; anything else falls back to the full description.
+  std::string getShortSubject(const Expr *E) {
+    const Expr *Inner = ignoreParensAndImpCasts(E);
+    if (const auto *DRE = dyn_cast<DeclRefExpr>(Inner))
+      return "'" + DRE->getDecl()->getNameAsString() + "'";
+    if (const auto *ME = dyn_cast<MemberExpr>(Inner))
+      return "'" + ME->getMemberDecl()->getNameAsString() + "'";
+    return getDiagSubjectDescription(E);
   }
 
   std::string getDiagSubjectDescription(const Expr *E) {
