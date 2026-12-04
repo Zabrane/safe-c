@@ -271,6 +271,10 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "be checked; use a checked function ('snprintf', 'fread', 'strtol'), or "
      "write one wrapper for it that checks its sizes, with the call itself in "
      "'__unsafe'"},
+    {"library-types-note", true,
+     "no types file declares %1; to check its calls, add "
+     "'~/.safe-c/types/%0' that does '#include_next <%0>' and declares %1 "
+     "again with its sizes (docs: Library types)"},
     {"library-unchecked-ncmp", false,
      "%0 is checked only with strings ('__null_terminated'), and this "
      "argument is a buffer; to compare a prefix of a buffer use 'memcmp', "

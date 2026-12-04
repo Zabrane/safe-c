@@ -57,7 +57,9 @@
 #include "clang/Basic/Specifiers.h"
 #include "clang/Basic/SyncScope.h"
 #include "clang/Basic/TargetInfo.h"
-#include "clang/Lex/Lexer.h" // TODO: Extract static functions to fix layering.
+#include "clang/Lex/HeaderSearch.h"
+#include "clang/Lex/Lexer.h"
+#include "clang/Lex/Preprocessor.h" // TODO: Extract static functions to fix layering.
 #include "clang/Sema/Initialization.h"
 #include "clang/Sema/Lookup.h"
 #include "clang/Sema/Ownership.h"
@@ -5305,10 +5307,24 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
         // strncmp's sizes depend on where the terminators are, so a buffer
         // cannot be checked; memcmp is the checked way (usability round 2).
         StringRef N = FD->getIdentifier() ? FD->getName() : StringRef();
+        bool Ncmp = N == "strncmp" || N == "strncasecmp";
         S.SafeCDiag(TheCall->getExprLoc(),
-                    N == "strncmp" || N == "strncasecmp" ? "library-unchecked-ncmp"
-                                                         : "library-unchecked")
+                    Ncmp ? "library-unchecked-ncmp" : "library-unchecked")
             << FD;
+        // How to fix it for good: a types file for the library's header,
+        // named as the program includes it. Otherwise nothing in the error
+        // leads to the types files.
+        SourceManager &SM = S.getSourceManager();
+        SourceLocation DL = SM.getExpansionLoc(FD->getLocation());
+        if (!Ncmp && DL.isValid())
+          if (OptionalFileEntryRef F = SM.getFileEntryRefForID(SM.getFileID(DL))) {
+            OptionalFileEntryRef Main =
+                SM.getFileEntryRefForID(SM.getMainFileID());
+            std::string H =
+                S.getPreprocessor().getHeaderSearchInfo().suggestPathToFileForDiagnostics(
+                    *F, Main ? Main->getName() : StringRef());
+            S.SafeCDiag(DL, "library-types-note") << H << FD;
+          }
         return;
       }
     }
