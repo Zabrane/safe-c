@@ -63,7 +63,7 @@ ninja -C build.noindex clang FileCheck count not split-file   # llvm-lit is in b
 
 `-DCLANG_ENABLE_CIR=ON` is required: without it there is no ownership checker. The first build takes an hour or more; after that,
 a change to `SemaSafeC.cpp` or `SafeCOwnership.cpp` rebuilds in under a minute. macOS (arm64) with Apple's SDK is where everything
-is tested; Linux builds, but glibc's headers have no annotations yet.
+is developed; Linux (glibc) runs the corpus natively in CI, with libc contracts from `clang/lib/Headers/safec-libc.apinotes`.
 
 ## The gates
 
