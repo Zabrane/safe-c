@@ -255,7 +255,11 @@ const shift = (file: string, text: string | undefined) =>
 // ---- 3. verify ----
 type Diag = { key: string; locs: string[]; text: string };
 async function safeCErrors(contents: Map<string, string>): Promise<Diag[]> {
-  const res = await pool(files, f => run([CC, "-fsafe-c", "-fsyntax-only", "-ferror-limit=0", "-fno-color-diagnostics", ...flags, f]));
+  // Ownership is checked on ClangIR only once a file has no other errors,
+  // so fixing bounds uncovers ownership errors that were there all along.
+  // Bounds annotations cannot change ownership: compare without it.
+  const res = await pool(files, f => run([CC, "-fsafe-c", "-mllvm", "-safe-c-ownership=false", "-fsyntax-only",
+    "-ferror-limit=0", "-fno-color-diagnostics", ...flags, f]));
   const diags: Diag[] = [];
   const at = (file: string, line: number) => `${file}:${line - shift(file, contents.get(file))}`;
   for (const r of res) {
