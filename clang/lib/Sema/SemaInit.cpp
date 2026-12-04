@@ -2637,7 +2637,9 @@ void InitListChecker::CheckFlexibleArrayInitCount(InitListExpr *IList) {
   if (!RD || !RD->hasFlexibleArrayMember())
     return;
 
-  assert(IList->getNumInits() > 0);
+  // '= {}' on a union holding such a struct initializes nothing (issue 34).
+  if (IList->getNumInits() == 0)
+    return;
   Expr *InitExpr = IList->getInit(IList->getNumInits() - 1);
   assert(!InitExpr->containsErrors());
   if (!InitExpr->getType()->isArrayType())
@@ -2707,7 +2709,13 @@ void InitListChecker::CheckFlexibleArrayInitCount(InitListExpr *IList) {
         Diag = true;
       }
     }
-  } else {
+  } else if (!SemaRef.getLangOpts().SafeC ||
+             !isa<ImplicitValueInitExpr>(InitExpr)) {
+    // In Safe C only an array that is written needs a count. One left out of
+    // the initializer has no elements (C11 6.7.9p9 ignores it), and without
+    // a count every index into it traps, so nothing unchecked can follow.
+    // This is a system header's struct cmsghdr inside a union (issue 34).
+    // With a count, the branch above still checks that the count is 0.
     SemaRef.Diag(BestSourceLoc,
                  diag::err_bounds_safety_flexible_global_not_counted);
     Diag = true;
