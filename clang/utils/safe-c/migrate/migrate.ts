@@ -1,6 +1,10 @@
 // safec-migrate: add Safe C annotations to C source, from facts ClangIR proves.
 //
 //   bun migrate.ts [--dry-run] [--no-verify] [--cc <clang>] <compile flags> file.c ...
+//   bun migrate.ts [--dry-run] [--no-verify] [--cc <clang>] -p <build dir or compile_commands.json>
+//
+// With -p, every C file in the compilation database is migrated, each with
+// its own flags, run in its own directory.
 //
 // 1. Facts: each file is compiled as plain C with -mllvm -safe-c-infer-bounds
 //    (clang/lib/CIR/FrontendAction/SafeCInferBounds.cpp, which documents the
@@ -25,11 +29,40 @@ const dry = args.includes("--dry-run");
 const verify = !args.includes("--no-verify");
 const ccAt = args.indexOf("--cc");
 const CC = ccAt >= 0 ? args[ccAt + 1] : resolve(import.meta.dir, "../../../../build.noindex/bin/clang");
-const rest = args.filter((a, i) => a !== "--dry-run" && a !== "--no-verify" && a !== "--cc" && !(ccAt >= 0 && i === ccAt + 1));
-const files = rest.filter(a => /\.c$/.test(a)).map(f => resolve(f));
-const flags = rest.filter(a => !/\.c$/.test(a));
+const pAt = args.indexOf("-p");
+const rest = args.filter((a, i) => a !== "--dry-run" && a !== "--no-verify" && a !== "--cc" && a !== "-p" &&
+  !(ccAt >= 0 && i === ccAt + 1) && !(pAt >= 0 && i === pAt + 1));
+// Each file with the flags and directory to compile it in.
+type Unit = { file: string; flags: string[]; dir: string };
+let units: Unit[];
+if (pAt >= 0) {
+  let db = resolve(args[pAt + 1]);
+  if (!db.endsWith(".json")) db += "/compile_commands.json";
+  // A command's own words: drop the compiler, -c, -o <out>, and the source.
+  const words = (c: string) => c.match(/(?:[^\s"']+|"(?:\\.|[^"])*"|'[^']*')+/g)!.map(w => w.replace(/^"(.*)"$/s, "$1").replace(/\\"/g, '"'));
+  units = (JSON.parse(readFileSync(db, "utf8")) as any[]).flatMap(e => {
+    const file = resolve(e.directory, e.file);
+    if (!/\.c$/.test(file)) return [];
+    const argv: string[] = e.arguments ?? words(e.command);
+    const flags: string[] = [];
+    for (let i = 1; i < argv.length; i++) {
+      const a = argv[i];
+      if (a === "-c" || resolve(e.directory, a) === file) continue;
+      if (a === "-o" || a === "-MF" || a === "-MT" || a === "-MQ") { i++; continue; }
+      if (/^-o.|^-M[DMG]?$|^-MMD$|^-MP$/.test(a)) continue;
+      flags.push(a);
+    }
+    return [{ file, flags: [...flags, ...rest], dir: e.directory }];
+  });
+  // One entry per file: the first, as a build may compile a file twice.
+  units = units.filter((u, i) => units.findIndex(v => v.file === u.file) === i);
+} else {
+  const flags = rest.filter(a => !/\.c$/.test(a));
+  units = rest.filter(a => /\.c$/.test(a)).map(f => ({ file: resolve(f), flags, dir: process.cwd() }));
+}
+const files = units.map(u => u.file);
 if (!files.length) {
-  console.error("usage: bun migrate.ts [--dry-run] [--no-verify] [--cc clang] <flags> file.c ...");
+  console.error("usage: bun migrate.ts [--dry-run] [--no-verify] [--cc clang] (<flags> file.c ... | -p <build dir>)");
   process.exit(2);
 }
 
@@ -41,8 +74,8 @@ async function pool<T, R>(xs: T[], f: (x: T) => Promise<R>): Promise<R[]> {
   }));
   return out;
 }
-async function run(argv: string[]) {
-  const p = Bun.spawn(argv, { stdout: "pipe", stderr: "pipe" });
+async function run(argv: string[], cwd = process.cwd()) {
+  const p = Bun.spawn(argv, { stdout: "pipe", stderr: "pipe", cwd });
   const [o, e] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
   return { code: await p.exited, out: o, err: e };
 }
@@ -61,7 +94,7 @@ const fieldPlace = new Map<string, Place>(); // "record field"
 const fint = new Set<string>();
 const fuses = new Map<string, string[][]>(); // "record field" -> bounds of each access
 
-const outs = await pool(files, f => run([CC, "-fsyntax-only", "-mllvm", "-safe-c-infer-bounds", ...flags, f]));
+const outs = await pool(units, u => run([CC, "-fsyntax-only", "-mllvm", "-safe-c-infer-bounds", ...u.flags, u.file], u.dir));
 outs.forEach((p, i) => {
   if (p.code !== 0) {
     console.error(`skipped ${files[i]}: it does not compile as plain C\n${p.err.split("\n").slice(0, 3).join("\n")}`);
@@ -69,7 +102,7 @@ outs.forEach((p, i) => {
   }
   for (const l of p.out.split("\n")) {
     const w = l.split(" ");
-    const at = (s: string) => { const m = /^(.+):(\d+):(\d+)$/.exec(s)!; return { file: resolve(m[1]), line: +m[2], col: +m[3] }; };
+    const at = (s: string) => { const m = /^(.+):(\d+):(\d+)$/.exec(s)!; return { file: resolve(units[i].dir, m[1]), line: +m[2], col: +m[3] }; };
     switch (w[0]) {
       case "safec-param:": {
         const k = `${w[1]} ${w[2]}`;
@@ -258,16 +291,16 @@ async function safeCErrors(contents: Map<string, string>): Promise<Diag[]> {
   // Ownership is checked on ClangIR only once a file has no other errors,
   // so fixing bounds uncovers ownership errors that were there all along.
   // Bounds annotations cannot change ownership: compare without it.
-  const res = await pool(files, f => run([CC, "-fsafe-c", "-mllvm", "-safe-c-ownership=false", "-fsyntax-only",
-    "-ferror-limit=0", "-fno-color-diagnostics", ...flags, f]));
+  const res = await pool(units, u => run([CC, "-fsafe-c", "-mllvm", "-safe-c-ownership=false", "-fsyntax-only",
+    "-ferror-limit=0", "-fno-color-diagnostics", ...u.flags, u.file], u.dir));
   const diags: Diag[] = [];
   const at = (file: string, line: number) => `${file}:${line - shift(file, contents.get(file))}`;
-  for (const r of res) {
+  for (const [ri, r] of res.entries()) {
     let cur: Diag | null = null;
     for (const l of r.err.split("\n")) {
       const m = /^(.+?):(\d+):\d+: (error|note): (.*)$/.exec(l);
       if (!m) continue;
-      const file = resolve(m[1]), loc = at(file, +m[2]);
+      const file = resolve(units[ri].dir, m[1]), loc = at(file, +m[2]);
       if (m[3] === "error") {
         // Types in messages change with the annotations; compare without them.
         const kind = m[4].replace(/'[^']*'/g, "X").replace(/\(aka [^)]*\)/g, "").replace(/\d+/g, "N");

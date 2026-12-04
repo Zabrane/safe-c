@@ -4,6 +4,7 @@ Adds Safe C annotations to unmodified C source, from facts found on ClangIR.
 
 ```
 bun clang/utils/safe-c/migrate/migrate.ts [clang flags] file.c...
+bun clang/utils/safe-c/migrate/migrate.ts -p build/     # compile_commands.json
 ```
 
 It edits the files in place (commit or copy them first) and prints each edit.
@@ -47,13 +48,23 @@ back and the rest solved again (`--no-verify` skips this).
 
 ## Results
 
-| Project | Annotations | Safe C errors | New errors | Plain build |
-|---|---|---|---|---|
-| BearSSL | 203 | 16,949 → 12,741 (−25%) | 0 | unchanged |
-| lua | 3 | 4,477 → 4,467 | 0 | unchanged |
-| zstd | 2 | 6,557 → 6,552 | 0 | unchanged |
-| zlib | 1 | 818 → 817 | 0 | unchanged |
-| lz4, sqlite | 0 | unchanged | 0 | unchanged |
+The 17 projects of the census (`safe-c-notes/census`), whole, unmodified:
+
+| Project | Annotations | Safe C errors | New errors |
+|---|---|---|---|
+| BearSSL | 203 | 16,949 → 12,741 (−25%) | 0 |
+| ffmpeg (libavutil + mov) | 24 | 9,187 → 8,997 (−2%) | 0 |
+| openzl | 48 | 75,819 → 75,787 | 0 |
+| redis (7 files) | 11 | 1,275 → 1,267 | 0 |
+| lua | 3 | 4,477 → 4,467 | 0 |
+| expat | 4 | 2,613 → 2,606 | 0 |
+| zstd | 2 | 6,557 → 6,552 | 0 |
+| sds | 8 | 162 → 158 | 0 |
+| zlib | 1 | 818 → 817 | 0 |
+| inih, parson, stb_image, cmark, libyaml, llhttp, lz4, sqlite | 0 | unchanged | 0 |
+| **All 17** | **304** | **134,243 → 129,778 (−3.3%)** | **0** |
+
+Plain builds: the same files compile with plain clang before and after, in every project.
 
 ## Next
 
