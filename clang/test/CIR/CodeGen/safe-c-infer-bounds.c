@@ -74,3 +74,9 @@ void cp(u32 *a, const u32 *y, int len) { memcpy(a, y + 1, len * 4); }
 
 // Written as an array: it has a size already.
 u32 arr(const u32 x[16]) { return x[0] + x[1]; }
+
+// The field's address handed out: whatever gets it may store any pointer.
+struct tbl { int *v; size_t n; };
+void freep(void *pp);
+// CHECK-DAG: safec-fuse: tbl v bad
+int tsum(struct tbl *t) { int s = 0; for (size_t i = 0; i < t->n; i++) s += t->v[i]; freep(&t->v); return s; }

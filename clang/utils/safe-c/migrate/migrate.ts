@@ -304,8 +304,13 @@ if (verify && !dry) {
     for (const d of fresh) {
       // Behind an error: an annotation at a line it or a note points to, or
       // a field it names.
+      // Or a field the error's own source line uses: a message about '&b->p'
+      // may only name the parameter it is passed to.
+      const [ef, el] = [d.locs[0].slice(0, d.locs[0].lastIndexOf(":")), +d.locs[0].slice(d.locs[0].lastIndexOf(":") + 1)];
+      const src = original.has(ef) ? original.get(ef)!.split("\n")[el - 1] ?? "" : "";
       const hit = done.filter(e => d.locs.includes(`${e.file}:${e.line}`) ||
-        (e.key.startsWith("field ") && new RegExp(`(->|\\.)${e.name}'`).test(d.text)));
+        (e.key.startsWith("field ") && (new RegExp(`(->|\\.)${e.name}'`).test(d.text) ||
+          new RegExp(`(->|\\.)${e.name}\\b`).test(src))));
       for (const e of hit) {
         if (e.key.startsWith("field ")) fblocked.add(e.key.slice(6)); else blocked.add(e.key);
         took++;

@@ -749,6 +749,25 @@ void Consumer::records(ASTContext &Ctx) {
 }
 
 void Consumer::fields(cir::FuncOp F) {
+  // The field's own address taken ('&b->p' to a free function, say): what
+  // receives it may store any pointer there, with no count to match.
+  F.walk([&](cir::GetMemberOp M) {
+    auto PT = mlir::dyn_cast<cir::PointerType>(M.getAddr().getType());
+    auto RT = PT ? mlir::dyn_cast<cir::RecordType>(PT.getPointee()) : nullptr;
+    auto FT = mlir::dyn_cast<cir::PointerType>(M.getType());
+    if (!RT || !RT.getName() || !FT ||
+        !mlir::isa<cir::PointerType>(FT.getPointee()))
+      return;
+    for (mlir::Operation *U : M.getResult().getUsers()) {
+      if (auto L = mlir::dyn_cast<cir::LoadOp>(U); L && L.getAddr() == M)
+        continue;
+      if (auto S = mlir::dyn_cast<cir::StoreOp>(U); S && S.getAddr() == M)
+        continue;
+      llvm::outs() << "safec-fuse: " << RT.getName().getValue() << " "
+                   << M.getName() << " bad\n";
+      return;
+    }
+  });
   F.walk([&](cir::LoadOp L) {
     auto M = L.getAddr().getDefiningOp<cir::GetMemberOp>();
     if (!M || !mlir::isa<cir::PointerType>(L.getType()))
