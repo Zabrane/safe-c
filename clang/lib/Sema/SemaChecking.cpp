@@ -3234,7 +3234,7 @@ Sema::CheckBuiltinFunctionCall(FunctionDecl *FDecl, unsigned BuiltinID,
   // nothing checks. (__builtin_assume and __builtin_unreachable are checked
   // instead: CodeGen traps when the assumption is false or the point is
   // reached, as Rust's assert! and unreachable! panic.)
-  if (getLangOpts().SafeC)
+  if (getLangOpts().SafeC || getLangOpts().SafeCXX)
     switch (BuiltinID) {
     case Builtin::BI__builtin_assume_separate_storage:
       Diag(TheCall->getBeginLoc(), diag::warn_safe_c_escape)
