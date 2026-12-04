@@ -209,21 +209,22 @@ jobs:
           [ $rc = 133 ] || [ $rc = 132 ] || { echo "t01-index.cpp exited $rc, not a bounds trap"; exit 1; }
 
       # clangd and clang-scan-deps as a user gets them: both take the Safe C flags, and clangd
-      # reports a Safe C error (from its own copy of the compiler, so it needs no system clang).
+      # reports a Safe C error. clangd shows the checks made while parsing (bounds, null, strings), not
+      # ownership, which runs on ClangIR in the compiler only.
       - name: Packaged clangd and clang-scan-deps work
         run: |
           D=safe-c-${{ matrix.name }}
           # As safecc does: the macOS SDK comes from SDKROOT.
           if [ "$RUNNER_OS" = macOS ]; then export SDKROOT=$(xcrun --show-sdk-path); fi
           $D/bin/clangd --version | grep -q "Safe C" || { echo 'clangd is not the Safe C build'; exit 1; }
-          mkdir -p cdb && cp clang/utils/safe-c/smoke/move.c cdb/move.c
-          printf '[{"directory":"%s","file":"move.c","arguments":["%s","-fsafe-c","-fsyntax-only","move.c"]}]' \
+          mkdir -p cdb && cp clang/utils/safe-c/smoke/index.c cdb/index.c
+          printf '[{"directory":"%s","file":"index.c","arguments":["%s","-fsafe-c","-fsyntax-only","index.c"]}]' \
             "$PWD/cdb" "$PWD/$D/bin/clang" > cdb/compile_commands.json
-          $D/bin/clangd --check=cdb/move.c --compile-commands-dir=cdb 2>&1 | grep -q "is used after it was passed" ||
+          $D/bin/clangd --check=cdb/index.c --compile-commands-dir=cdb 2>&1 | grep -q "array subscript on single pointer" ||
             { echo 'clangd did not report the Safe C error'; exit 1; }
-          $D/bin/clang-scan-deps -- $D/bin/clang -fsafe-c -c cdb/move.c -o /dev/null > deps.txt ||
+          $D/bin/clang-scan-deps -- $D/bin/clang -fsafe-c -c cdb/index.c -o /dev/null > deps.txt ||
             { echo 'clang-scan-deps rejected -fsafe-c'; exit 1; }
-          grep -q "move.c" deps.txt || { cat deps.txt; echo 'clang-scan-deps gave no dependencies'; exit 1; }
+          grep -q "index.c" deps.txt || { cat deps.txt; echo 'clang-scan-deps gave no dependencies'; exit 1; }
 
       - uses: actions/upload-artifact@v4
         with:
