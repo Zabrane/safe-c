@@ -374,6 +374,7 @@ set(files
 list(APPEND files ptrcheck.h)
 list(APPEND files safec.h)
 list(APPEND files safec-libc.apinotes)
+list(APPEND files safec-libc-darwin.apinotes)
 list(APPEND files bounds_safety_soft_traps.h)
 
 # TO_UPSTREAM(Lifetimebound)

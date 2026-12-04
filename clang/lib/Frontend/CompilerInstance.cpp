@@ -907,10 +907,14 @@ void CompilerInstance::createSema(TranslationUnitKind TUKind,
   // Safe C off Apple: a C library's headers say nothing about sizes, so the
   // contracts Safe C relies on (fgets writes at most n bytes) come from one
   // API notes file keyed by function name, which fits any libc. Apple's SDK
-  // states them itself.
-  if (getLangOpts().SafeC && !getTarget().getTriple().isOSDarwin()) {
+  // states most of them itself; the few it leaves out (the socket calls) are
+  // in a file of their own.
+  if (getLangOpts().SafeC) {
     SmallString<128> P(getHeaderSearchOpts().ResourceDir);
-    llvm::sys::path::append(P, "include", "safec-libc.apinotes");
+    llvm::sys::path::append(P, "include",
+                            getTarget().getTriple().isOSDarwin()
+                                ? "safec-libc-darwin.apinotes"
+                                : "safec-libc.apinotes");
     if (auto F = getFileManager().getOptionalFileRef(P))
       TheSema->APINotes.loadSystemAPINotes(*F);
   }
