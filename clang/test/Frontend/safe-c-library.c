@@ -16,7 +16,7 @@ void bad(int fd) {
   char b[4] = {0}; // expected-note {{'b' declared here}}
   send(fd, b, 5000, 0); // expected-error {{with size value of 5000 always fails}}
   struct in_addr a;
-  inet_pton(AF_INET6, "1:2::3", &a); // expected-error {{nothing says how much memory 'inet_pton' accesses}}
+  inet_pton(AF_INET6, "1:2::3", &a); // expected-error {{nothing says how much memory 'inet_pton' accesses}} expected-note@*:* {{add '~/.safe-c/types/arpa/inet.h' that does '#include_next <arpa/inet.h>'}}
   setvbuf(stdout, b, _IOFBF, 4);     // expected-error {{'setvbuf' keeps the buffer it is given}}
   setenv("A", "b", 1);               // expected-error {{'setenv' may free what 'getenv' returned}}
 }

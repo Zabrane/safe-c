@@ -52,6 +52,12 @@ the library's own struct takes them. This is accepted in any C version, C89 to C
 header, so the program itself stays plain C. Then `inflate` can be called from checked code: setting `avail_in`
 without `next_in` does not compile, and reading past `avail_out` stops at run time.
 
+## Libraries with a types file
+
+Shipped in [safe-c-types](../safe-c-types) and used without any setup: `bzlib.h`, `curl/curl.h`, `curses.h`, `event2/buffer.h`, `event2/event.h`, `expat.h`, `freetype/freetype.h`, `jpeglib.h`, `libavcodec/avcodec.h`, `libavcodec/packet.h`, `libavformat/avformat.h`, `libavutil/frame.h`, `lz4.h`, `ncurses.h`, `openssl/bio.h`, `openssl/err.h`, `openssl/evp.h`, `openssl/rand.h`, `openssl/ssl.h`, `pcre2.h`, `png.h`, `SDL.h`, `SDL2/SDL.h`, `sqlite3.h`, `uv.h`, `webp/decode.h`, `webp/encode.h`, `webp/types.h`, `yaml.h`, `zlib.h`, `zstd.h`.
+
+A call into a library not listed here is an error that names the types file to add (`~/.safe-c/types/<header>`).
+
 ## Where safecc looks
 
 1. `~/.safe-c/types/`: your own, searched first, so it can add a library or replace a bundled file.
