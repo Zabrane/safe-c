@@ -10,8 +10,9 @@ LOG=$(mktemp -d); fails=0
 
 # name | command. Each command's last line of output is shown; its exit status decides pass or fail.
 GATES=(
-  "lit|$B/bin/llvm-lit -s clang/test/*/safe-c-* clang/test/Sema/LifetimeSafety clang/test/BoundsSafety"
-  "headers|cmp clang/lib/Headers/safec.h safe-c-std/safec.h && echo 'safec.h: both copies identical'"
+  # Every Safe C / Safe C++ test at any depth (CIR/CodeGen, SemaCXX, Headers too), not one level of safe-c-*.
+  "lit|$B/bin/llvm-lit -s \$(find clang/test -path '*/Inputs' -prune -o -type f \\( -name 'safe-c-*' -o -name 'safe-cxx-*' -o -name 'safec.*' \\) -print | grep -v '/LifetimeSafety/\\|/BoundsSafety/') clang/test/Sema/LifetimeSafety clang/test/BoundsSafety"
+  "headers|cmp clang/lib/Headers/safec.h safe-c-std/safec.h && echo 'safec.h: both copies identical' && bun clang/utils/safe-c/libc/apinotes-sync.ts"
   "libc|bash clang/utils/safe-c/libc/check.sh"
   "misuse|bash safe-c-std/misuse/check.sh"
   "docs|bun clang/utils/safe-c/gen-readme.ts --check && bun clang/utils/safe-c/docs-check.ts"
@@ -33,6 +34,7 @@ GATES=(
   "races|bash clang/utils/safe-c/races/check.sh"
   "std|bash safe-c-std/tests/run.sh"
   "everyday|bash clang/utils/safe-c/everyday/check.sh"
+  "migrate|bash clang/utils/safe-c/migrate/check.sh"
   "lean|bash safe-c-lean/check.sh"
   # Safe C++: every bad/ program rejected, good/ compiles, trap/ builds and traps.
   "cxx|CXX=$B/bin/clang++ bash clang/utils/safe-cxx/spike/run.sh"
