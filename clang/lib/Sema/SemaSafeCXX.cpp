@@ -3370,8 +3370,12 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
     // The library assigns, swaps and compares an object with itself
     // (swap_ranges of a range with itself): code it calls that way cannot
     // assume two parameters are different objects.
+    // An '__unsafe' one in a [[gsl::Owner]] class is the class's own storage
+    // code; its author answers for self-assignment, as for the rest of it.
     if (const auto *MD = dyn_cast<CXXMethodDecl>(FD);
         MD && MD->isUserProvided() &&
+        !(lifetimes::isSafeCXXOwnerClass(MD->getParent()) &&
+          isSuppressed(MD)) &&
         (MD->isCopyAssignmentOperator() || MD->isMoveAssignmentOperator() ||
          (MD->getOverloadedOperator() == OO_Equal &&
           (MD->isTemplated() || MD->getPrimaryTemplate()))))

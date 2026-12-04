@@ -21,7 +21,9 @@ class CXXRecordDecl;
 class Decl;
 class Expr;
 class FieldDecl;
+class FunctionDecl;
 class Sema;
+class SourceLocation;
 class VarDecl;
 
 /// A Safe C++ error. These leave the AST valid, so the analyses keep running
