@@ -535,8 +535,7 @@ const SafeCDiagInfo SafeCDiagTable[] = {
 };
 } // namespace
 
-Sema::SemaDiagnosticBuilder Sema::SafeCDiag(SourceLocation Loc,
-                                            StringRef Key) {
+static const SafeCDiagInfo &safeCDiagInfo(StringRef Key) {
   static const llvm::StringMap<const SafeCDiagInfo *> Table = [] {
     llvm::StringMap<const SafeCDiagInfo *> M;
     for (const SafeCDiagInfo &D : SafeCDiagTable)
@@ -545,7 +544,23 @@ Sema::SemaDiagnosticBuilder Sema::SafeCDiag(SourceLocation Loc,
   }();
   auto It = Table.find(Key);
   assert(It != Table.end() && "unknown Safe C diagnostic key");
-  const SafeCDiagInfo &D = *It->second;
+  return *It->second;
+}
+
+// An error '__unsafe' does not lift: the code is not valid at all, and code
+// generation must not see it (issue 31: _Take of an int in an '__unsafe'
+// function crashed CIRGen).
+static Sema::SemaDiagnosticBuilder safeCHardError(Sema &S, SourceLocation Loc,
+                                                  StringRef Key) {
+  DiagnosticIDs &IDs = *S.getDiagnostics().getDiagnosticIDs();
+  return S.Diag(Loc, IDs.getCustomDiagID(DiagnosticIDs::CustomDiagDesc(
+                         diag::Severity::Error, safeCDiagInfo(Key).Text,
+                         DiagnosticIDs::CLASS_ERROR)));
+}
+
+Sema::SemaDiagnosticBuilder Sema::SafeCDiag(SourceLocation Loc,
+                                            StringRef Key) {
+  const SafeCDiagInfo &D = safeCDiagInfo(Key);
   DiagnosticIDs &IDs = *getDiagnostics().getDiagnosticIDs();
   if (D.IsNote)
     return Diag(Loc, IDs.getCustomDiagID(DiagnosticIDs::CustomDiagDesc(
@@ -2726,14 +2741,15 @@ bool clang::checkSafeCTakeBuiltin(Sema &S, CallExpr *TheCall) {
   QualType T = Arg->getType();
   if (!T->isPointerType() ||
       Arg->isModifiableLvalue(S.Context) != Expr::MLV_Valid) {
-    S.SafeCDiag(Arg->getExprLoc(), "take-operand");
+    safeCHardError(S, Arg->getExprLoc(), "take-operand");
     return true;
   }
   // Taking leaves null behind, so the place must allow it.
   if (T->getNullability() != NullabilityKind::Nullable &&
       S.getLangOpts().NullabilitySafety) {
     const ValueDecl *D = namedStorage(Arg);
-    S.SafeCDiag(Arg->getExprLoc(), "take-nonnull") << (D ? D->getName() : "");
+    safeCHardError(S, Arg->getExprLoc(), "take-nonnull")
+        << (D ? D->getName() : "");
     return true;
   }
   // The result is a plain pointer: a count field belongs to the struct, so
