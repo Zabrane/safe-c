@@ -213,8 +213,15 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/safe-c-v')
         env:
           GH_TOKEN: ${{ github.token }}
+        # Notes: safe-c-docs/releases/<tag>.md (what changed, for users), how to install, then GitHub's list of the pull
+        # requests merged since the previous release. Whichever platform finishes first creates the release.
         run: |
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
-            gh release create "$GITHUB_REF_NAME" --prerelease --title "Safe C $GITHUB_REF_NAME" \
-              --notes "Prebuilt Safe C and Safe C++ compiler. Unpack and run bin/safecc (C) or bin/safec++ (C++), or install with: brew install safe-c-project/tap/safe-c"
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            { cat "safe-c-docs/releases/$GITHUB_REF_NAME.md" 2>/dev/null
+              printf '\n## Install\n\n`brew install safe-c-project/tap/safe-c`, or unpack a package below and run `bin/safecc` (C) or `bin/safec++` (C++).\n\n'
+              gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$GITHUB_REF_NAME" -q .body || true
+            } > notes.md
+            gh release create "$GITHUB_REF_NAME" --prerelease --title "Safe C $GITHUB_REF_NAME" --notes-file notes.md ||
+              gh release view "$GITHUB_REF_NAME" >/dev/null
+          fi
           gh release upload "$GITHUB_REF_NAME" safe-c-${{ matrix.name }}.tar.gz --clobber
