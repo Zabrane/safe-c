@@ -3787,15 +3787,18 @@ bool clang::SafeCXXIsUnsafeFunction(const Decl *D) { return isSuppressed(D); }
 // instantiation was given, however it was reached.
 void clang::SafeCXXCheckStdLib(Sema &S) {
   // -fsafe-cxx predefines libc++'s hardening macros; libstdc++ and MSVC's STL
-  // ignore them, so v[i] would compile with no bounds check. Any written
-  // declaration in std (a standard header was included) needs libc++.
-  // (The compiler declares std itself for operator new; that one is implicit.)
+  // ignore them, so v[i] would compile with no bounds check. A std declared in
+  // a system header means a standard library was included, and it must be
+  // libc++. (The compiler declares std itself for operator new, and tests
+  // write their own small std; neither is a standard library.)
   NamespaceDecl *Std = S.getStdNamespace();
   if (!Std)
     return;
+  const SourceManager &SM = S.getSourceManager();
   const NamespaceDecl *Written = nullptr;
   for (const NamespaceDecl *N : Std->redecls())
-    if (!N->isImplicit() && N->getLocation().isValid()) {
+    if (!N->isImplicit() && N->getLocation().isValid() &&
+        SM.isInSystemHeader(N->getLocation())) {
       Written = N;
       break;
     }
