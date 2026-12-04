@@ -3656,9 +3656,9 @@ RValue CodeGenFunction::EmitBuiltinExpr(const GlobalDecl GD, unsigned BuiltinID,
       return RValue::get(nullptr);
 
     Value *ArgValue = EmitCheckedArgForAssume(E->getArg(0));
-    // Safe C: a false assumption traps instead of being undefined behavior.
-    // The trap still lets later code rely on the condition.
-    if (getLangOpts().SafeC) {
+    // Safe C and Safe C++: a false assumption traps instead of being
+    // undefined behavior. The trap still lets later code rely on the condition.
+    if (getLangOpts().SafeC || getLangOpts().SafeCXX) {
       EmitTrapCheck(ArgValue, SanitizerHandler::BuiltinUnreachable);
       return RValue::get(nullptr);
     }
@@ -4221,9 +4221,9 @@ RValue CodeGenFunction::EmitBuiltinExpr(const GlobalDecl GD, unsigned BuiltinID,
     EmitTrapCall(Intrinsic::debugtrap);
     return RValue::get(nullptr);
   case Builtin::BI__builtin_unreachable: {
-    // Safe C: reaching it traps (Rust's unreachable!) instead of being
-    // undefined behavior.
-    if (getLangOpts().SafeC)
+    // Safe C and Safe C++: reaching it traps (Rust's unreachable!) instead of
+    // being undefined behavior.
+    if (getLangOpts().SafeC || getLangOpts().SafeCXX)
       EmitTrapCheck(Builder.getFalse(), SanitizerHandler::BuiltinUnreachable);
     else
       EmitUnreachable(E->getExprLoc());
