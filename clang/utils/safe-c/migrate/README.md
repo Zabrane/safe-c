@@ -12,34 +12,51 @@ The annotated code still builds with gcc and plain clang: a 3-line
 
 ## What it infers today
 
-`__counted_by(N)` on a pointer parameter that is only indexed by constants
-(`p[0] | p[1] << 8 | p[2] << 16 | p[3] << 24` gives `__counted_by(4)`), and on
-every parameter that passes it on unchanged, across files.
+`__counted_by(N)` on a pointer parameter or struct field when every element
+access is proven below one bound:
 
-A parameter is left alone when:
+- a constant: `p[0] | p[1] << 8 | p[2] << 16 | p[3] << 24` gives 4, and
+  `for (i = 0; i < 16; i++) p[i]` gives 16;
+- an integer parameter never assigned: `for (i = 0; i < n; i++) p[i]` gives
+  `__counted_by(n)`;
+- for a field, a sibling field: `for (i = 0; i < b->len; i++) b->p[i]` gives
+  `unsigned char *__counted_by(len) p;`.
 
-- its function is used as a pointer (its type must not change);
-- it is passed to code outside the files given (how much that reads is unknown);
-- it is declared as an array (`U32 x[16]`), which has a size already;
-- some call cannot pass that many elements. A call passing a smaller array is
-  printed as `possible bug:`.
+Proofs come from loop conditions, if/else branches, `&&`, and an earlier
+`if (...) return/break/continue`, with nothing between the check and the
+access storing to what the check read. `i + 1 < n` bounds `p[i]` and
+`p[i + 1]`. Counts are carried up through callers (`f(q, m)` calling
+`sum(p, n)` gives `q` the count `m`), across files.
+
+Left alone: functions used as pointers, parameters passed to code outside the
+given files, parameters declared as arrays, pointers that are offset and kept,
+and any count a call cannot meet. A call passing a smaller array than a
+constant index the callee uses is printed as `possible bug:`.
+
+Every result is checked by the compiler: all files are compiled under
+`-fsafe-c` before and after, and an annotation behind any new error is taken
+back and the rest solved again (`--no-verify` skips this).
 
 ## How it works
 
 1. `clang -fsyntax-only -mllvm -safe-c-infer-bounds` builds ClangIR for the
    plain C file and prints facts (`SafeCInferBounds.cpp`; the format is
    documented at the top of that file).
-2. `migrate.ts` solves the facts across all files and writes the annotations.
+2. `migrate.ts` solves the facts across all files, writes the annotations,
+   and runs the compiler check.
 
 ## Results
 
 | Project | Annotations | Safe C errors | New errors | Plain build |
 |---|---|---|---|---|
-| BearSSL | 131 | 16,949 → 12,920 | 0 | unchanged |
+| BearSSL | 203 | 16,949 → 12,741 (−25%) | 0 | unchanged |
 | lua | 3 | 4,477 → 4,467 | 0 | unchanged |
-| zlib, lz4, zstd, sqlite | 0 | unchanged | 0 | unchanged |
+| zstd | 2 | 6,557 → 6,552 | 0 | unchanged |
+| zlib | 1 | 818 → 817 | 0 | unchanged |
+| lz4, sqlite | 0 | unchanged | 0 | unchanged |
 
 ## Next
 
-Pointer with its length beside it (`p` with `n`, `b->p` with `b->len`), range
-analysis for computed indexes, struct fields.
+Pointer walks: most remaining errors in lz4, zstd and sqlite are pointer
+arithmetic (`ip++`, `ip + n`, `while (ip < iend)`), not indexing. A
+parameter whose end is computed as `p + n` is a buffer of n elements.

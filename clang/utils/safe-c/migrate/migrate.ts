@@ -1,151 +1,326 @@
 // safec-migrate: add Safe C annotations to C source, from facts ClangIR proves.
 //
-//   bun migrate.ts [--dry-run] [--cc <clang>] <compile flags> file.c ...
+//   bun migrate.ts [--dry-run] [--no-verify] [--cc <clang>] <compile flags> file.c ...
 //
-// Each file is compiled as plain C with -mllvm -safe-c-infer-bounds
-// (clang/lib/CIR/FrontendAction/SafeCInferBounds.cpp), which prints one
-// 'safec-infer:' line per declaration to annotate. The edits are applied in
-// place (run it on a clean git tree and review the diff), and every edited
-// file gets a fallback so that other compilers see nothing:
-//   #ifndef __counted_by / #define __counted_by(N) / #endif
-// Under -fsafe-c, safec.h is included first and defines the real one.
+// 1. Facts: each file is compiled as plain C with -mllvm -safe-c-infer-bounds
+//    (clang/lib/CIR/FrontendAction/SafeCInferBounds.cpp, which documents the
+//    lines it prints).
+// 2. Solve: pick a count for each pointer parameter and field, carry it
+//    through calls, and leave alone any a call cannot satisfy.
+// 3. Verify: compile every file under -fsafe-c before and after. An
+//    annotation behind a new error is taken back and the rest solved again,
+//    so the result adds no errors. (--no-verify skips this.)
+//
+// The edits are applied in place (run it on a clean tree and review the
+// diff), and every edited file gets a fallback so other compilers see
+// nothing: #ifndef __counted_by / #define __counted_by(N) / #endif. Under
+// -fsafe-c, safec.h is included first and defines the real one.
 import { readFileSync, writeFileSync } from "fs";
 import { resolve } from "path";
+import { cpus } from "os";
 
 // bun drops a bare "--", so options are told apart by name, not position.
 const args = process.argv.slice(2).filter(a => a !== "--");
 const dry = args.includes("--dry-run");
+const verify = !args.includes("--no-verify");
 const ccAt = args.indexOf("--cc");
 const CC = ccAt >= 0 ? args[ccAt + 1] : resolve(import.meta.dir, "../../../../build.noindex/bin/clang");
-const rest = args.filter((a, i) => a !== "--dry-run" && a !== "--cc" && !(ccAt >= 0 && i === ccAt + 1));
-const files = rest.filter(a => /\.c$/.test(a));
+const rest = args.filter((a, i) => a !== "--dry-run" && a !== "--no-verify" && a !== "--cc" && !(ccAt >= 0 && i === ccAt + 1));
+const files = rest.filter(a => /\.c$/.test(a)).map(f => resolve(f));
 const flags = rest.filter(a => !/\.c$/.test(a));
 if (!files.length) {
-  console.error("usage: bun migrate.ts [--dry-run] [--cc clang] <flags> file.c ...");
+  console.error("usage: bun migrate.ts [--dry-run] [--no-verify] [--cc clang] <flags> file.c ...");
   process.exit(2);
 }
 
-// Lines from SafeCInferBounds.cpp; see its header for what each means.
-const PARAM = /^safec-param: (\S+) (\d+) (.+):(\d+):(\d+) (\S+)$/;
-const NEED = /^safec-need: (\S+) (\d+) (\d+)$/;
-const PASS = /^safec-pass: (\S+) (\d+) (\S+) (\d+)$/;
-const ADDR = /^safec-address-taken: (\S+)$/;
-const DEFINED = /^safec-defined: (\S+)$/;
+async function pool<T, R>(xs: T[], f: (x: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array(xs.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(cpus().length, xs.length) }, async () => {
+    while (next < xs.length) { const i = next++; out[i] = await f(xs[i]); }
+  }));
+  return out;
+}
+async function run(argv: string[]) {
+  const p = Bun.spawn(argv, { stdout: "pipe", stderr: "pipe" });
+  const [o, e] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
+  return { code: await p.exited, out: o, err: e };
+}
+
+// ---- 1. facts ----
+type Place = { file: string; line: number; col: number; name: string; names: string[] };
+const places = new Map<string, Map<string, Place>>(); // "fn i" -> each declaration
+const ownConst = new Map<string, number>();
+const exact = new Set<string>(); // ownConst is an index actually used
+const ownParams = new Map<string, Set<number>>();
 const defined = new Set<string>();
-const ARG = /^safec-arg: (\S+) (\d+) (param (\S+) (\d+)|local|array (\d+)|other) (\S+)$/;
-type Arg = { kind: "param" | "local" | "array" | "other"; caller?: string; n?: number; at: string };
-const callArgs = new Map<string, Arg[]>(); // callee "fn j" -> what each call passes
-type Place = { file: string; line: number; col: number; name: string };
-const places = new Map<string, Map<string, Place>>(); // "fn i" -> places
-const need = new Map<string, number>();
-const passes: [string, string][] = []; // [caller "fn i", callee "fn j"]
 const addressTaken = new Set<string>();
+type Call = { caller: string; callee: string; at: string; toks: string[] };
+const calls: Call[] = [];
+const fieldPlace = new Map<string, Place>(); // "record field"
+const fint = new Set<string>();
+const fuses = new Map<string, string[][]>(); // "record field" -> bounds of each access
 
-for (const f of files) {
-  const p = Bun.spawnSync([CC, "-fsyntax-only", "-mllvm", "-safe-c-infer-bounds", ...flags, f]);
-  if (p.exitCode !== 0) {
-    console.error(`skipped ${f}: it does not compile as plain C\n${p.stderr.toString().split("\n").slice(0, 3).join("\n")}`);
-    continue;
+const outs = await pool(files, f => run([CC, "-fsyntax-only", "-mllvm", "-safe-c-infer-bounds", ...flags, f]));
+outs.forEach((p, i) => {
+  if (p.code !== 0) {
+    console.error(`skipped ${files[i]}: it does not compile as plain C\n${p.err.split("\n").slice(0, 3).join("\n")}`);
+    return;
   }
-  for (const l of p.stdout.toString().split("\n")) {
-    let m;
-    if ((m = PARAM.exec(l))) {
-      const k = `${m[1]} ${m[2]}`;
-      const pl = { file: resolve(m[3]), line: +m[4], col: +m[5], name: m[6] };
-      if (!places.has(k)) places.set(k, new Map());
-      places.get(k)!.set(`${pl.file}:${pl.line}:${pl.col}`, pl);
-    } else if ((m = NEED.exec(l))) {
-      const k = `${m[1]} ${m[2]}`;
-      need.set(k, Math.max(need.get(k) ?? 0, +m[3]));
-    } else if ((m = PASS.exec(l))) {
-      passes.push([`${m[1]} ${m[2]}`, `${m[3]} ${m[4]}`]);
-    } else if ((m = DEFINED.exec(l))) {
-      defined.add(m[1]);
-    } else if ((m = ADDR.exec(l))) {
-      addressTaken.add(m[1]);
-    } else if ((m = ARG.exec(l))) {
-      const k = `${m[1]} ${m[2]}`;
-      const a: Arg = m[4] ? { kind: "param", caller: `${m[4]} ${m[5]}`, at: m[7] }
-        : m[6] ? { kind: "array", n: +m[6], at: m[7] }
-        : { kind: m[3] as "local" | "other", at: m[7] };
-      callArgs.set(k, [...(callArgs.get(k) ?? []), a]);
+  for (const l of p.out.split("\n")) {
+    const w = l.split(" ");
+    const at = (s: string) => { const m = /^(.+):(\d+):(\d+)$/.exec(s)!; return { file: resolve(m[1]), line: +m[2], col: +m[3] }; };
+    switch (w[0]) {
+      case "safec-param:": {
+        const k = `${w[1]} ${w[2]}`;
+        const pl = { ...at(w[3]), name: w[4], names: (w[5] ?? "").split(",") };
+        if (!places.has(k)) places.set(k, new Map());
+        places.get(k)!.set(`${pl.file}:${pl.line}:${pl.col}`, pl);
+        break;
+      }
+      case "safec-need:": {
+        const k = `${w[1]} ${w[2]}`;
+        if (+w[3] > (ownConst.get(k) ?? 0)) { ownConst.set(k, +w[3]); if (w[4] === "exact") exact.add(k); else exact.delete(k); }
+        break;
+      }
+      case "safec-needp:": {
+        const k = `${w[1]} ${w[2]}`;
+        if (!ownParams.has(k)) ownParams.set(k, new Set());
+        ownParams.get(k)!.add(+w[3]);
+        break;
+      }
+      case "safec-call:": calls.push({ caller: w[1], callee: w[2], at: w[3], toks: w.slice(4) }); break;
+      case "safec-defined:": defined.add(w[1]); break;
+      case "safec-address-taken:": addressTaken.add(w[1]); break;
+      case "safec-field:": fieldPlace.set(`${w[1]} ${w[2]}`, { ...at(w[3]), name: w[2], names: [] }); break;
+      case "safec-fint:": fint.add(`${w[1]} ${w[2]}`); break;
+      case "safec-fuse:": {
+        const k = `${w[1]} ${w[2]}`;
+        fuses.set(k, [...(fuses.get(k) ?? []), w.slice(3)]);
+        break;
+      }
     }
   }
-}
+});
 
-// A parameter is annotated if it has places to write to, its function's
-// type may change, and every call can pass that many elements. Passing one on
-// to an annotated parameter needs at least that count, so needs flow from
-// callees to callers; a parameter some call cannot satisfy is blocked, which
-// can block others, so both repeat until nothing changes.
-const own = new Map(need);
-const blocked = new Set<string>();
+// ---- 2. solve ----
+type Count = { c: number } | { p: number };
 const fnOf = (k: string) => k.slice(0, k.lastIndexOf(" "));
-const writable = (k: string) => places.has(k) && !addressTaken.has(fnOf(k)) && !blocked.has(k);
-const tooSmall = new Map<string, string>(); // possible bugs, by call site
-// Passed to a function outside the project: how much it reads is unknown.
-for (const [caller, callee] of passes) if (!defined.has(fnOf(callee))) blocked.add(caller);
-for (;;) {
-  need.clear();
-  for (const [k, n] of own) if (writable(k)) need.set(k, n);
-  for (let changed = true; changed; ) {
-    changed = false;
-    for (const [caller, callee] of passes) {
-      const n = need.get(callee) ?? 0;
-      if (!writable(caller) || n <= (need.get(caller) ?? 0)) continue;
-      need.set(caller, n);
-      changed = true;
-    }
-  }
-  let grew = false;
-  for (const [k, n] of need) {
-    if (n < 2) continue;
-    for (const a of callArgs.get(k) ?? []) {
-      const ok = a.kind === "local" ||
-        (a.kind === "param" && writable(a.caller!) && (need.get(a.caller!) ?? 0) >= n) ||
-        (a.kind === "array" && a.n! >= n);
-      if (a.kind === "array" && a.n! < n)
-        tooSmall.set(a.at, `${fnOf(k)} indexes its parameter up to ${n - 1}, but is passed an array of ${a.n}`);
-      if (!ok) { blocked.add(k); grew = true; break; }
-    }
-  }
-  if (!grew) break;
-}
-for (const [at, why] of tooSmall) console.log(`possible bug: ${at}: ${why.replace(/^\S*#/, "")}`);
-if (blocked.size) console.log(`${blocked.size} parameters left alone: a call cannot pass enough elements`);
+const short = (fn: string) => fn.slice(fn.indexOf("#") + 1);
+const sameCount = (a: Count, b: Count) => ("c" in a && "c" in b) ? a.c === b.c : ("p" in a && "p" in b) && a.p === b.p;
 
-type Edit = Place & { fn: string; text: string };
-const edits: Edit[] = [];
-let skippedAddr = 0;
-for (const [k, n] of need) {
-  // Index 0 alone is what an unannotated pointer already allows.
-  if (n < 2 || !places.has(k)) continue;
-  if (!writable(k)) { if (addressTaken.has(fnOf(k))) skippedAddr++; continue; }
-  for (const pl of places.get(k)!.values()) edits.push({ ...pl, fn: k.slice(0, k.lastIndexOf(" ")), text: `__counted_by(${n})` });
+function solve(blocked: Set<string>, fblocked: Set<string>) {
+  const writable = (k: string) => places.has(k) && !addressTaken.has(fnOf(k)) && !blocked.has(k);
+  const bugs = new Map<string, string>();
+  for (;;) {
+    const count = new Map<string, Count>();
+    for (const k of places.keys()) {
+      if (!writable(k)) continue;
+      const c = ownConst.get(k), ps = ownParams.get(k);
+      // A constant is checked at compile time at every call; prefer it.
+      if (c !== undefined && c > 0) count.set(k, { c });
+      else if (ps?.size) count.set(k, { p: Math.min(...ps) });
+    }
+    const block = (k: string) => { blocked.add(k); count.delete(k); };
+    // Merge what a parameter must have; a clash leaves it alone.
+    const want = (k: string, w: Count) => {
+      const cur = count.get(k);
+      if (!cur) { count.set(k, w); return true; }
+      if (sameCount(cur, w)) return false;
+      if ("c" in cur && "c" in w) { if (w.c > cur.c) { count.set(k, w); return true; } return false; }
+      block(k);
+      return true;
+    };
+    // Counts flow from callee to caller: a parameter passed on as one that
+    // is counted needs that count, in the caller's own terms.
+    for (let changed = true; changed;) {
+      changed = false;
+      for (const call of calls)
+        call.toks.forEach((t, j) => {
+          const m = /^P(\d+)$/.exec(t);
+          if (!m) return;
+          const ck = `${call.caller} ${m[1]}`, cc = `${call.callee} ${j}`;
+          if (!writable(ck)) return;
+          if (!defined.has(call.callee)) { block(ck); changed = true; return; }
+          const X = writable(cc) ? count.get(cc) : undefined;
+          if (!X) {
+            // A count that may be 0 cannot become a single pointer.
+            if (count.get(ck) && "p" in count.get(ck)!) { block(ck); changed = true; }
+            return;
+          }
+          if ("c" in X) { changed = want(ck, X) || changed; return; }
+          const a = call.toks[X.p];
+          const pm = /^p(\d+)$/.exec(a ?? ""), cm = /^c(-?\d+)$/.exec(a ?? "");
+          if (pm) changed = want(ck, { p: +pm[1] }) || changed;
+          else if (cm && +cm[1] > 0) changed = want(ck, { c: +cm[1] }) || changed;
+          else { block(ck); changed = true; }
+        });
+    }
+    // Every call must be able to pass that many elements.
+    let grew = false;
+    for (const [k, X] of count) {
+      if ("c" in X && X.c < 2) continue;
+      const fn = fnOf(k), i = +k.slice(k.lastIndexOf(" ") + 1);
+      for (const call of calls) {
+        if (call.callee !== fn) continue;
+        const t = call.toks[i] ?? "-";
+        let ok = false;
+        const need = "c" in X ? X.c : (/^c(\d+)$/.exec(call.toks[X.p] ?? "")?.[1] ?? null);
+        if (/^P(\d+)$/.test(t)) {
+          const Y = count.get(`${call.caller} ${t.slice(1)}`);
+          if (Y && "c" in X) ok = "c" in Y && Y.c >= X.c;
+          else if (Y && "p" in X) {
+            const a = call.toks[X.p] ?? "";
+            ok = /^p\d+$/.test(a) ? ("p" in Y && Y.p === +a.slice(1)) : (/^c\d+$/.test(a) && "c" in Y && Y.c >= +a.slice(1));
+          }
+        } else if (/^a(\d+)$/.test(t)) {
+          const n = +t.slice(1);
+          ok = need === null || n >= +need;
+          // Only an index the code actually uses is evidence of a bug.
+          if (!ok && "c" in X && exact.has(k) && ownConst.get(k) === X.c)
+            bugs.set(call.at, `${short(fn)} reads its parameter at index ${X.c - 1}, but is passed an array of ${n}`);
+        } else if (t === "l") ok = true;
+        if (!ok) { block(k); grew = true; break; }
+      }
+    }
+    // A count names a parameter: every declaration must name it too.
+    for (const [k, X] of count)
+      if ("p" in X && [...places.get(k)!.values()].some(pl => !pl.names[X.p] || pl.names[X.p] === "_")) { block(k); grew = true; }
+    if (grew) continue;
+
+    // Fields: every access bounded by one sibling field (or one constant),
+    // and the pointer never used any other way.
+    const fcount = new Map<string, Count | string>();
+    for (const [k, uses] of fuses) {
+      if (!fieldPlace.has(k) || fblocked.has(k) || uses.some(u => u.includes("bad"))) continue;
+      const rec = k.slice(0, k.indexOf(" "));
+      const common = uses.map(u => new Set(u.filter(b => b[0] === "f" && fint.has(`${rec} ${b.slice(1)}`)).map(b => b.slice(1))))
+        .reduce((a, b) => new Set([...a].filter(x => b.has(x))));
+      if (common.size) { fcount.set(k, [...common][0]); continue; }
+      const cs = uses.map(u => u.find(b => b[0] === "c"));
+      if (cs.every(Boolean)) {
+        const c = Math.max(...cs.map(b => +b!.slice(1)));
+        if (c >= 2) fcount.set(k, { c });
+      }
+    }
+    return { count, fcount, bugs, writable };
+  }
 }
-if (skippedAddr) console.log(`${skippedAddr} parameters left alone: their function is used as a pointer`);
-const byFile = new Map<string, Edit[]>();
-for (const e of edits) byFile.set(e.file, [...(byFile.get(e.file) ?? []), e]);
+
+// ---- edits ----
+type Edit = { file: string; line: number; col: number; name: string; text: string; key: string; what: string };
+function editsOf(s: ReturnType<typeof solve>): Edit[] {
+  const es: Edit[] = [];
+  for (const [k, X] of s.count) {
+    if ("c" in X && X.c < 2) continue;
+    for (const pl of places.get(k)!.values())
+      es.push({ ...pl, key: k, what: `${short(fnOf(k))}(${pl.name})`, text: `__counted_by(${"c" in X ? X.c : pl.names[X.p]})` });
+  }
+  for (const [k, X] of s.fcount) {
+    const pl = fieldPlace.get(k)!;
+    es.push({ ...pl, key: "field " + k, what: k.replace(" ", "."), text: `__counted_by(${typeof X === "string" ? X : "c" in X ? X.c : "?"})` });
+  }
+  return es;
+}
 
 const GUARD = "#ifndef __counted_by\n#define __counted_by(N)\n#endif\n";
-let n = 0;
-for (const [file, es] of byFile) {
-  const lines = readFileSync(file, "utf8").split("\n");
-  // Right to left, so earlier columns on the same line stay valid.
-  es.sort((a, b) => b.line - a.line || b.col - a.col);
-  for (const e of es) {
-    const L = lines[e.line - 1];
-    // The column is in bytes; the name must be there, or the file changed.
-    if (L.slice(e.col - 1, e.col - 1 + e.name.length) !== e.name) {
-      console.error(`${file}:${e.line}:${e.col}: '${e.name}' not found there, skipped`);
-      continue;
+const original = new Map<string, string>();
+const read = (f: string) => { if (!original.has(f)) original.set(f, readFileSync(f, "utf8")); return original.get(f)!; };
+function render(es: Edit[]) {
+  const byFile = new Map<string, Edit[]>();
+  for (const e of es) byFile.set(e.file, [...(byFile.get(e.file) ?? []), e]);
+  const out = new Map<string, string>();
+  const done: Edit[] = [];
+  for (const [file, fes] of byFile) {
+    const lines = read(file).split("\n");
+    // Right to left, so earlier columns on the same line stay valid.
+    fes.sort((a, b) => b.line - a.line || b.col - a.col);
+    for (const e of fes) {
+      const L = lines[e.line - 1];
+      // The column is in bytes; the name must be there, or the file changed.
+      if (L === undefined || L.slice(e.col - 1, e.col - 1 + e.name.length) !== e.name) continue;
+      lines[e.line - 1] = L.slice(0, e.col - 1) + e.text + " " + L.slice(e.col - 1);
+      done.push(e);
     }
-    lines[e.line - 1] = L.slice(0, e.col - 1) + e.text + " " + L.slice(e.col - 1);
-    console.log(`${file}:${e.line}: ${e.fn.slice(e.fn.indexOf("#") + 1)}(${e.name}): ${e.text}`);
-    n++;
+    let text = lines.join("\n");
+    if (!text.includes("#ifndef __counted_by")) text = GUARD + text;
+    out.set(file, text);
   }
-  let out = lines.join("\n");
-  if (!out.includes("#ifndef __counted_by")) out = GUARD + out;
-  if (!dry) writeFileSync(file, out);
+  return { out, done };
 }
-console.log(`${n} annotations in ${byFile.size} files${dry ? " (dry run, nothing written)" : ""}`);
+// Lines the guard pushed down, to compare diagnostics with the original.
+const shift = (file: string, text: string | undefined) =>
+  text !== undefined && !read(file).includes("#ifndef __counted_by") ? 3 : 0;
+
+// ---- 3. verify ----
+type Diag = { key: string; locs: string[]; text: string };
+async function safeCErrors(contents: Map<string, string>): Promise<Diag[]> {
+  const res = await pool(files, f => run([CC, "-fsafe-c", "-fsyntax-only", "-ferror-limit=0", "-fno-color-diagnostics", ...flags, f]));
+  const diags: Diag[] = [];
+  const at = (file: string, line: number) => `${file}:${line - shift(file, contents.get(file))}`;
+  for (const r of res) {
+    let cur: Diag | null = null;
+    for (const l of r.err.split("\n")) {
+      const m = /^(.+?):(\d+):\d+: (error|note): (.*)$/.exec(l);
+      if (!m) continue;
+      const file = resolve(m[1]), loc = at(file, +m[2]);
+      if (m[3] === "error") {
+        // Types in messages change with the annotations; compare without them.
+        const kind = m[4].replace(/'[^']*'/g, "X").replace(/\(aka [^)]*\)/g, "").replace(/\d+/g, "N");
+        cur = { key: `${loc} ${kind}`, locs: [loc], text: m[4] };
+        diags.push(cur);
+      } else if (cur) {
+        cur.locs.push(loc);
+        cur.text += "\n" + m[4];
+      }
+    }
+  }
+  return diags;
+}
+async function writeAll(contents: Map<string, string>) {
+  for (const f of original.keys()) writeFileSync(f, contents.get(f) ?? original.get(f)!);
+}
+
+const blocked = new Set<string>(), fblocked = new Set<string>();
+let sol = solve(blocked, fblocked);
+let { out, done } = render(editsOf(sol));
+let left: Diag[] = [];
+if (verify && !dry) {
+  for (const f of files) read(f);
+  const base = await safeCErrors(new Map());
+  const baseCount = new Map<string, number>();
+  for (const d of base) baseCount.set(d.key, (baseCount.get(d.key) ?? 0) + 1);
+  for (let round = 0; round < 6; round++) {
+    await writeAll(out);
+    const after = await safeCErrors(out);
+    const seen = new Map(baseCount);
+    const fresh = after.filter(d => { const n = seen.get(d.key) ?? 0; seen.set(d.key, n - 1); return n <= 0; });
+    left = [];
+    let took = 0;
+    for (const d of fresh) {
+      // Behind an error: an annotation at a line it or a note points to, or
+      // a field it names.
+      const hit = done.filter(e => d.locs.includes(`${e.file}:${e.line}`) ||
+        (e.key.startsWith("field ") && new RegExp(`(->|\\.)${e.name}'`).test(d.text)));
+      for (const e of hit) {
+        if (e.key.startsWith("field ")) fblocked.add(e.key.slice(6)); else blocked.add(e.key);
+        took++;
+      }
+      if (!hit.length) left.push(d);
+    }
+    if (!took) break;
+    sol = solve(blocked, fblocked);
+    ({ out, done } = render(editsOf(sol)));
+  }
+  await writeAll(out);
+} else if (!dry) {
+  await writeAll(out);
+}
+
+for (const [at, why] of sol.bugs) console.log(`possible bug: ${at}: ${why}`);
+done.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
+for (const e of done) console.log(`${e.file}:${e.line}: ${e.what}: ${e.text}`);
+for (const d of left) console.log(`new error not traced to an annotation: ${d.key}`);
+const nfields = done.filter(e => e.key.startsWith("field ")).length;
+console.log(`${done.length} annotations (${nfields} on fields) in ${new Set(done.map(e => e.file)).size} files${dry ? " (dry run, nothing written)" : ""}` +
+  (verify && !dry ? `; ${blocked.size + fblocked.size} taken back or left alone after the compiler check, ${left.length} new errors left` : ""));
