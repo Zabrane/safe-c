@@ -4191,3 +4191,8 @@ std::unique_ptr<FrontendAction>
 cir::wrapWithSafeCOwnership(std::unique_ptr<FrontendAction> Inner) {
   return std::make_unique<Action>(std::move(Inner));
 }
+
+std::unique_ptr<ASTConsumer>
+cir::createSafeCOwnershipConsumer(CompilerInstance &CI) {
+  return std::make_unique<Consumer>(CI);
+}
