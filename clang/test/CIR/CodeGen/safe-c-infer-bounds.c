@@ -1,5 +1,9 @@
 // The facts safec-migrate reads (SafeCInferBounds.cpp), from plain C.
 // RUN: %clang_cc1 -triple arm64-apple-macosx13 -fsyntax-only -mllvm -safe-c-infer-bounds %s | FileCheck %s
+// Anywhere in the output, not only after the last match:
+// RUN: %clang_cc1 -triple arm64-apple-macosx13 -fsyntax-only -mllvm -safe-c-infer-bounds %s \
+// RUN:   | FileCheck %s --check-prefix=NONE --implicit-check-not="safec-param: cp 1" --implicit-check-not="safec-param: arr 0"
+// NONE: safec-
 
 typedef unsigned char u8;
 typedef unsigned int u32;
@@ -30,9 +34,7 @@ void cb(u8 *o) { o[0] = 1; o[3] = 2; }
 void (*table[])(u8 *) = {cb};
 
 // 'y + 1' handed to memcpy may be read past index 1: no facts for y.
-// CHECK-NOT: safec-param: cp 1
 void cp(u32 *a, const u32 *y, int len) { memcpy(a, y + 1, len * 4); }
 
 // Written as an array: it has a size already.
-// CHECK-NOT: safec-param: arr 0
 u32 arr(const u32 x[16]) { return x[0] + x[1]; }
