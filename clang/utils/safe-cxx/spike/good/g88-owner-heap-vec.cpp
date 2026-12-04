@@ -2,9 +2,13 @@
 #include <cstddef>
 #include <cstdlib>
 #include <new>
+#include <type_traits>
 // A container of our own: its storage is a raw pointer that only its
 // '__unsafe' methods touch.
 template <class T> class [[gsl::Owner(T)]] heap_vec {
+  // Reallocation moves elements one by one; a throwing move would leave
+  // some moved twice.
+  static_assert(std::is_nothrow_move_constructible_v<T>);
   T *p_ = nullptr;
   std::size_t n_ = 0;
   std::size_t cap_ = 0;

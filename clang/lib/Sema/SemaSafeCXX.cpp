@@ -248,6 +248,19 @@ static bool isOwnerStorageField(const FieldDecl *F) {
          !T->isFunctionPointerType();
 }
 
+// An owner that frees or destroys something itself: a copy the compiler
+// writes would leave two objects doing it.
+static bool hasRawPointerStorage(const CXXRecordDecl *RD) {
+  if (!lifetimes::isSafeCXXOwnerClass(RD))
+    return false;
+  if (const CXXDestructorDecl *D = RD->getDestructor();
+      D && D->isUserProvided())
+    return true;
+  return llvm::any_of(RD->fields(), [](const FieldDecl *F) {
+    return !F->getType()->isRecordType() && isOwnerStorageField(F);
+  });
+}
+
 static bool isTrackedBorrow(QualType T) {
   return T->isReferenceType() || lifetimes::isPointerLikeType(T);
 }
@@ -1773,19 +1786,33 @@ public:
     return true;
   }
 
-  // Whether the function being checked is a member of RD.
+  // Whether the function being checked is RD's own code: a member, a lambda
+  // inside one, or a friend defined in the class.
   bool isMemberOf(const CXXRecordDecl *RD) {
-    const auto *MD = dyn_cast_or_null<CXXMethodDecl>(Fn);
-    return MD && MD->getParent()->getCanonicalDecl() == RD->getCanonicalDecl();
+    const FunctionDecl *FD = Fn;
+    while (const auto *MD = dyn_cast_or_null<CXXMethodDecl>(FD)) {
+      if (!MD->getParent()->isLambda())
+        break;
+      FD = dyn_cast<FunctionDecl>(MD->getParent()->getDeclContext());
+    }
+    if (!FD)
+      return false;
+    const CXXRecordDecl *Own = RD->getCanonicalDecl();
+    if (const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+        MD && MD->getParent()->getCanonicalDecl() == Own)
+      return true;
+    const auto *Lex = dyn_cast<CXXRecordDecl>(FD->getLexicalDeclContext());
+    return FD->getFriendObjectKind() && Lex && Lex->getCanonicalDecl() == Own;
   }
 
   // obj.*pm into an owner class reaches a field with no member expression.
   bool checkOwnerMemberPointer(BinaryOperator *E) {
     if (const auto *MPT = E->getRHS()->getType()->getAs<MemberPointerType>())
-      if (lifetimes::isSafeCXXOwnerClass(MPT->getMostRecentCXXRecordDecl()) &&
-          !MPT->isMemberFunctionPointer())
+      // A method pointer too: a private '__unsafe' method can be reached
+      // through one taken by explicit instantiation.
+      if (lifetimes::isSafeCXXOwnerClass(MPT->getMostRecentCXXRecordDecl()))
         ban(S, E->getOperatorLoc(),
-            "a pointer to a field of a [[gsl::Owner]] class",
+            "a pointer to a member of a [[gsl::Owner]] class",
             "add a method to the class");
     return true;
   }
@@ -3485,6 +3512,14 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
   }
   if (Unsafe)
     return;
+  // Anyone can write an explicit specialization of a member; it is not the
+  // class's own code, but it would reach the fields that code keeps right.
+  if (const auto *MD = dyn_cast<CXXMethodDecl>(D);
+      MD && lifetimes::isSafeCXXOwnerClass(MD->getParent()) &&
+      MD->getTemplateSpecializationKind() == TSK_ExplicitSpecialization)
+    ban(S, MD->getLocation(),
+        "an explicit specialization of a [[gsl::Owner]] class's member",
+        "mark it '__unsafe', or add the case to the class itself");
   BanVisitor V(S);
   V.Fn = dyn_cast<FunctionDecl>(D);
   V.TraverseStmt(const_cast<Stmt *>(D->getBody()));
@@ -3677,10 +3712,7 @@ void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
   // A copy or move the compiler writes copies the raw pointer, and both
   // objects then free it. One the class writes touches the storage, so it is
   // '__unsafe' and the class answers for it.
-  if (lifetimes::isSafeCXXOwnerClass(RD) && !RD->isDependentContext() &&
-      llvm::any_of(RD->fields(), [](const FieldDecl *F) {
-        return !F->getType()->isRecordType() && isOwnerStorageField(F);
-      })) {
+  if (!RD->isDependentContext() && hasRawPointerStorage(RD)) {
     S.ForceDeclarationOfImplicitMembers(const_cast<CXXRecordDecl *>(RD));
     // '= default', in the class or out of it, is the compiler's copy too.
     auto CompilerWritten = [](const CXXMethodDecl *MD) {
@@ -3695,17 +3727,10 @@ void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
     });
     if (Bad)
       ban(S, RD->getLocation(),
-          "a [[gsl::Owner]] class with raw pointer storage and a copy or move "
-          "the compiler writes",
+          "a [[gsl::Owner]] class with its own destructor or raw pointer "
+          "storage, and a copy or move the compiler writes",
           "delete it, or write it in a method marked '__unsafe'");
   }
-}
-
-static bool hasRawPointerStorage(const CXXRecordDecl *RD) {
-  return lifetimes::isSafeCXXOwnerClass(RD) &&
-         llvm::any_of(RD->fields(), [](const FieldDecl *F) {
-           return !F->getType()->isRecordType() && isOwnerStorageField(F);
-         });
 }
 
 void clang::SafeCXXCheckDefaulted(Sema &S, const FunctionDecl *FD,
@@ -3717,8 +3742,8 @@ void clang::SafeCXXCheckDefaulted(Sema &S, const FunctionDecl *FD,
   if ((C && C->isCopyOrMoveConstructor()) || MD->isCopyAssignmentOperator() ||
       MD->isMoveAssignmentOperator())
     ban(S, DefaultLoc,
-        "a [[gsl::Owner]] class with raw pointer storage and a copy or move "
-        "the compiler writes",
+        "a [[gsl::Owner]] class with its own destructor or raw pointer "
+        "storage, and a copy or move the compiler writes",
         "delete it, or write it in a method marked '__unsafe'");
 }
 
