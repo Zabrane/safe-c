@@ -840,12 +840,55 @@ private:
     if (!IsDiagEnabledExcludingWeverything(WarnDiag, IssueLoc))
       return;
 
+    if (S.getLangOpts().SafeCXX && Use.getKind() == UseKind::Explicit &&
+        !isFreeingExpr(InvalidationExpr)) {
+      reportSafeCXXInvalidation(IssueLoc, IssueRange, InvalidatedSubject,
+                                InvalidationExpr, ExprChain, Use);
+      return;
+    }
     S.Diag(IssueLoc, getInvalidationWarnDiag(isFreeingExpr(InvalidationExpr),
                                              Use.getKind()))
         << InvalidatedSubject << IssueRange;
     reportInvalidationSite(InvalidationExpr, InvalidatedSubject);
     reportAliasingChain(ExprChain);
     reportUseNote(Use);
+  }
+
+  // Safe C++ users meet this error first and most: say what dangles (the
+  // reference, not the container), what the call may do, and the fix, in
+  // plain words instead of "is later invalidated".
+  void reportSafeCXXInvalidation(SourceLocation IssueLoc, SourceRange IssueRange,
+                                 StringRef Container,
+                                 const Expr *InvalidationExpr,
+                                 llvm::ArrayRef<const Expr *> ExprChain,
+                                 const UseSite &Use) {
+    DiagnosticIDs &IDs = *S.getDiagnostics().getDiagnosticIDs();
+    auto Custom = [&](DiagnosticIDs::Class C, StringRef Text) {
+      return IDs.getCustomDiagID(DiagnosticIDs::CustomDiagDesc(
+          C == DiagnosticIDs::CLASS_NOTE ? diag::Severity::Fatal
+                                         : diag::Severity::Error,
+          Text.str(), C));
+    };
+    // The borrow by name when the use is a plain variable: 'r', 'it', 'sv'.
+    std::string Borrow = "this";
+    if (const Expr *E = Use.getExpr())
+      if (const auto *DRE = dyn_cast<DeclRefExpr>(E->IgnoreParenImpCasts()))
+        Borrow = "'" + DRE->getDecl()->getNameAsString() + "'";
+    S.Diag(IssueLoc, Custom(DiagnosticIDs::CLASS_ERROR,
+                            "%0 points into %1, which a later call may move "
+                            "or free before %0 is used"))
+        << Borrow << Container << IssueRange;
+    S.Diag(InvalidationExpr->getExprLoc(),
+           Custom(DiagnosticIDs::CLASS_NOTE,
+                  "this call may move or free what %0 holds"))
+        << Container << InvalidationExpr->getSourceRange();
+    reportAliasingChain(ExprChain);
+    S.Diag(Use.getLoc(), Custom(DiagnosticIDs::CLASS_NOTE, "%0 is used here"))
+        << Borrow << Use.getRange();
+    S.Diag(IssueLoc,
+           Custom(DiagnosticIDs::CLASS_NOTE,
+                  "keep an index instead of a reference, iterator or view, or "
+                  "take it again after the call"));
   }
 
   static unsigned getInvalidationWarnDiag(bool IsFree, UseKind Kind) {
