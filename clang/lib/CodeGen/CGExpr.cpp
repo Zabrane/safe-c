@@ -6250,6 +6250,21 @@ LValue CodeGenFunction::EmitArraySubscriptExpr(const ArraySubscriptExpr *E,
     if (SanOpts.has(SanitizerKind::ArrayBounds))
       EmitBoundsCheck(E, E->getBase(), Idx, IdxTy, Accessed);
 
+    // Safe C++ lets main read argv[i] (SemaSafeCXX: isMainArgv); i must be
+    // below the argc main was called with, which the program cannot change.
+    if (getLangOpts().SafeCXX && CurFn && CurFn->arg_size() >= 2)
+      if (const auto *FD = dyn_cast_or_null<FunctionDecl>(CurFuncDecl);
+          FD && FD->isMain() && FD->getNumParams() >= 2)
+        if (const auto *DRE = dyn_cast<DeclRefExpr>(
+                E->getBase()->IgnoreParenImpCasts());
+            DRE && DRE->getDecl() == FD->getParamDecl(1)) {
+          llvm::Value *Argc = CurFn->getArg(0);
+          llvm::Value *I64 = Builder.CreateIntCast(Idx, Int64Ty, IdxSigned);
+          llvm::Value *N64 = Builder.CreateIntCast(Argc, Int64Ty, true);
+          EmitTrapCheck(Builder.CreateICmpULT(I64, N64),
+                        SanitizerHandler::OutOfBounds);
+        }
+
     // Extend or truncate the index type to 32 or 64-bits.
     if (Promote && Idx->getType() != IntPtrTy)
       Idx = Builder.CreateIntCast(Idx, IntPtrTy, IdxSigned, "idxprom");

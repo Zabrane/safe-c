@@ -190,8 +190,27 @@ static bool isStdMethod(const CXXMethodDecl *MD, StringRef Name) {
 
 // A pointer the library can rely on: a string literal or a std::string's
 // c_str(), both NUL-terminated.
+// main's argv, named in main: 'int main(int argc, char *argv[])'. The
+// standard gives it argc entries, each a terminated string that lives as long
+// as the program, so argv[i] is a C string; CodeGen checks i against argc.
+static bool isMainArgv(const Expr *E) {
+  const auto *DRE = dyn_cast<DeclRefExpr>(E->IgnoreParenImpCasts());
+  const auto *P = DRE ? dyn_cast<ParmVarDecl>(DRE->getDecl()) : nullptr;
+  const auto *FD =
+      P ? dyn_cast<FunctionDecl>(P->getDeclContext()) : nullptr;
+  return FD && FD->isMain() && FD->getNumParams() >= 2 &&
+         P->getFunctionScopeIndex() == 1 &&
+         FD->getParamDecl(0)->getType()->isIntegerType();
+}
+static bool isMainArgvIndex(const Expr *E) {
+  const auto *AS = dyn_cast<ArraySubscriptExpr>(E->IgnoreParenImpCasts());
+  return AS && isMainArgv(AS->getBase());
+}
+
 static bool isTerminatedString(const Expr *E) {
   E = E->IgnoreParenImpCasts();
+  if (isMainArgvIndex(E))
+    return true;
   if (isa<StringLiteral, PredefinedExpr>(E))
     return true;
   if (const auto *CO = dyn_cast<ConditionalOperator>(E))
@@ -1292,6 +1311,10 @@ public:
   // by every formatted write) every thread changes without a lock. stdio
   // locks its FILE.
   bool VisitDeclRefExpr(DeclRefExpr *E) {
+    if (isMainArgv(E) && !ArgvBases.count(E))
+      ban(S, E->getBeginLoc(), "using main's argv other than as argv[i]",
+          "read each argument as argv[i], with i below argc (checked when "
+          "it runs), into a std::string or std::string_view");
     if (const auto *VD = dyn_cast<VarDecl>(E->getDecl());
         VD && VD->hasGlobalStorage() && inStd(VD) && VD->getIdentifier()) {
       StringRef N = VD->getName();
@@ -1385,7 +1408,14 @@ public:
           "use a reference");
     return true;
   }
+  // argv[i] in main: checked against argc when it runs. argv itself is used
+  // only that way (no copy, no reassignment), so the bound always fits it.
+  llvm::SmallPtrSet<const Expr *, 4> ArgvBases;
   bool VisitArraySubscriptExpr(ArraySubscriptExpr *E) {
+    if (isMainArgv(E->getBase())) {
+      ArgvBases.insert(E->getBase()->IgnoreParenImpCasts());
+      return true;
+    }
     ban(S, E->getBeginLoc(), "indexing a C array or raw pointer",
         "use std::array, std::vector or std::span, whose operator[] is "
         "checked");
