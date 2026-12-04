@@ -1,8 +1,9 @@
 # Working on Safe C with an agent
 
 Safe C is a fork of Clang (LLVM) with one flag, `-fsafe-c`: C that does not compile, or stops at run time, if it could use memory
-after freeing it, run off a buffer, follow a null pointer or read the wrong union member. Read [README.md](README.md) first, then
-[safe-c-docs/rules.md](safe-c-docs/rules.md) (the rules) and [safe-c-docs/later.md](safe-c-docs/later.md) (what waits).
+after freeing it, run off a buffer, follow a null pointer or read the wrong union member. A second flag, `-fsafe-cxx` (`safec++`),
+does the same for a subset of C++20. Read [README.md](README.md) first, then [safe-c-docs/rules.md](safe-c-docs/rules.md) (the rules),
+[safe-c-docs/safe-cxx.md](safe-c-docs/safe-cxx.md) (Safe C++) and [safe-c-docs/later.md](safe-c-docs/later.md) (what waits).
 
 This file is for anyone pointing an agent at the repo. It says what is in scope, where the code is, and how a change is judged.
 A change is judged by the gates below.
@@ -21,10 +22,11 @@ A change is judged by the gates below.
 | Fixing a hole (a program accepted with a memory error) | New language features or annotations: the language is frozen ([rules.md](safe-c-docs/rules.md)) |
 | Fixing a compiler crash | Anything in [later.md](safe-c-docs/later.md), unless a maintainer opens an issue for it |
 | Better error messages | Threads beyond `_Guarded_by` |
-| Wrappers in `safe-c-std` (no `__unsafe` inside) | C++ |
+| Wrappers in `safe-c-std` (no `__unsafe` inside) | |
 | Annotations for glibc and musl headers | Rewriting libc |
-| Porting a small C library (see `safe-c-notes/ports`) | Changing upstream Clang behaviour outside `-fsafe-c` |
+| Porting a small C library (see `safe-c-notes/ports`) | Changing upstream Clang behaviour outside `-fsafe-c` and `-fsafe-cxx` |
 | Lean proofs of rules that exist (`safe-c-lean`) | Making tests pass by editing what they expect |
+| Safe C++ (`-fsafe-cxx`): holes, crashes, false positives on real code, error messages, ports (`clang/utils/safe-cxx/ports`) | |
 | The browser playground (`playground/`) | |
 | Docs, when they say what the compiler does | |
 
@@ -41,12 +43,15 @@ A language change (a new annotation, a rule that accepts more code) starts as an
 | `clang/lib/CIR/FrontendAction/SafeCOwnershipRules.h` | The ownership checks on declarations (annotations, library contracts), used by `SafeCOwnership.cpp` |
 | `clang/lib/Headers/safec.h` | The annotations (`_Owned`, `_Nullable`, ...); `safe-c-std/safec.h` is a copy for other compilers and must stay identical |
 | `safe-c-std/` | Safe library headers (`text.h`, `vec.h`, `json.h`, ...), programs written with them, misuse tests |
-| `safe-c-lean/` | Lean 4 model of the rules and its soundness theorem |
+| `safe-c-lean/` | Lean 4 model of the rules and its soundness theorem (`SafeC/`; Safe C++ in `SafeCxx/`) |
+| `clang/lib/Sema/SemaSafeCXX.cpp` | Safe C++: banned constructs, null, use after move, threads; lifetimes come from Clang's lifetime analysis (`clang/lib/Analysis/LifetimeSafety`) |
+| `clang/utils/safe-cxx/` | Safe C++ gate (`spike/`: `bad/`, `good/`, `trap/` programs) and ports |
 | `clang/test/*/safe-c-*` | lit tests, one per rule |
 | `clang/utils/safe-c/` | The gates: corpus, holes, CVE replay, libc check, docs check; `ref-flags` is the ASan build every hole judge compares against |
 
-New errors go in the table in `SemaSafeC.cpp` and are issued with `S.SafeCDiag(Loc, "key")`. Do not add Safe C diagnostics to
+New Safe C errors go in the table in `SemaSafeC.cpp` and are issued with `S.SafeCDiag(Loc, "key")`. Do not add Safe C diagnostics to
 `DiagnosticSemaKinds.td` or state to `Sema.h`: an edit there rebuilds most of Clang (10 minutes) where a table entry takes seconds.
+Safe C++ errors are `err_safe_cxx_*` in `DiagnosticSemaKinds.td`.
 
 ## Build
 
