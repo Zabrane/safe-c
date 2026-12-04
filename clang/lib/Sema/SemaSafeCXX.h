@@ -21,7 +21,9 @@ class CXXRecordDecl;
 class Decl;
 class Expr;
 class FieldDecl;
+class FunctionDecl;
 class Sema;
+class SourceLocation;
 class VarDecl;
 
 /// A Safe C++ error. These leave the AST valid, so the analyses keep running
@@ -38,6 +40,10 @@ void SafeCXXCheckErasedStores(Sema &S);
 void SafeCXXCheckFunction(Sema &S, const Decl *D, AnalysisDeclContext &AC);
 /// Unions, raw pointer, reference, view and mutable fields.
 void SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD);
+// A copy or move defaulted outside its class, which the record check cannot
+// see.
+void SafeCXXCheckDefaulted(Sema &S, const FunctionDecl *FD,
+                           SourceLocation DefaultLoc);
 /// A default member initializer, which runs in every constructor.
 void SafeCXXCheckFieldInit(Sema &S, const FieldDecl *Field, const Expr *Init);
 /// A global whose initializer is not constant (after clang has decided).

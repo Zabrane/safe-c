@@ -180,6 +180,11 @@ bool isSafeCXXViewClass(const CXXRecordDecl *RD) {
          RD->hasAttr<PointerAttr>() && !isInStlNamespace(RD);
 }
 
+bool isSafeCXXOwnerClass(const CXXRecordDecl *RD) {
+  return RD && RD->getASTContext().getLangOpts().SafeCXX &&
+         RD->hasAttr<OwnerAttr>() && !isInStlNamespace(RD);
+}
+
 bool paramIsLifetimeBound(const ParmVarDecl &PVD) {
   if (PVD.hasAttr<LifetimeBoundAttr>())
     return true;
@@ -527,7 +532,39 @@ bool isUniquePtrRelease(const CXXMethodDecl &MD) {
          MD.getNumParams() == 0 && isStdUniquePtr(*MD.getParent());
 }
 
+// A non-const method of a [[gsl::Owner]] class of our own that only hands
+// out what is inside, as operator[], begin() and find() do: '__unsafe' (its
+// author answers for it, as for the rest of its body), a borrow of the object
+// ([[clang::lifetimebound]] on this), and a const twin with the same name and
+// parameters. The twin is what tells it from push_back or emplace_back, which
+// also return a borrow but change the object and have no const version.
+static bool hasConstTwin(const CXXMethodDecl &MD) {
+  for (const NamedDecl *ND : MD.getParent()->lookup(MD.getDeclName())) {
+    const auto *M = dyn_cast<CXXMethodDecl>(ND->getUnderlyingDecl());
+    if (const auto *FT = dyn_cast<FunctionTemplateDecl>(ND))
+      M = dyn_cast<CXXMethodDecl>(FT->getTemplatedDecl());
+    if (!M || M == &MD || !M->isConst() ||
+        M->getNumParams() != MD.getNumParams())
+      continue;
+    bool Same = true;
+    for (unsigned I = 0; I < M->getNumParams() && Same; ++I)
+      Same = M->getParamDecl(I)->getType().getCanonicalType() ==
+             MD.getParamDecl(I)->getType().getCanonicalType();
+    if (Same)
+      return true;
+  }
+  return false;
+}
+
+static bool isOwnerElementAccessor(const CXXMethodDecl &MD) {
+  return isSafeCXXOwnerClass(MD.getParent()) && !MD.isConst() &&
+         isSafeCXXUnsafeDecl(&MD) && implicitObjectParamIsLifetimeBound(&MD) &&
+         hasConstTwin(MD);
+}
+
 bool isSafeCXXElementAccessor(const CXXMethodDecl &MD) {
+  if (isOwnerElementAccessor(MD))
+    return true;
   if (!isInStlNamespace(MD.getParent()))
     return false;
   // Inserting through operator[] on a map type is a modification.
