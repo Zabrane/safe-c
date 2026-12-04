@@ -222,9 +222,16 @@ jobs:
           $D/bin/clangd --check=cdb/index.c --compile-commands-dir=cdb > clangd-index.txt 2>&1 || true
           grep -q "array subscript on single pointer" clangd-index.txt ||
             { grep -E "^E\[|errors" clangd-index.txt; echo 'clangd did not report the bounds error'; exit 1; }
-          $D/bin/clangd --check=cdb/move.c --compile-commands-dir=cdb > clangd-move.txt 2>&1 || true
-          grep -q "is used after it was passed" clangd-move.txt ||
-            { grep -E "^[EW]\[|errors|ownership" clangd-move.txt; echo 'clangd did not report the ownership error'; exit 1; }
+          $D/bin/clangd --check=cdb/move.c --compile-commands-dir=cdb --log=verbose > clangd-move.txt 2>&1 || true
+          if ! grep -q "is used after it was passed" clangd-move.txt; then
+            # Tell a header problem from a missing pass: the same error with no #include.
+            printf 'void *malloc(unsigned long);\nvoid consume(char *_Owned p);\nvoid f(void) {\n  char *_Owned _Nullable s = malloc(16);\n  if (!s) return;\n  consume(s);\n  s[0] = 1;\n}\n' > cdb/move.c
+            $D/bin/clangd --check=cdb/move.c --compile-commands-dir=cdb --log=verbose > clangd-bare.txt 2>&1 || true
+            echo "== no #include:"; grep -E "^E\[|errors" clangd-bare.txt
+            echo "== with <stdlib.h>, verbose:"; grep -vE "^V\[.*(indexed|Indexing|Dex)" clangd-move.txt | tail -40
+            $D/bin/clangd --check=clang/utils/safe-c/smoke/move.c --compile-commands-dir=cdb --log=verbose 2>&1 | grep -iE "^E|preamble|error|ownership|cir" | head -30
+            echo 'clangd did not report the ownership error'; exit 1
+          fi
           $D/bin/clang-scan-deps -- $D/bin/clang -fsafe-c -c cdb/index.c -o /dev/null > deps.txt ||
             { echo 'clang-scan-deps rejected -fsafe-c'; exit 1; }
           grep -q "index.c" deps.txt || { cat deps.txt; echo 'clang-scan-deps gave no dependencies'; exit 1; }
