@@ -221,9 +221,21 @@ static StringRef stdRecordName(QualType T) {
 // pointer, or a view or iterator type.
 // An anonymous union directly in an owner class: its inline storage.
 static bool isOwnerStorageUnion(const CXXRecordDecl *RD) {
-  return RD && RD->isUnion() && RD->isAnonymousStructOrUnion() &&
+  // By its missing name: clang marks a union anonymous only after the record
+  // check has run on it.
+  return RD && RD->isUnion() && !RD->getIdentifier() &&
+         !RD->getTypedefNameForAnonDecl() &&
          lifetimes::isSafeCXXOwnerClass(
              dyn_cast<CXXRecordDecl>(RD->getDeclContext()));
+}
+
+// The owner class a field belongs to, through its storage union; null for a
+// field of any other class.
+static const CXXRecordDecl *ownerOfField(const FieldDecl *F) {
+  const auto *RD = dyn_cast<CXXRecordDecl>(F->getParent());
+  if (isOwnerStorageUnion(RD))
+    return cast<CXXRecordDecl>(RD->getDeclContext());
+  return lifetimes::isSafeCXXOwnerClass(RD) ? RD : nullptr;
 }
 
 // A raw pointer field of an owner class, or a field of its storage union.
@@ -295,6 +307,16 @@ containsBorrow(QualType T, unsigned Depth = 0,
               containsBorrow(P.getAsType(), Depth + 1, Seen))
             return true;
     }
+  // An owner holds what Owner(T) names, and what its bases hold.
+  if (lifetimes::isSafeCXXOwnerClass(RD) && RD->hasDefinition()) {
+    if (const auto *OA = RD->getAttr<OwnerAttr>();
+        OA && OA->getDerefTypeLoc() &&
+        containsBorrow(OA->getDerefType(), Depth + 1, Seen))
+      return true;
+    for (const CXXBaseSpecifier &B : RD->bases())
+      if (containsBorrow(B.getType(), Depth + 1, Seen))
+        return true;
+  }
   if (N.empty() && !lifetimes::isSafeCXXOwnerClass(RD) && RD->hasDefinition()) {
     for (const FieldDecl *F : RD->fields())
       if (containsBorrow(F->getType(), Depth + 1, Seen))
@@ -1319,6 +1341,8 @@ public:
   }
 
   bool VisitBinaryOperator(BinaryOperator *E) {
+    if (E->isPtrMemOp())
+      checkOwnerMemberPointer(E);
     if (E->getOpcode() == BO_Assign)
       checkViewFieldAssign(E->getLHS(), E->getOperatorLoc());
     switch (E->getOpcode()) {
@@ -1580,6 +1604,11 @@ public:
     if (StringRef Bad = disallowedStdType(VD->getType()); !Bad.empty())
       ban(S, VD->getLocation(), ("std::" + Bad.str()).c_str(),
           "it is not on the Safe C++ library list yet");
+    if (isa<DecompositionDecl>(VD) &&
+        lifetimes::isSafeCXXOwnerClass(
+            VD->getType().getNonReferenceType()->getAsCXXRecordDecl()))
+      ban(S, VD->getLocation(), "a structured binding of a [[gsl::Owner]] class",
+          "its fields are the class's own; add a method");
     QualType T = VD->getType();
     if (isMutableBorrowRef(T))
       ban(S, VD->getLocation(),
@@ -1744,15 +1773,39 @@ public:
     return true;
   }
 
+  // Whether the function being checked is a member of RD.
+  bool isMemberOf(const CXXRecordDecl *RD) {
+    const auto *MD = dyn_cast_or_null<CXXMethodDecl>(Fn);
+    return MD && MD->getParent()->getCanonicalDecl() == RD->getCanonicalDecl();
+  }
+
+  // obj.*pm into an owner class reaches a field with no member expression.
+  bool checkOwnerMemberPointer(BinaryOperator *E) {
+    if (const auto *MPT = E->getRHS()->getType()->getAs<MemberPointerType>())
+      if (lifetimes::isSafeCXXOwnerClass(MPT->getMostRecentCXXRecordDecl()) &&
+          !MPT->isMemberFunctionPointer())
+        ban(S, E->getOperatorLoc(),
+            "a pointer to a field of a [[gsl::Owner]] class",
+            "add a method to the class");
+    return true;
+  }
+
   // p->m through a const unique_ptr: a const method or nothing.
   bool VisitMemberExpr(MemberExpr *ME) {
     // An owner class's raw storage: what is live in it is the class's own
     // invariant, which only its '__unsafe' code keeps (a checked copy of the
     // pointer would be freed twice).
-    if (const auto *F = dyn_cast<FieldDecl>(ME->getMemberDecl());
-        F && isOwnerStorageField(F))
-      ban(S, ME->getMemberLoc(), "the raw storage of a [[gsl::Owner]] class",
-          "touch it only in methods marked '__unsafe'");
+    if (const auto *F = dyn_cast<FieldDecl>(ME->getMemberDecl())) {
+      if (isOwnerStorageField(F))
+        ban(S, ME->getMemberLoc(), "the raw storage of a [[gsl::Owner]] class",
+            "touch it only in methods marked '__unsafe'");
+      // Its other fields (the count, say) are what its '__unsafe' methods
+      // trust, so only the class itself may set them, as in a Rust module.
+      else if (const CXXRecordDecl *O = ownerOfField(F); O && !isMemberOf(O))
+        ban(S, ME->getMemberLoc(),
+            "a field of a [[gsl::Owner]] class reached from outside the class",
+            "add a method to the class");
+    }
     // A view class's borrow fields are read through its methods, which the
     // checker ties to what it borrows; a field read from outside is not.
     if (const auto *F = dyn_cast<FieldDecl>(ME->getMemberDecl());
@@ -3438,6 +3491,10 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
   if (const auto *Ctor = dyn_cast<CXXConstructorDecl>(D))
     for (const CXXCtorInitializer *I : Ctor->inits())
       if (I->isWritten()) {
+        if (const FieldDecl *F = I->getMember(); F && isOwnerStorageField(F))
+          ban(S, I->getSourceLocation(),
+              "the raw storage of a [[gsl::Owner]] class",
+              "touch it only in methods marked '__unsafe'");
         V.TraverseStmt(I->getInit());
         checkInitUsesOnlyBuiltMembers(S, I->getMember(), I->getInit());
         // A view class's initializers (base and delegating ones too) may not
@@ -3611,6 +3668,12 @@ void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
           "store an owning type (std::string, std::vector, std::unique_ptr, "
           "std::shared_ptr) or an index");
   }
+  // Brace initialization sets an aggregate's fields from outside the class.
+  if (lifetimes::isSafeCXXOwnerClass(RD) && RD->hasDefinition() &&
+      RD->isAggregate())
+    ban(S, RD->getLocation(), "an aggregate [[gsl::Owner]] class",
+        "give it a constructor; brace initialization would set its fields "
+        "from outside the class");
   // A copy or move the compiler writes copies the raw pointer, and both
   // objects then free it. One the class writes touches the storage, so it is
   // '__unsafe' and the class answers for it.
@@ -3619,8 +3682,9 @@ void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
         return !F->getType()->isRecordType() && isOwnerStorageField(F);
       })) {
     S.ForceDeclarationOfImplicitMembers(const_cast<CXXRecordDecl *>(RD));
+    // '= default', in the class or out of it, is the compiler's copy too.
     auto CompilerWritten = [](const CXXMethodDecl *MD) {
-      return !MD->isDeleted() && !MD->isUserProvided();
+      return !MD->isDeleted() && (MD->isDefaulted() || !MD->isUserProvided());
     };
     bool Bad = llvm::any_of(RD->ctors(), [&](const CXXConstructorDecl *C) {
       return C->isCopyOrMoveConstructor() && CompilerWritten(C);
@@ -3635,6 +3699,27 @@ void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
           "the compiler writes",
           "delete it, or write it in a method marked '__unsafe'");
   }
+}
+
+static bool hasRawPointerStorage(const CXXRecordDecl *RD) {
+  return lifetimes::isSafeCXXOwnerClass(RD) &&
+         llvm::any_of(RD->fields(), [](const FieldDecl *F) {
+           return !F->getType()->isRecordType() && isOwnerStorageField(F);
+         });
+}
+
+void clang::SafeCXXCheckDefaulted(Sema &S, const FunctionDecl *FD,
+                                  SourceLocation DefaultLoc) {
+  const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+  if (!MD || isTrusted(S, DefaultLoc) || !hasRawPointerStorage(MD->getParent()))
+    return;
+  const auto *C = dyn_cast<CXXConstructorDecl>(MD);
+  if ((C && C->isCopyOrMoveConstructor()) || MD->isCopyAssignmentOperator() ||
+      MD->isMoveAssignmentOperator())
+    ban(S, DefaultLoc,
+        "a [[gsl::Owner]] class with raw pointer storage and a copy or move "
+        "the compiler writes",
+        "delete it, or write it in a method marked '__unsafe'");
 }
 
 void clang::SafeCXXCheckVar(Sema &S, const VarDecl *VD) {

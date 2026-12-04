@@ -19600,6 +19600,9 @@ void Sema::SetDeclDefaulted(Decl *Dcl, SourceLocation DefaultLoc, Scope *S) {
     return;
   }
 
+  if (getLangOpts().SafeCXX)
+    SafeCXXCheckDefaulted(*this, FD, DefaultLoc);
+
   // Reject if this can't possibly be a defaultable function.
   FunctionDecl::DefaultedFunctionKind DefKind = FD->getDefaultedFunctionKind();
   if (!DefKind &&
