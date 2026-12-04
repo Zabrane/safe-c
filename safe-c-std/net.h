@@ -7,16 +7,17 @@
      int s = net_listen(8080);           127.0.0.1:8080, or -1
      int c = net_accept(s);              the next connection, or -1
      long n = net_recv(c, buf, sizeof buf);
-     net_send(c, STR("hello"));          all of it, or -1
+     net_send(c, "hello", 5);            all of it, or -1
      net_close(c);
 
    Under systemd socket activation, net_systemd() is the socket it passed. */
 #ifndef SAFEC_NET_H
 #define SAFEC_NET_H
-#include "text.h"
+#include "safec.h"
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #if defined(__clang__)
@@ -97,13 +98,14 @@ static inline long net_recv(int fd, char *__counted_by(n) buf, size_t n) {
   return (long)recv(fd, buf, n, 0);
 }
 
-/* All of s: 0, or -1. */
-static inline int net_send(int fd, struct str s) {
-  while (s.len > 0) {
-    long n = (long)send(fd, s.p, s.len, 0);
-    if (n <= 0)
+/* All n bytes of buf: 0, or -1. */
+static inline int net_send(int fd, const char *__counted_by(n) buf, size_t n) {
+  size_t done = 0;
+  while (done < n) {
+    long k = (long)send(fd, buf + done, n - done, 0);
+    if (k <= 0)
       return -1;
-    s = str_part(s, (size_t)n, s.len - (size_t)n);
+    done += (size_t)k;
   }
   return 0;
 }

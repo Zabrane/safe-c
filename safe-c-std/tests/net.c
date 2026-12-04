@@ -13,11 +13,11 @@ int main(void) {
   CHECK(c >= 0);
   int a = net_accept(s);
   CHECK(a >= 0);
-  CHECK(net_send(c, STR("ping")) == 0);
+  CHECK(net_send(c, "ping", 4) == 0);
   char buf[16];
   long n = net_recv(a, buf, sizeof buf);
   CHECK(n == 4);
-  CHECK(str_eq((struct str){buf, (size_t)n}, STR("ping")));
+  CHECK(memcmp(buf, "ping", 4) == 0);
   net_close(c);
   CHECK(net_recv(a, buf, sizeof buf) == 0);
   CHECK(net_systemd() == -1);
