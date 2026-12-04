@@ -111,7 +111,7 @@ for (;;) {
   }
   if (!grew) break;
 }
-for (const [at, why] of tooSmall) console.log(`possible bug: ${at}: ${why}`);
+for (const [at, why] of tooSmall) console.log(`possible bug: ${at}: ${why.replace(/^\S*#/, "")}`);
 if (blocked.size) console.log(`${blocked.size} parameters left alone: a call cannot pass enough elements`);
 
 type Edit = Place & { fn: string; text: string };
@@ -141,7 +141,7 @@ for (const [file, es] of byFile) {
       continue;
     }
     lines[e.line - 1] = L.slice(0, e.col - 1) + e.text + " " + L.slice(e.col - 1);
-    console.log(`${file}:${e.line}: ${e.fn}(${e.name}): ${e.text}`);
+    console.log(`${file}:${e.line}: ${e.fn.slice(e.fn.indexOf("#") + 1)}(${e.name}): ${e.text}`);
     n++;
   }
   let out = lines.join("\n");
