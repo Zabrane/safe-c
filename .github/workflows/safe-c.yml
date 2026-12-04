@@ -124,6 +124,8 @@ jobs:
         # machine with only the C library's dev files (no gcc, no binutils): lld, compiler-rt's builtins and
         # crtbegin/crtend, and one static libc++.a holding libc++abi and libunwind. macOS has all of these.
         # LIBCXX_HARDENING_MODE: a built program's container bounds checks (macOS's libc++ default).
+        # LLVM_ENABLE_LIBXML2=OFF: found on the runner, it made lld need libxml2.so.2, which a bare machine
+        # does not have (lld uses it only for Windows manifests).
         env:
           LINUX_TOOLCHAIN: >-
             -DLLVM_ENABLE_PROJECTS=clang;clang-tools-extra;lld
@@ -139,6 +141,7 @@ jobs:
             -DLIBCXX_HARDENING_MODE=fast
             -DLIBCXX_INCLUDE_TESTS=OFF -DLIBCXXABI_INCLUDE_TESTS=OFF -DLIBUNWIND_INCLUDE_TESTS=OFF
             -DCOMPILER_RT_INCLUDE_TESTS=OFF
+            -DLLVM_ENABLE_LIBXML2=OFF
 
       - name: Build
         # clangd and clang-scan-deps ship so editors and C++20 module scanning understand -fsafe-c and
@@ -246,6 +249,10 @@ jobs:
           docker run --rm -v "$PWD:/w" -w /w ubuntu:24.04 sh -ec "
             apt-get update -qq && apt-get install -y -qq --no-install-recommends libc6-dev >/dev/null
             ! command -v ld && ! command -v gcc && ! command -v cc
+            apt-get install -y -qq --no-install-recommends file >/dev/null 2>&1 || true
+            for b in $D/bin/clang $D/bin/ld.lld $D/bin/clangd; do
+              ! ldd \$b | grep 'not found' || { echo \"\$b needs a library this machine does not have\"; exit 1; }
+            done
             $D/bin/safecc clang/utils/safe-c/smoke/hello.c -o /tmp/h && [ \"\$(/tmp/h)\" = 'hello, safe c' ]
             $D/bin/safec++ clang/utils/safe-c/smoke/hello.cpp -o /tmp/hc && [ \"\$(/tmp/hc)\" = 'hello, safe c++' ]
             $D/bin/safecc $D/try/overflow.c -o /tmp/o; set +e; /tmp/o 2>/dev/null; rc=\$?; set -e
