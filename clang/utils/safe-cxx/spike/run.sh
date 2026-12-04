@@ -10,6 +10,9 @@ flags=(-std=c++20 -fsafe-cxx -w)
 if [ "$(uname)" = Darwin ]; then
   sdk=$(xcrun --show-sdk-path)
   flags+=(-isysroot "$sdk" -isystem "$sdk/usr/include/c++/v1")
+else
+  # Safe C++ needs libc++ (its hardening is the bounds checks); the build has it.
+  flags+=(-stdlib=libc++)
 fi
 out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
 pass=0; fail=0; failed=()

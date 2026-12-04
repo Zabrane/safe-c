@@ -33,6 +33,7 @@
 #include "clang/Analysis/FlowSensitive/DataflowWorklist.h"
 #include "clang/Basic/DiagnosticSema.h"
 #include "clang/Basic/SourceManager.h"
+#include "clang/Lex/Preprocessor.h"
 #include "clang/Sema/Lookup.h"
 #include "clang/Sema/Sema.h"
 #include "llvm/ADT/BitVector.h"
@@ -3784,6 +3785,27 @@ bool clang::SafeCXXIsUnsafeFunction(const Decl *D) { return isSuppressed(D); }
 // pair's converting assignment, ...). Every such build instantiates one of
 // their constructor, operator= or emplace templates, so check what each
 // instantiation was given, however it was reached.
+void clang::SafeCXXCheckStdLib(Sema &S) {
+  // -fsafe-cxx predefines libc++'s hardening macros; libstdc++ and MSVC's STL
+  // ignore them, so v[i] would compile with no bounds check. Any written
+  // declaration in std (a standard header was included) needs libc++.
+  // (The compiler declares std itself for operator new; that one is implicit.)
+  NamespaceDecl *Std = S.getStdNamespace();
+  if (!Std)
+    return;
+  const NamespaceDecl *Written = nullptr;
+  for (const NamespaceDecl *N : Std->redecls())
+    if (!N->isImplicit() && N->getLocation().isValid()) {
+      Written = N;
+      break;
+    }
+  if (!Written || S.getPreprocessor().isMacroDefined("_LIBCPP_VERSION"))
+    return;
+  ban(S, Written->getLocation(), "a standard library other than libc++",
+      "its bounds checks come from libc++'s hardening, which this library "
+      "lacks; build with -stdlib=libc++ (safec++ does)");
+}
+
 void clang::SafeCXXCheckErasedStores(Sema &S) {
   NamespaceDecl *Std = S.getStdNamespace();
   if (!Std)
