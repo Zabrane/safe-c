@@ -137,7 +137,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 
 **Type attributes** (24): `PtrBidiIndexable`, `PtrIndexable`, `PtrSingle`, `PtrUnsafeIndexable`, `PtrTerminatedBy`, `PtrEndedBy`, `CountedBy`, `CountedByOrNull`, `SizedBy`, `SizedByOrNull`, `TypeNonNull`, `TypeNullable`, `TypeNullableResult`, `TypeNullUnspecified`, `AnnotateType`, `LifetimeBound`, `NoEscape`, `VectorSize`, `ExtVectorType`, `NoReturn`, `MayAlias`, `Mode`, `CDecl`, `NoThrow`
 
-**Errors** (111; the bounds, null and lifetime errors of Clang itself are not listed):
+**Errors** (112; the bounds, null and lifetime errors of Clang itself are not listed):
 
 | Rule | Message |
 |---|---|
@@ -229,6 +229,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `tagged-member-address` | a pointer to %0 would outlive a change of the tag '%1', after which these bytes may be another member's (one that holds pointers); use the member by name, or copy its value out ('x = s.%2;') |
 | `tagged-pointers` | a tag is not checked for a union that holds pointers; use a struct with one field per member and leave the others null |
 | `take-nonnull` | '_Take' leaves null behind, so '%0' must be declared '_Nullable' |
+| `take-not-pointer` | '_Take' needs a pointer, not %0 |
 | `take-operand` | '_Take' moves a pointer out of a field or global and leaves null behind, so it needs a pointer that can be assigned, such as '_Take(n->next)' |
 | `take-shared-count` | the count of %0 is also the count of another pointer, which '_Take' would change; give each its own count |
 | `terminator-step` | this may overwrite the terminator of a string; assign a character instead |

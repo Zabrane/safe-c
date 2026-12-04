@@ -8,7 +8,7 @@ void free_b(struct bridge *_Owned b);
 
 __unsafe void take_int(void) {
   int b = 0;
-  free_b(_Take(b)); // expected-error {{'_Take' moves a pointer out of a field or global}}
+  free_b(_Take(b)); // expected-error {{'_Take' needs a pointer, not 'int'}}
 }
 
 struct node { struct node *_Owned next; };

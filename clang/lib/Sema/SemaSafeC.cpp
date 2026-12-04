@@ -138,6 +138,7 @@ struct SafeCDiagInfo {
 // New Safe C diagnostics go here. Say why the code is unsafe and what to
 // write instead; never suggest __unsafe first.
 const SafeCDiagInfo SafeCDiagTable[] = {
+    {"take-not-pointer", false, "'_Take' needs a pointer, not %0"},
     {"take-operand", false,
      "'_Take' moves a pointer out of a field or global and leaves "
      "null behind, so it needs a pointer that can be assigned, such as "
@@ -2739,8 +2740,12 @@ bool clang::checkSafeCTakeBuiltin(Sema &S, CallExpr *TheCall) {
     return true;
   Expr *Arg = TheCall->getArg(0);
   QualType T = Arg->getType();
-  if (!T->isPointerType() ||
-      Arg->isModifiableLvalue(S.Context) != Expr::MLV_Valid) {
+  if (!T->isPointerType()) {
+    safeCHardError(S, Arg->getExprLoc(), "take-not-pointer")
+        << T << Arg->getSourceRange();
+    return true;
+  }
+  if (Arg->isModifiableLvalue(S.Context) != Expr::MLV_Valid) {
     safeCHardError(S, Arg->getExprLoc(), "take-operand");
     return true;
   }
