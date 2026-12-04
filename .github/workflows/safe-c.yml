@@ -3,7 +3,8 @@
 # safe-c-v* also attaches the packages to a GitHub release.
 #
 # Pull requests get the quick job only: the full build is hours on three runners. The full build and gates run when a
-# change lands on main, on tags, and on a pull request labelled full-ci (for a riskier change; adding the label starts it).
+# change lands on main, on tags, and on a pull request labelled full-ci (for a riskier change; adding the label starts it;
+# Linux only on a pull request, macOS on main and tags).
 name: Safe C
 
 on:
@@ -77,6 +78,10 @@ jobs:
             name: linux-arm64
           - os: macos-15
             name: macos-arm64
+        # A full-ci pull request builds Linux only: macOS takes ~1h40 and few macOS runners are free, so
+        # it queued behind main for hours. main and tags still build macOS before a release.
+        exclude:
+          - os: ${{ github.event_name == 'pull_request' && 'macos-15' || 'none' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 360
     steps:
