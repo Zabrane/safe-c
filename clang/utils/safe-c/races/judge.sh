@@ -21,7 +21,7 @@ raced() { # binary: 0 if any of RUNS runs reports a race (or use of freed memory
 }
 for f in "$@"; do b=$(basename "$f"); t=$(mktemp -d /tmp/race.XXXXXX)
   # The plain build: Safe C's marks expand to nothing (safe-c-std/safec.h).
-  if ! /usr/bin/clang -w -g -O1 -fsanitize=thread -I"$R/safe-c-std" -include "$R/safe-c-std/safec.h" "$f" -o $t/a 2>$t/e2; then
+  if ! /usr/bin/clang -w -g -O1 -fsanitize=thread -I"$R/safe-c-std" -include "$R/safe-c-std/safec.h" ${RACES_PLAIN:+-include "$H/overlap.h"} "$f" -o $t/a 2>$t/e2; then
     echo "NOTSAN $b: $(grep -m1 error: $t/e2 | cut -c1-120)"; rm -rf $t; continue
   fi
   if [ -n "${RACES_PLAIN:-}" ]; then raced $t/a && echo "RACE $b" || echo "NORACE $b"; rm -rf $t; continue; fi
