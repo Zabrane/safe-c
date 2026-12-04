@@ -219,6 +219,23 @@ static StringRef stdRecordName(QualType T) {
 
 // A borrow the lifetime analysis follows on its own: a reference, a raw
 // pointer, or a view or iterator type.
+// An anonymous union directly in an owner class: its inline storage.
+static bool isOwnerStorageUnion(const CXXRecordDecl *RD) {
+  return RD && RD->isUnion() && RD->isAnonymousStructOrUnion() &&
+         lifetimes::isSafeCXXOwnerClass(
+             dyn_cast<CXXRecordDecl>(RD->getDeclContext()));
+}
+
+// A raw pointer field of an owner class, or a field of its storage union.
+static bool isOwnerStorageField(const FieldDecl *F) {
+  const auto *RD = dyn_cast<CXXRecordDecl>(F->getParent());
+  if (isOwnerStorageUnion(RD))
+    return true;
+  QualType T = F->getType().getCanonicalType();
+  return lifetimes::isSafeCXXOwnerClass(RD) && T->isPointerType() &&
+         !T->isFunctionPointerType();
+}
+
 static bool isTrackedBorrow(QualType T) {
   return T->isReferenceType() || lifetimes::isPointerLikeType(T);
 }
@@ -278,7 +295,7 @@ containsBorrow(QualType T, unsigned Depth = 0,
               containsBorrow(P.getAsType(), Depth + 1, Seen))
             return true;
     }
-  if (N.empty() && RD->hasDefinition()) {
+  if (N.empty() && !lifetimes::isSafeCXXOwnerClass(RD) && RD->hasDefinition()) {
     for (const FieldDecl *F : RD->fields())
       if (containsBorrow(F->getType(), Depth + 1, Seen))
         return true;
@@ -1729,6 +1746,13 @@ public:
 
   // p->m through a const unique_ptr: a const method or nothing.
   bool VisitMemberExpr(MemberExpr *ME) {
+    // An owner class's raw storage: what is live in it is the class's own
+    // invariant, which only its '__unsafe' code keeps (a checked copy of the
+    // pointer would be freed twice).
+    if (const auto *F = dyn_cast<FieldDecl>(ME->getMemberDecl());
+        F && isOwnerStorageField(F))
+      ban(S, ME->getMemberLoc(), "the raw storage of a [[gsl::Owner]] class",
+          "touch it only in methods marked '__unsafe'");
     // A view class's borrow fields are read through its methods, which the
     // checker ties to what it borrows; a field read from outside is not.
     if (const auto *F = dyn_cast<FieldDecl>(ME->getMemberDecl());
@@ -3498,7 +3522,8 @@ void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
       isSuppressed(RD))
     return;
   if (RD->isUnion()) {
-    ban(S, RD->getLocation(), "a union", "use std::variant");
+    if (!isOwnerStorageUnion(RD))
+      ban(S, RD->getLocation(), "a union", "use std::variant");
     return;
   }
   // A view class is a plain bundle of borrows and scalars: no user code runs
@@ -3577,13 +3602,38 @@ void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
         T.isDestructedType())
       ban(S, F->getLocation(), "an owning field in a view class",
           "a view class holds only borrows and plain values");
-    if (containsBorrow(T) && !lifetimes::isSafeCXXViewClass(RD))
+    if (containsBorrow(T) && !lifetimes::isSafeCXXViewClass(RD) &&
+        !isOwnerStorageField(F))
       // A borrow stored in an object outlives anything the analysis can
       // follow. Owning types and indices can be stored.
       ban(S, F->getLocation(),
           "a field holding a raw pointer, reference or view",
           "store an owning type (std::string, std::vector, std::unique_ptr, "
           "std::shared_ptr) or an index");
+  }
+  // A copy or move the compiler writes copies the raw pointer, and both
+  // objects then free it. One the class writes touches the storage, so it is
+  // '__unsafe' and the class answers for it.
+  if (lifetimes::isSafeCXXOwnerClass(RD) && !RD->isDependentContext() &&
+      llvm::any_of(RD->fields(), [](const FieldDecl *F) {
+        return !F->getType()->isRecordType() && isOwnerStorageField(F);
+      })) {
+    S.ForceDeclarationOfImplicitMembers(const_cast<CXXRecordDecl *>(RD));
+    auto CompilerWritten = [](const CXXMethodDecl *MD) {
+      return !MD->isDeleted() && !MD->isUserProvided();
+    };
+    bool Bad = llvm::any_of(RD->ctors(), [&](const CXXConstructorDecl *C) {
+      return C->isCopyOrMoveConstructor() && CompilerWritten(C);
+    });
+    Bad |= llvm::any_of(RD->methods(), [&](const CXXMethodDecl *M) {
+      return (M->isCopyAssignmentOperator() || M->isMoveAssignmentOperator()) &&
+             CompilerWritten(M);
+    });
+    if (Bad)
+      ban(S, RD->getLocation(),
+          "a [[gsl::Owner]] class with raw pointer storage and a copy or move "
+          "the compiler writes",
+          "delete it, or write it in a method marked '__unsafe'");
   }
 }
 

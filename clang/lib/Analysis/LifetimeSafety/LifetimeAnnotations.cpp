@@ -180,6 +180,11 @@ bool isSafeCXXViewClass(const CXXRecordDecl *RD) {
          RD->hasAttr<PointerAttr>() && !isInStlNamespace(RD);
 }
 
+bool isSafeCXXOwnerClass(const CXXRecordDecl *RD) {
+  return RD && RD->getASTContext().getLangOpts().SafeCXX &&
+         RD->hasAttr<OwnerAttr>() && !isInStlNamespace(RD);
+}
+
 bool paramIsLifetimeBound(const ParmVarDecl &PVD) {
   if (PVD.hasAttr<LifetimeBoundAttr>())
     return true;
