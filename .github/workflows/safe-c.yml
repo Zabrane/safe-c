@@ -118,14 +118,34 @@ jobs:
             -DLLVM_ENABLE_ASSERTIONS=ON \
             -DLLVM_OPTIMIZED_TABLEGEN=ON \
             -DLLVM_INCLUDE_TESTS=ON \
-            $([ "$RUNNER_OS" = Linux ] && echo -DLLVM_USE_LINKER=lld)
+            $([ "$RUNNER_OS" = Linux ] && echo -DLLVM_USE_LINKER=lld) \
+            $([ "$RUNNER_OS" = Linux ] && echo "$LINUX_TOOLCHAIN")
+        # Linux packages bring their own linker and runtimes, so safecc and safec++ build programs on a
+        # machine with only the C library's dev files (no gcc, no binutils): lld, compiler-rt's builtins and
+        # crtbegin/crtend, and one static libc++.a holding libc++abi and libunwind. macOS has all of these.
+        # LIBCXX_HARDENING_MODE: a built program's container bounds checks (macOS's libc++ default).
+        env:
+          LINUX_TOOLCHAIN: >-
+            -DLLVM_ENABLE_PROJECTS=clang;clang-tools-extra;lld
+            -DLLVM_ENABLE_RUNTIMES=compiler-rt;libcxx;libcxxabi;libunwind
+            -DCOMPILER_RT_BUILD_BUILTINS=ON -DCOMPILER_RT_BUILD_CRT=ON
+            -DCOMPILER_RT_BUILD_SANITIZERS=OFF -DCOMPILER_RT_BUILD_XRAY=OFF -DCOMPILER_RT_BUILD_LIBFUZZER=OFF
+            -DCOMPILER_RT_BUILD_PROFILE=OFF -DCOMPILER_RT_BUILD_MEMPROF=OFF -DCOMPILER_RT_BUILD_ORC=OFF
+            -DCOMPILER_RT_BUILD_CTX_PROFILE=OFF
+            -DLIBCXX_ENABLE_SHARED=OFF -DLIBCXXABI_ENABLE_SHARED=OFF -DLIBUNWIND_ENABLE_SHARED=OFF
+            -DLIBCXX_ENABLE_STATIC_ABI_LIBRARY=ON -DLIBCXXABI_USE_LLVM_UNWINDER=ON
+            -DLIBCXXABI_ENABLE_STATIC_UNWINDER=ON -DLIBCXXABI_STATICALLY_LINK_UNWINDER_IN_STATIC_LIBRARY=ON
+            -DLIBCXX_USE_COMPILER_RT=ON -DLIBCXXABI_USE_COMPILER_RT=ON -DLIBUNWIND_USE_COMPILER_RT=ON
+            -DLIBCXX_HARDENING_MODE=fast
+            -DLIBCXX_INCLUDE_TESTS=OFF -DLIBCXXABI_INCLUDE_TESTS=OFF -DLIBUNWIND_INCLUDE_TESTS=OFF
+            -DCOMPILER_RT_INCLUDE_TESTS=OFF
 
       - name: Build
         # clangd and clang-scan-deps ship so editors and C++20 module scanning understand -fsafe-c and
         # -fsafe-cxx (issue 37); the system's copies reject those flags.
         # LTO: on macOS the driver always passes -lto_library <clang>/../lib/libLTO.dylib, and ld warns when it is missing.
         # opt: the gates (macOS only) run lit tests of the Safe C llvm passes.
-        run: ninja -C build clang clangd clang-scan-deps FileCheck count not split-file llvm-config $([ "$RUNNER_OS" = macOS ] && echo LTO opt)
+        run: ninja -C build clang clangd clang-scan-deps FileCheck count not split-file llvm-config $([ "$RUNNER_OS" = macOS ] && echo LTO opt) $([ "$RUNNER_OS" = Linux ] && echo lld runtimes)
 
       - name: Ownership checker is in this build
         if: runner.os == 'macOS'
@@ -168,6 +188,16 @@ jobs:
           (cd safe-c-types && find . -name "*.h" -not -path "./tests/*" | tar cf - -T -) | (cd $D/share/safe-c-types && tar xf -)
           cp -R build/lib/clang $D/lib/
           if [ -f build/lib/libLTO.dylib ]; then cp build/lib/libLTO.dylib $D/lib/; fi
+          # Linux: the linker and the C++ runtime (see Configure). safecc and safec++ use them when bin/ld.lld exists.
+          if [ "$RUNNER_OS" = Linux ]; then
+            cp -L build/bin/lld $D/bin/ld.lld
+            T=$(build/bin/clang -print-target-triple)
+            mkdir -p $D/include $D/lib/$T
+            cp -R build/include/c++ $D/include/
+            cp -R build/include/$T $D/include/
+            cp build/lib/$T/libc++.a build/lib/$T/libc++abi.a build/lib/$T/libunwind.a $D/lib/$T/
+            ls build/lib/clang/*/lib/$T/ | grep -q crtbegin || { echo 'compiler-rt has no crtbegin.o'; exit 1; }
+          fi
           cp README.md $D/
           cp -R try $D/try
           tar czf $D.tar.gz $D
@@ -194,9 +224,8 @@ jobs:
           [ $rc = 133 ] || [ $rc = 132 ] || { echo "try/overflow.c exited $rc, not a bounds trap"; exit 1; }
 
       # safec++ as a user gets it: rejects a reference kept across push_back, and builds and runs a
-      # program. macOS only: building needs libc++, which the Linux runner does not have.
+      # program (Linux: with the package's own libc++).
       - name: Packaged safec++ works
-        if: runner.os == 'macOS'
         run: |
           D=safe-c-${{ matrix.name }}
           ! $D/bin/safec++ -fsyntax-only clang/utils/safe-cxx/spike/bad/b01-push-back.cpp 2>err.txt ||
@@ -207,6 +236,24 @@ jobs:
           $D/bin/safec++ clang/utils/safe-cxx/spike/trap/t01-index.cpp -o t01
           set +e; ./t01 2>/dev/null; rc=$?; set -e
           [ $rc = 133 ] || [ $rc = 132 ] || { echo "t01-index.cpp exited $rc, not a bounds trap"; exit 1; }
+
+      # A machine with only the C library's dev files: no gcc, no binutils, no libstdc++. safecc and safec++
+      # must still build and run programs, with the package's lld, compiler-rt and libc++.
+      - name: Packaged compilers work on a bare machine
+        if: runner.os == 'Linux'
+        run: |
+          D=safe-c-${{ matrix.name }}
+          docker run --rm -v "$PWD:/w" -w /w ubuntu:24.04 sh -ec "
+            apt-get update -qq && apt-get install -y -qq --no-install-recommends libc6-dev >/dev/null
+            ! command -v ld && ! command -v gcc && ! command -v cc
+            $D/bin/safecc clang/utils/safe-c/smoke/hello.c -o /tmp/h && [ \"\$(/tmp/h)\" = 'hello, safe c' ]
+            $D/bin/safec++ clang/utils/safe-c/smoke/hello.cpp -o /tmp/hc && [ \"\$(/tmp/hc)\" = 'hello, safe c++' ]
+            $D/bin/safecc $D/try/overflow.c -o /tmp/o; set +e; /tmp/o 2>/dev/null; rc=\$?; set -e
+            [ \$rc = 133 ] || [ \$rc = 132 ] || { echo \"overflow exited \$rc\"; exit 1; }
+            $D/bin/safec++ clang/utils/safe-cxx/spike/trap/t01-index.cpp -o /tmp/t; set +e; /tmp/t 2>/dev/null; rc=\$?; set -e
+            [ \$rc = 133 ] || [ \$rc = 132 ] || { echo \"t01 exited \$rc\"; exit 1; }
+            echo 'bare machine: C and C++ build and run'
+          "
 
       # clangd and clang-scan-deps as a user gets them: both take the Safe C flags, and clangd
       # reports Safe C's errors, both those found while parsing (bounds) and ownership (found on ClangIR).
