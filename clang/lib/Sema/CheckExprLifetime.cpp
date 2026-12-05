@@ -467,7 +467,9 @@ static void visitFunctionCallArguments(IndirectLocalPath &Path, Expr *Call,
                     !Callee->hasAttr<CoroDisableLifetimeBoundAttr>();
   }
 
-  if (ObjectArg) {
+  // A view class method's view result borrows what the object borrows, not
+  // the object; the flow analysis tracks that.
+  if (ObjectArg && !lifetimes::safeCXXResultBorrowsViewTargets(Callee)) {
     bool CheckCoroObjArg = CheckCoroCall;
     // Coroutine lambda objects with empty capture list are not lifetimebound.
     if (auto *LE = dyn_cast<LambdaExpr>(ObjectArg->IgnoreImplicit());

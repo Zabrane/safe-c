@@ -146,6 +146,9 @@ private:
   llvm::DenseSet<const Decl *> VerifiedLiftimeboundEscapes;
   // Parameters whose borrow reaches a return, moved or not.
   llvm::SmallPtrSet<const ParmVarDecl *, 4> ReturnedParams;
+  // A return of a view class method under safeCXXResultBorrowsViewTargets
+  // that borrows the object itself.
+  const Expr *ViewSelfReturn = nullptr;
   const LoanPropagationAnalysis &LoanPropagation;
   const MovedLoansAnalysis &MovedLoans;
   const LiveOriginsAnalysis &LiveOrigins;
@@ -191,6 +194,8 @@ public:
         else if (const auto *OEF = F->getAs<OriginEscapesFact>())
           checkAnnotations(OEF);
     issuePendingWarnings();
+    if (ViewSelfReturn && SemaHelper)
+      SemaHelper->reportSafeCXXCall(ViewSelfReturn, 4);
     inferSafeCXXReturnContract();
     suggestAnnotations();
     if (LSOpts.CheckFieldOriginEscape)
@@ -261,7 +266,11 @@ public:
     };
     auto CheckImplicitThis = [&](const CXXMethodDecl *MD) {
       if (auto *ReturnEsc = dyn_cast<ReturnEscapeFact>(OEF)) {
-        if (implicitObjectParamIsLifetimeBound(MD))
+        // Callers take the result to carry only what the object borrows.
+        if (safeCXXResultBorrowsViewTargets(MD)) {
+          if (!ViewSelfReturn)
+            ViewSelfReturn = ReturnEsc->getReturnExpr();
+        } else if (implicitObjectParamIsLifetimeBound(MD))
           VerifiedLiftimeboundEscapes.insert(MD);
         else
           AnnotationWarningsMap.try_emplace(MD, ReturnEsc->getReturnExpr());

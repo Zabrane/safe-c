@@ -1868,6 +1868,18 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
     OriginList *ArgList = getOriginsList(*Args[I]);
     if (!ArgList)
       continue;
+    // Safe C++: the result carries what the view object borrows, wherever it
+    // is (a variable, a temporary, *this), and no borrow of the object.
+    if (I == 0 && SafeCXX && hasImplicitObjectArg(*FD) &&
+        safeCXXResultBorrowsViewTargets(FD)) {
+      if (OriginList *Target = ArgList->peelOuterOrigin()) {
+        CurrentBlockFacts.push_back(FactMgr.createFact<OriginFlowFact>(
+            CallList->getOuterOriginID(), Target->getOuterOriginID(), KillSrc,
+            /*Interior=*/true, nullptr, /*AnyDepth=*/true));
+        KillSrc = false;
+      }
+      continue;
+    }
     bool ShouldTrackArg = getTrackedArgInfo(FD, Args, I).has_value();
     if (IsGslConstruction) {
       // TODO: document with code example.

@@ -181,6 +181,22 @@ bool isSafeCXXViewClass(const CXXRecordDecl *RD) {
          RD->hasAttr<PointerAttr>() && !isInStlNamespace(RD);
 }
 
+bool safeCXXResultBorrowsViewTargets(const FunctionDecl *FD) {
+  const auto *MD = dyn_cast_or_null<CXXMethodDecl>(FD);
+  // A virtual method's body may live in a class that is not a view class.
+  // A callable view's operator() is elided like a free function.
+  if (!MD || !MD->isImplicitObjectMemberFunction() || MD->isVirtual() ||
+      isa<CXXConstructorDecl>(MD) || MD->getOverloadedOperator() == OO_Call ||
+      !isSafeCXXViewClass(MD->getParent()))
+    return false;
+  QualType R = MD->getReturnType();
+  // The first declaration decides, so every caller sees one contract even if
+  // only the definition is marked __unsafe.
+  return !R->isReferenceType() && !R->isPointerType() &&
+         safeCXXElidedLifetimeBound(MD) &&
+         !isSafeCXXUnsafeDecl(MD->getCanonicalDecl());
+}
+
 bool isSafeCXXOwnerClass(const CXXRecordDecl *RD) {
   return RD && RD->getASTContext().getLangOpts().SafeCXX &&
          RD->hasAttr<OwnerAttr>() && !isInStlNamespace(RD);

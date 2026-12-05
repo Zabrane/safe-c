@@ -221,7 +221,10 @@ public:
         {"an iterator range whose ends may come from different containers",
          "take both ends from the same container"},
         {"a call that may change memory a borrow still in use points into",
-         "take the borrow again after the call"}};
+         "take the borrow again after the call"},
+        {"a view class method returning by value a view of the object itself",
+         "a view class method returning a view may only return what the "
+         "class borrows; return a reference to borrow the object itself"}};
     S.Diag(Arg->getExprLoc(), diag::err_safe_cxx_banned)
         << What[Which][0] << What[Which][1];
   }
