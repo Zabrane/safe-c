@@ -479,6 +479,12 @@ public:
       S.Diag(EscapeField->getLocation(),
              diag::note_lifetime_safety_escapes_to_field_here)
           << EscapeField->getSourceRange();
+    // Safe C++ infers the contract of an internal function from its body;
+    // only a function other files may call needs the annotation.
+    if (const auto *Fn = dyn_cast<FunctionDecl>(ParmToAnnotate->getDeclContext());
+        S.getLangOpts().SafeCXX && Fn && Fn->isExternallyVisible() &&
+        !isa<CXXMethodDecl>(Fn) && isa<const Expr *>(Target))
+      S.Diag(Fn->getLocation(), diag::note_safe_cxx_make_internal_to_infer);
   }
 
   void reportLifetimeboundViolation(

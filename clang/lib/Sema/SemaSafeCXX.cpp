@@ -3247,6 +3247,13 @@ static void checkLifetimeBoundSignature(Sema &S, const FunctionDecl *FD) {
             "[[clang::lifetimebound]] on a parameter passed by value",
             "a copy dies when the call returns; take it by reference");
     }
+  // A contract inferred from the body (an implicit attribute on the last
+  // declaration) only narrows what earlier callers assumed, so it is not a
+  // disagreement.
+  auto hasWrittenLifetimeBound = [](const ParmVarDecl *P) {
+    return llvm::any_of(P->specific_attrs<LifetimeBoundAttr>(),
+                        [](const LifetimeBoundAttr *A) { return !A->isImplicit(); });
+  };
   auto Same = [](const FunctionDecl *A, const FunctionDecl *B) {
     if (A->getNumParams() != B->getNumParams())
       return true;
@@ -3260,8 +3267,8 @@ static void checkLifetimeBoundSignature(Sema &S, const FunctionDecl *FD) {
   for (const FunctionDecl *R : FD->redecls())
     if (R != FD)
       for (unsigned I = 0; I < FD->getNumParams() && I < R->getNumParams(); ++I)
-        if (FD->getParamDecl(I)->hasAttr<LifetimeBoundAttr>() !=
-            R->getParamDecl(I)->hasAttr<LifetimeBoundAttr>()) {
+        if (hasWrittenLifetimeBound(FD->getParamDecl(I)) !=
+            hasWrittenLifetimeBound(R->getParamDecl(I))) {
           ban(S, FD->getLocation(),
               "declarations that disagree about [[clang::lifetimebound]]",
               "a caller between them would believe the earlier one; mark the "
