@@ -219,6 +219,39 @@ inline bool bindsLifetimeParam(const LifetimeBinding &B, unsigned I) {
 // references and views and is tracked like a string_view.
 bool isSafeCXXViewClass(const CXXRecordDecl *RD);
 
+// Safe C++: the view a std container of views (or a std::span of views)
+// carries (Token for std::optional<Token> or std::vector<Token>, string_view
+// for std::vector<std::string_view>), or a null type. Such a container is one
+// value holding the borrows of all its elements: its origins are the
+// element's.
+QualType getSafeCXXContainedView(QualType T);
+
+// Safe C++: a std container of views that owns its elements (not a
+// std::span, which views them).
+bool isSafeCXXViewContainer(QualType T);
+
+// Safe C++: the element view of a library iterator into a std container of
+// views (vector<Token>::iterator gives Token), or a null type.
+QualType getSafeCXXIteratorView(QualType T, unsigned Depth = 0);
+
+// Safe C++: the element view of a container of views, a span of them or an
+// iterator into one; a value of such a type carries the elements' borrows.
+QualType getSafeCXXViewSource(QualType T);
+
+// Safe C++: a view that may be the element of a std container of views: a
+// std view or a view class, not an iterator and not itself a container.
+bool isSafeCXXElementView(QualType T);
+
+// Safe C++: the view of a std container of views, an iterator into one, or
+// the view itself, reached through references and pointers (Token& and
+// std::optional<Token> both give Token).
+QualType getSafeCXXCarriedView(QualType T);
+
+// Safe C++: for an element of a std container of views named through the
+// container (o.value(), *o, v[i], v.front()), the container expression; else
+// null.
+const Expr *getSafeCXXElementContainer(const Expr *E);
+
 // Safe C++: a view class has one lifetime, everything it borrows. A method of
 // one that returns a view, iterator or view class by value (and names no
 // lifetimebound) hands out part of that, not a borrow of the view object, as

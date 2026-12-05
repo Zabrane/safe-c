@@ -271,8 +271,11 @@ static bool hasRawPointerStorage(const CXXRecordDecl *RD) {
   });
 }
 
+// A std container of views (std::optional<Token>) is tracked as one value
+// holding what its elements borrow.
 static bool isTrackedBorrow(QualType T) {
-  return T->isReferenceType() || lifetimes::isPointerLikeType(T);
+  return T->isReferenceType() || lifetimes::isPointerLikeType(T) ||
+         !lifetimes::getSafeCXXContainedView(T).isNull();
 }
 
 // Whether a value of type T can hold a borrow: a reference, pointer, view or
@@ -1712,6 +1715,13 @@ public:
                   DD->getType().getNonReferenceType()->getAsCXXRecordDecl()))
       ban(S, VD->getLocation(), "a structured binding of a view class",
           "read it through its methods");
+    // std::array's get<> hands out an element the checker would see only as
+    // a part of the hidden copy, not as a view of what the elements borrow.
+    if (const auto *DD = dyn_cast<DecompositionDecl>(VD);
+        DD && lifetimes::isSafeCXXViewContainer(
+                  DD->getType().getNonReferenceType()))
+      ban(S, VD->getLocation(), "a structured binding of a container of views",
+          "index it: a[0]");
     // A tuple-like class of our own binds through its get<>, whose borrows
     // into the object are not followed: bind aggregates, std::pair,
     // std::tuple and std::array only.
@@ -2011,6 +2021,149 @@ public:
   const Expr *CurCall = nullptr;
   const FunctionDecl *Fn = nullptr;
 
+  // A container of views gains borrows only through its own variable (or a
+  // temporary): the checker adds what goes in to that variable, and could
+  // not to one reached through a reference, a ?: or std::move.
+  static bool namesContainerVariable(const Expr *E) {
+    E = E->IgnoreParenImpCasts();
+    if (isa<MaterializeTemporaryExpr>(E) || E->isPRValue())
+      return true;
+    const auto *DRE = dyn_cast<DeclRefExpr>(E);
+    const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+    return VD && !VD->getType()->isReferenceType();
+  }
+
+  // A library call that may change a container of views (a non-const method,
+  // or one taking it by non-const reference) must be given its variable.
+  void checkViewContainerTargets(const FunctionDecl *FD,
+                                 ArrayRef<const Expr *> Args, unsigned Shift) {
+    if (!inStd(FD))
+      return;
+    const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+    for (unsigned I = 0; I < Args.size(); ++I) {
+      // A method of an internal base (optional::reset) is given the
+      // container through a cast.
+      if (!lifetimes::isSafeCXXViewContainer(
+              Args[I]->IgnoreParenImpCasts()->getType()))
+        continue;
+      bool Changes;
+      if (I < Shift)
+        Changes = MD && MD->isInstance() && !MD->isConst();
+      else {
+        if (I - Shift >= FD->getNumParams())
+          continue;
+        QualType P = FD->getParamDecl(I - Shift)->getType();
+        Changes = P->isLValueReferenceType() &&
+                  !P.getNonReferenceType().isConstQualified();
+      }
+      if (Changes && !namesContainerVariable(Args[I]))
+        ban(S, Args[I]->getBeginLoc(),
+            "changing a container of views other than through its variable",
+            "call the method on the variable that holds the container");
+    }
+  }
+
+  // A way to write the elements of a container of views other than the
+  // container itself: an iterator or span whose elements are not const.
+  static bool isMutableViewChannel(QualType T) {
+    T = T.getNonReferenceType();
+    QualType E = lifetimes::getSafeCXXViewSource(T);
+    if (E.isNull() || lifetimes::isSafeCXXViewContainer(T))
+      return false;
+    if (lifetimes::getSafeCXXContainedView(T).isNull()) {
+      // An iterator: it writes if its reference type is not const.
+      const auto *RD = T->getAsCXXRecordDecl();
+      if (!RD)
+        return true;
+      for (const NamedDecl *ND :
+           RD->lookup(&RD->getASTContext().Idents.get("reference")))
+        if (const auto *TD = dyn_cast<TypedefNameDecl>(ND))
+          return !TD->getUnderlyingType()
+                      .getNonReferenceType()
+                      .isConstQualified();
+      return true;
+    }
+    return !viewPointsAtConst(T);
+  }
+
+  // The library may write elements through an iterator or span it is given
+  // only by permuting them; anything else (std::fill, std::copy into
+  // v.begin(), std::ranges::fill(span, t)) could store a view the
+  // container's borrows do not include. An inserter would add one.
+  void checkViewChannelArgs(const FunctionDecl *FD,
+                            ArrayRef<const Expr *> Args, unsigned Shift) {
+    if (!inStd(FD) || (FD->isOverloadedOperator() && !isa<CXXMethodDecl>(FD)))
+      return;
+    StringRef N = calledName(FD);
+    if (N == "back_inserter" || N == "front_inserter" || N == "inserter") {
+      for (const Expr *A : Args)
+        if (lifetimes::isSafeCXXViewContainer(A->getType()))
+          ban(S, A->getBeginLoc(), "an inserter into a container of views",
+              "add the elements with the container's own push_back or "
+              "insert");
+      return;
+    }
+    // The container's own methods and constructors, and those of its
+    // iterators and spans, only read the iterators they are given.
+    if (const auto *MD = dyn_cast<CXXMethodDecl>(FD)) {
+      QualType Cls = S.Context.getCanonicalTagType(MD->getParent());
+      if (!lifetimes::getSafeCXXViewSource(Cls).isNull() ||
+          lifetimes::isLibraryIteratorType(Cls))
+        return;
+    }
+    static const llvm::StringSet<> Permutes = {
+        // Read only.
+        "begin", "end", "cbegin", "cend", "rbegin", "rend", "crbegin",
+        "crend", "next", "prev", "distance", "advance", "size", "ssize",
+        "empty", "data", "as_const", "find", "find_if",
+        "find_if_not", "find_end", "find_first_of", "count", "count_if",
+        "all_of", "any_of", "none_of", "for_each", "for_each_n", "equal",
+        "mismatch", "search", "search_n", "adjacent_find", "lower_bound",
+        "upper_bound", "equal_range", "binary_search", "min_element",
+        "max_element", "minmax_element", "is_sorted", "is_sorted_until",
+        "is_partitioned", "partition_point", "is_heap", "is_heap_until",
+        "contains", "starts_with", "ends_with", "lexicographical_compare",
+        "is_permutation", "includes",
+        // Permute within one range.
+        "sort", "stable_sort", "partial_sort", "nth_element", "reverse",
+        "rotate", "shuffle", "partition", "stable_partition", "unique",
+        "remove", "remove_if", "make_heap", "push_heap", "pop_heap",
+        "sort_heap", "next_permutation", "prev_permutation",
+        "inplace_merge"};
+    // std::move(x) and std::forward<T>(x) only cast; the algorithm
+    // std::move(first, last, out) writes.
+    if (Permutes.contains(N) ||
+        ((N == "move" || N == "forward") && Args.size() == Shift + 1))
+      return;
+    for (unsigned I = Shift; I < Args.size(); ++I)
+      if (isMutableViewChannel(Args[I]->getType())) {
+        ban(S, Args[I]->getBeginLoc(),
+            "handing an iterator or span that can write views to the library",
+            "change the elements through the container's own variable "
+            "(v[i] = t, v.push_back(t), std::ranges::fill(v, t))");
+        return;
+      }
+  }
+
+  // An element of a container of views is replaced through the container's
+  // variable (o.value() = t, *o = t, v[i] = t), where the checker adds the
+  // new borrows to the container. Through any other reference (an iterator,
+  // a span) it could not.
+  void checkViewElementAssign(const Expr *LHS, SourceLocation Loc) {
+    QualType T = LHS->getType();
+    if (!lifetimes::isSafeCXXElementView(T))
+      return;
+    const Expr *E = LHS->IgnoreParenImpCasts();
+    if (isa<DeclRefExpr>(E) || isa<MemberExpr>(E))
+      return;
+    if (const Expr *Obj = lifetimes::getSafeCXXElementContainer(E);
+        Obj && namesContainerVariable(Obj))
+      return;
+    ban(S, Loc, "assigning a view through a reference",
+        "assign the variable that holds it, or the element through its "
+        "container's variable (o = t, *o = t, v[i] = t)");
+  }
+
   // A view class's borrows are set by its constructor and nowhere else.
   void checkViewFieldAssign(const Expr *LHS, SourceLocation Loc) {
     const auto *ME = dyn_cast<MemberExpr>(LHS->IgnoreParenImpCasts());
@@ -2023,6 +2176,7 @@ public:
         !isa_and_nonnull<CXXConstructorDecl>(Fn))
       ban(S, Loc, "changing what a view class borrows",
           "build a new one; its borrows are set by its constructor");
+    checkViewElementAssign(LHS, Loc);
   }
 
   // A member of an allowed type, an operator, or a listed function. The
@@ -2253,6 +2407,8 @@ public:
 
   void checkArgsRest(const FunctionDecl *FD, ArrayRef<const Expr *> Args,
                      unsigned Shift, SourceLocation Loc) {
+    checkViewContainerTargets(FD, Args, Shift);
+    checkViewChannelArgs(FD, Args, Shift);
     using lifetimes::LibraryParamRole;
     const llvm::SmallVector<lifetimes::LibraryParam, 8> Roles =
         lifetimes::getLibraryParamRoles(FD);
@@ -2351,7 +2507,12 @@ public:
     if (Reassigns)
       for (unsigned I = Shift; I < Args.size(); ++I)
         if (I - Shift < FD->getNumParams() &&
-            isMutableBorrowRef(FD->getParamDecl(I - Shift)->getType())) {
+            isMutableBorrowRef(FD->getParamDecl(I - Shift)->getType()) &&
+            // swap(o, p) of two containers of views: each gains the
+            // other's borrows.
+            (!inStd(FD) ||
+             !lifetimes::isSafeCXXViewContainer(
+                 FD->getParamDecl(I - Shift)->getType().getNonReferenceType()))) {
           ban(S, Args[I]->getBeginLoc(),
               "passing a reference, view or iterator variable to be changed",
               "assign the new value where the variable is declared");
@@ -3265,8 +3426,11 @@ static void checkLifetimeBoundSignature(Sema &S, const FunctionDecl *FD) {
   for (const ParmVarDecl *P : FD->parameters())
     if (P->hasAttr<LifetimeBoundAttr>()) {
       QualType T = P->getType();
+      // A container of views passed by value lends what its elements
+      // borrow, as a view passed by value does.
       if (!T->isReferenceType() && !T->isPointerType() &&
-          !lifetimes::isPointerLikeType(T))
+          !lifetimes::isPointerLikeType(T) &&
+          lifetimes::getSafeCXXContainedView(T).isNull())
         ban(S, P->getLocation(),
             "[[clang::lifetimebound]] on a parameter passed by value",
             "a copy dies when the call returns; take it by reference");
@@ -3807,7 +3971,14 @@ void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
                 (lifetimes::isPointerLikeType(T) &&
                  !lifetimes::isSafeCXXViewClass(T->getAsCXXRecordDecl())) ||
                 T->isScalarType();
-      if (!OK)
+      // A span or iterator over views borrows twice (the storage and what the
+      // elements borrow); a view class field carries one borrow only.
+      if (OK && !lifetimes::getSafeCXXViewSource(T).isNull())
+        Plain(F->getLocation(),
+              "a span or iterator over views as a field of a view class");
+      else if (!OK && T->isArrayType())
+        Plain(F->getLocation(), "an array field in a view class");
+      else if (!OK)
         Plain(F->getLocation(), "a field of class type in a view class");
     }
   }

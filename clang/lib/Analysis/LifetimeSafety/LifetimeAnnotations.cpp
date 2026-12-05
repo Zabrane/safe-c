@@ -112,13 +112,24 @@ getImplicitObjectParamLifetimeBoundAttr(const FunctionDecl *FD) {
 }
 
 static bool canCarryBorrow(QualType T) {
-  return T->isReferenceType() || T->isPointerType() || isGslPointerType(T);
+  return T->isReferenceType() || T->isPointerType() || isGslPointerType(T) ||
+         !getSafeCXXContainedView(T).isNull();
 }
 
 bool safeCXXElidedLifetimeBound(const FunctionDecl *FD) {
   if (!FD || !FD->getASTContext().getLangOpts().SafeCXX ||
       isa<CXXConstructorDecl>(FD) || !canCarryBorrow(FD->getReturnType()))
     return false;
+  // A std container of views handing out an element by value (value_or)
+  // gives what the elements borrow, not a borrow of the container: the
+  // container rules flow that.
+  if (const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+      MD && MD->isInstance() && !FD->getReturnType()->isReferenceType()) {
+    QualType E = getSafeCXXContainedView(MD->getThisType()->getPointeeType());
+    if (!E.isNull() &&
+        FD->getReturnType().getCanonicalType().getUnqualifiedType() == E)
+      return false;
+  }
   FD = getDeclWithMergedLifetimeBoundAttrs(FD);
   // Explicit annotations say exactly which parameters the result borrows.
   if (getLifetimeContract(FD))
@@ -154,6 +165,11 @@ static bool elidedFromThisOnly(const FunctionDecl *FD) {
 static bool elidedSourceMatches(const FunctionDecl *FD, QualType Source) {
   QualType R = borrowedType(FD->getReturnType());
   auto Matches = [&](QualType T) { return borrowedType(T) == R; };
+  // A container of views may be filled from anything (lex(v, s) adds tokens
+  // of s to v), so it borrows from every parameter that can carry a borrow.
+  if (isSafeCXXViewContainer(R))
+    return !(R->isRecordType() &&
+             Source.getNonReferenceType()->isScalarType());
   bool AnyMatch = llvm::any_of(FD->parameters(), [&](const ParmVarDecl *P) {
     return canCarryBorrow(P->getType()) && Matches(P->getType());
   });
@@ -186,6 +202,109 @@ bool implicitObjectParamIsLifetimeBound(const FunctionDecl *FD) {
 bool isSafeCXXViewClass(const CXXRecordDecl *RD) {
   return RD && RD->getASTContext().getLangOpts().SafeCXX &&
          RD->hasAttr<PointerAttr>() && !isInStlNamespace(RD);
+}
+
+// The std containers that may hold views, and std::span, which views them.
+// A map or set is not one: its lookups hash or compare elements through user
+// code the checker does not follow. A list is not one either: nothing needs
+// it, and its iterators outlive insertion.
+static bool isSafeCXXViewContainerName(StringRef N) {
+  return N == "optional" || N == "vector" || N == "array" || N == "deque" ||
+         N == "span";
+}
+
+bool isSafeCXXElementView(QualType T) {
+  T = T.getNonReferenceType().getCanonicalType().getUnqualifiedType();
+  const auto *RD = T->getAsCXXRecordDecl();
+  return RD && RD->getASTContext().getLangOpts().SafeCXX &&
+         isGslPointerType(T) && !isLibraryIteratorType(T) &&
+         getSafeCXXContainedView(T).isNull();
+}
+
+QualType getSafeCXXContainedView(QualType T) {
+  T = T.getCanonicalType();
+  const auto *CTSD = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+      T->getAsCXXRecordDecl());
+  if (!CTSD || !CTSD->getASTContext().getLangOpts().SafeCXX ||
+      !CTSD->getIdentifier() || !isInStlNamespace(CTSD) ||
+      !isSafeCXXViewContainerName(CTSD->getName()) ||
+      CTSD->getTemplateArgs().size() == 0 ||
+      CTSD->getTemplateArgs()[0].getKind() != TemplateArgument::Type)
+    return {};
+  QualType E = CTSD->getTemplateArgs()[0].getAsType();
+  if (E->isReferenceType() || !isSafeCXXElementView(E))
+    return {};
+  return E.getCanonicalType().getUnqualifiedType();
+}
+
+bool isSafeCXXViewContainer(QualType T) {
+  return !getSafeCXXContainedView(T).isNull() && !isGslPointerType(T);
+}
+
+QualType getSafeCXXIteratorView(QualType T, unsigned Depth) {
+  T = T.getCanonicalType();
+  const auto *CTSD = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+      T->getAsCXXRecordDecl());
+  if (Depth > 4 || !CTSD || !CTSD->getASTContext().getLangOpts().SafeCXX ||
+      !isLibraryIteratorType(T))
+    return {};
+  // vector<Token>::iterator is __wrap_iter<Token *>, a deque's names Token
+  // and Token *, a reverse_iterator or bounded iterator wraps another one.
+  for (const TemplateArgument &A : CTSD->getTemplateArgs().asArray()) {
+    if (A.getKind() != TemplateArgument::Type)
+      continue;
+    QualType AT = A.getAsType();
+    if (AT->isPointerType() && isSafeCXXElementView(AT->getPointeeType()))
+      return AT->getPointeeType().getCanonicalType().getUnqualifiedType();
+    if (QualType E = getSafeCXXIteratorView(AT, Depth + 1); !E.isNull())
+      return E;
+  }
+  return {};
+}
+
+QualType getSafeCXXViewSource(QualType T) {
+  if (QualType E = getSafeCXXContainedView(T); !E.isNull())
+    return E;
+  return getSafeCXXIteratorView(T);
+}
+
+QualType getSafeCXXCarriedView(QualType T) {
+  for (unsigned Depth = 0; Depth < 4; ++Depth) {
+    T = T.getNonReferenceType();
+    if (!T->isPointerType())
+      break;
+    T = T->getPointeeType();
+  }
+  if (QualType E = getSafeCXXViewSource(T); !E.isNull())
+    return E;
+  if (isSafeCXXElementView(T))
+    return T.getCanonicalType().getUnqualifiedType();
+  return {};
+}
+
+const Expr *getSafeCXXElementContainer(const Expr *E) {
+  E = E->IgnoreParenImpCasts();
+  const Expr *Obj = nullptr;
+  const FunctionDecl *FD = nullptr;
+  if (const auto *MCE = dyn_cast<CXXMemberCallExpr>(E)) {
+    Obj = MCE->getImplicitObjectArgument();
+    FD = MCE->getMethodDecl();
+  } else if (const auto *OC = dyn_cast<CXXOperatorCallExpr>(E);
+             OC && OC->getNumArgs() >= 1 &&
+             (OC->getOperator() == OO_Star ||
+              OC->getOperator() == OO_Subscript)) {
+    Obj = OC->getArg(0);
+    FD = OC->getDirectCallee();
+  }
+  if (!Obj || !FD || !E->isGLValue() || !isInStlNamespace(FD))
+    return nullptr;
+  // An accessor of an internal base is given the container through a cast.
+  Obj = Obj->IgnoreParenImpCasts();
+  QualType V = getSafeCXXContainedView(Obj->getType());
+  if (V.isNull() || !isSafeCXXViewContainer(Obj->getType()) ||
+      V != E->getType().getCanonicalType().getUnqualifiedType())
+    return nullptr;
+  return Obj;
 }
 
 const LifetimeParamsAttr *getLifetimeParams(const CXXRecordDecl *RD) {

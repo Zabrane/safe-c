@@ -156,6 +156,19 @@ private:
   // For instance methods, Args[0] is the implicit 'this' pointer.
   void handleSafeCXXCallArgs(const Expr *Call, const FunctionDecl *FD,
                              ArrayRef<const Expr *> Args);
+  /// Safe C++: a call into the standard library that puts views into a
+  /// container of views (push_back, emplace, operator=, a constructor) adds
+  /// their borrows to the container's; one that takes a view out (value(),
+  /// v[i], an iterator) gives the result the container's. Replace runs
+  /// before the call's uses (operator=, clear and reset drop the old
+  /// borrows), Add after them, Result once the result has its origins.
+  enum class ViewContainerStep { Replace, Add, Result };
+  /// Safe C++: ends every borrow of a container of views (a reference to it,
+  /// or into it) when \p Change gives it new borrows.
+  void invalidateViewContainer(const Expr *Container, const Expr *Change);
+  void handleSafeCXXViewContainerCall(const Expr *Call, const FunctionDecl *FD,
+                                      ArrayRef<const Expr *> Args,
+                                      ViewContainerStep Step);
   void handleInvalidatingCall(const Expr *Call, const FunctionDecl *FD,
                               ArrayRef<const Expr *> Args);
 
