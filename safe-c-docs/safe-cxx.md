@@ -49,7 +49,7 @@ overflow, division by zero and a shift by too much stop the program too; unsigne
 |---|---|
 | `new`, `delete`, raw memory functions | `std::make_unique`, `std::make_shared`, a container |
 | `reinterpret_cast`, `const_cast`, C casts, `static_cast` down a hierarchy | `dynamic_cast`, `std::bit_cast` on plain data |
-| Pointer arithmetic, `&x`, indexing a raw pointer or C array | references, `std::array`, `std::vector`, `std::span` |
+| Pointer arithmetic, `&x`, indexing a raw pointer or C array (except reading a const table, below) | references, `std::array`, `std::vector`, `std::span` |
 | Unions, `mutable` | `std::variant`; const methods that change nothing |
 | A field that holds a borrow; a container of references or iterators (`optional<int&>`), a map or set of views, or a container of containers of views | an owning type, a view class, or one of the containers of views below |
 | A lambda that captures by reference and can outlive the call | capture by value, pass it to a standard algorithm, or keep it in a local that is only called |
@@ -62,18 +62,32 @@ overflow, division by zero and a shift by too much stop the program too; unsigne
 
 Each error message gives the replacement, so most fixes follow from the message alone.
 
+A default argument runs in every call that leaves it out, so it is held to the same rules as a function body,
+also on an `__unsafe` function; a template's default argument is checked for each instantiation.
+
 ### C strings
 
 `std::string`, `std::string_view` and streams take a raw `const char*` only when it is a string literal, a
-`std::string`'s `c_str()`, or a `constexpr` variable with static storage initialized from a string literal
-(`constexpr const char* const kMsg = "bad file";`, or `constexpr char kMsg[] = "bad file";` at namespace scope, as a
-static member or as a static local). A local `constexpr` array is on the stack and a `const` pointer that is not
-`constexpr` could point anywhere, so both are refused.
+`std::string`'s `c_str()`, or a variable with static storage initialized from a string literal: a pointer to
+const that is itself const (`const char* const kMsg = "bad file";`, with or without `constexpr`) or a `constexpr`
+char array (`constexpr char kMsg[] = "bad file";`), at namespace scope, as a static member or as a static local. A
+static member needs its initializer where it is declared (`inline static const char* const`), not in a later
+definition. Refused: a local `constexpr` array (it is on the stack), a pointer that is not itself const
+(`const char* k` can be set to anything later), and any other initializer (`static const char* const k = s.c_str();`).
 
 An array of known bound, such as a parameter `const char (&s)[N]`, carries its size in its type. `std::span(s)` and
 `std::span<const char, N>(s)` view all of it, and `std::string_view(s, n)` is allowed when `n` is a constant no larger
 than `N` (`N - 1` leaves out the terminator; in a template, the check is made for each `N`). A length known only at run
 time, a span built from a pointer and a count, or a plain pointer is refused.
+
+### Const tables
+
+A const array of numbers with static storage and a known bound may be read by index, named directly:
+`static constexpr char hexDigits[] = "0123456789abcdef"; ... hexDigits[v & 0xf]`, at namespace scope, as a static
+member or as a static local. A constant index must be inside the array; a run-time index is checked when it runs, and
+one outside the array stops the program. Refused: a local array, an array that is not const, an array of pointers or
+of rows (`grid[i][j]`), a pointer the array decayed to, and an array whose bound is not known where it is read
+(`extern const char k[];`).
 
 ### Locales
 

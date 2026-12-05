@@ -49,6 +49,8 @@ void SafeCXXCheckDefaulted(Sema &S, const FunctionDecl *FD,
                            SourceLocation DefaultLoc);
 /// A default member initializer, which runs in every constructor.
 void SafeCXXCheckFieldInit(Sema &S, const FieldDecl *Field, const Expr *Init);
+/// A default argument, which runs in every call that leaves it out.
+void SafeCXXCheckDefaultArg(Sema &S, const Expr *Arg);
 /// A global whose initializer is not constant (after clang has decided).
 void SafeCXXCheckGlobalInit(Sema &S, const VarDecl *VD);
 /// Mutable globals and statics.

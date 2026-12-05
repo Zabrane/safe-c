@@ -198,21 +198,73 @@ static bool isMainArgvIndex(const Expr *E) {
   return AS && isMainArgv(AS->getBase());
 }
 
-// A named string constant: a constexpr variable with static storage whose
-// initializer is a string literal, either a pointer to it or a char array
-// copied from it. Immutable, never freed, contents known: as good as the
-// literal. A local constexpr array is on the stack, and a variable that is
-// only const could be a pointer set elsewhere, so both stay refused.
-static bool isStringConstant(const Expr *E) {
-  const auto *DRE = dyn_cast<DeclRefExpr>(E);
-  const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
-  if (!VD || !VD->isConstexpr() || VD->getStorageDuration() != SD_Static)
+// A named string constant: a variable with static storage initialized from a
+// string literal, either a pointer to it or a char array copied from it.
+// Immutable, never freed, contents known: as good as the literal. constexpr
+// covers both forms. Without constexpr only a pointer that is itself const
+// ('const char* const k = "..."') qualifies: it cannot be reassigned, and a
+// literal initializer is constant initialization, so no code sees it before
+// it holds the literal. A local array is on the stack, a non-const pointer can
+// be set to anything later, and 'char* const' would let the literal be
+// written, so those stay refused.
+static bool isStringConstantVar(const VarDecl *VD) {
+  if (!VD || VD->getStorageDuration() != SD_Static)
     return false;
   QualType T = VD->getType();
-  if (!T->isPointerType() && !T->isArrayType())
+  if (const auto *PT = T->getAs<PointerType>()) {
+    if (!PT->getPointeeType().isConstQualified())
+      return false;
+    if (!VD->isConstexpr() && !T.isConstQualified())
+      return false;
+  } else if (!T->isArrayType() || !VD->isConstexpr()) {
     return false;
+  }
   const Expr *Init = VD->getAnyInitializer();
-  return Init && isa<StringLiteral>(Init->IgnoreParenImpCasts());
+  return Init && isa<StringLiteral>(Init->IgnoreParenImpCasts()) &&
+         Init->isConstantInitializer(VD->getASTContext(), false);
+}
+static bool isStringConstant(const Expr *E) {
+  const auto *DRE = dyn_cast<DeclRefExpr>(E);
+  return DRE && isStringConstantVar(dyn_cast<VarDecl>(DRE->getDecl()));
+}
+
+// A read of a const table: an array of numbers with static storage and a
+// known bound, named directly ('hexDigits[i]'). It is never freed and never
+// written. A constant index must be inside the bound; a run-time one is checked
+// against it by CodeGen (EmitArraySubscriptExpr), which traps. A local array,
+// a non-const one, a pointer the array decayed to, and a row of a 2-D table
+// stay refused. Returns the table's type when the shape fits, whatever the
+// index; constTableIndexFits then says whether the index is allowed.
+static const ConstantArrayType *constTable(const ArraySubscriptExpr *E,
+                                           ASTContext &Ctx) {
+  const auto *Decay = dyn_cast<ImplicitCastExpr>(E->getBase()->IgnoreParens());
+  if (!Decay || Decay->getCastKind() != CK_ArrayToPointerDecay)
+    return nullptr;
+  const Expr *Arr = Decay->getSubExpr()->IgnoreParens();
+  const auto *DRE = dyn_cast<DeclRefExpr>(Arr);
+  const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+  if (!VD || VD->getStorageDuration() != SD_Static)
+    return nullptr;
+  const ConstantArrayType *AT = Ctx.getAsConstantArrayType(Arr->getType());
+  if (!AT)
+    return nullptr;
+  QualType Elt = AT->getElementType();
+  if (!Elt.isConstQualified() || Elt.isVolatileQualified() ||
+      !(Elt->isArithmeticType() || Elt->isEnumeralType()))
+    return nullptr;
+  return AT;
+}
+static bool constTableIndexFits(const ArraySubscriptExpr *E,
+                                const ConstantArrayType *AT, ASTContext &Ctx) {
+  // A dependent index is judged in each instantiation; CodeGen checks it
+  // against the bound either way.
+  const Expr *Idx = E->getIdx();
+  if (Idx->isValueDependent())
+    return true;
+  if (std::optional<llvm::APSInt> I = Idx->getIntegerConstantExpr(Ctx))
+    return !I->isNegative() && I->getActiveBits() <= 64 &&
+           I->getZExtValue() < AT->getZExtSize();
+  return true;
 }
 
 static bool isTerminatedString(const Expr *E) {
@@ -1539,6 +1591,13 @@ public:
   bool VisitArraySubscriptExpr(ArraySubscriptExpr *E) {
     if (isMainArgv(E->getBase())) {
       ArgvBases.insert(E->getBase()->IgnoreParenImpCasts());
+      return true;
+    }
+    if (const ConstantArrayType *AT = constTable(E, S.Context)) {
+      if (!constTableIndexFits(E, AT, S.Context))
+        ban(S, E->getIdx()->getBeginLoc(), "a constant index outside the table",
+            ("the table has " + std::to_string(AT->getZExtSize()) + " elements")
+                .c_str());
       return true;
     }
     ban(S, E->getBeginLoc(), "indexing a C array or raw pointer",
@@ -3987,6 +4046,20 @@ void clang::SafeCXXCheckFieldInit(Sema &S, const FieldDecl *Field,
   checkInitUsesOnlyBuiltMembers(S, Field, Init);
 }
 
+// A default argument runs in the caller, at every call that leaves it out, and
+// calls do not look inside it, so it gets every ban a function body gets. It
+// is checked once: where it is written, or for a template, each time it is
+// instantiated (a dependent one cannot be checked before). It is checked
+// even on an '__unsafe' function: it is part of the signature, and runs in
+// the caller's code. Fn stays null, so member-only allowances do not apply.
+void clang::SafeCXXCheckDefaultArg(Sema &S, const Expr *Arg) {
+  if (!Arg || Arg->isInstantiationDependent() ||
+      isTrusted(S, Arg->getBeginLoc()))
+    return;
+  BanVisitor V(S);
+  V.TraverseStmt(const_cast<Expr *>(Arg));
+}
+
 // A scalar, an array of scalars, or a std::array of them: left as garbage by
 // default-initialization.
 static bool isIndeterminateByDefault(QualType T) {
@@ -4200,7 +4273,8 @@ void clang::SafeCXXCheckVar(Sema &S, const VarDecl *VD) {
   if (VD->hasGlobalStorage() && !isa<ParmVarDecl>(VD) &&
       !isTrusted(S, VD->getLocation()) && !isSuppressed(VD)) {
     // A static keeps what it borrowed on its first initialization.
-    if (!VD->isConstexpr() && containsBorrow(VD->getType()))
+    if (!VD->isConstexpr() && !isStringConstantVar(VD) &&
+        containsBorrow(VD->getType()))
       ban(S, VD->getLocation(),
           "a static or global that holds a reference, pointer, view or "
           "iterator",

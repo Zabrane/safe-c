@@ -6265,6 +6265,28 @@ LValue CodeGenFunction::EmitArraySubscriptExpr(const ArraySubscriptExpr *E,
                         SanitizerHandler::OutOfBounds);
         }
 
+    // Safe C++ lets a const table with static storage be read by a run-time
+    // index (SemaSafeCXX: constTable); the index must be below its
+    // bound. This covers every static array named directly, a superset of what
+    // Sema accepts, so the two cannot drift into an unchecked read.
+    if (getLangOpts().SafeCXX)
+      if (const auto *Decay =
+              dyn_cast<ImplicitCastExpr>(E->getBase()->IgnoreParens());
+          Decay && Decay->getCastKind() == CK_ArrayToPointerDecay)
+        if (const auto *DRE =
+                dyn_cast<DeclRefExpr>(Decay->getSubExpr()->IgnoreParens()))
+          if (const auto *VD = dyn_cast<VarDecl>(DRE->getDecl());
+              VD && VD->getStorageDuration() == SD_Static)
+            if (const ConstantArrayType *AT =
+                    getContext().getAsConstantArrayType(
+                        Decay->getSubExpr()->getType())) {
+              llvm::Value *I64 = Builder.CreateIntCast(Idx, Int64Ty, IdxSigned);
+              EmitTrapCheck(
+                  Builder.CreateICmpULT(
+                      I64, llvm::ConstantInt::get(Int64Ty, AT->getZExtSize())),
+                  SanitizerHandler::OutOfBounds);
+            }
+
     // Extend or truncate the index type to 32 or 64-bits.
     if (Promote && Idx->getType() != IntPtrTy)
       Idx = Builder.CreateIntCast(Idx, IntPtrTy, IdxSigned, "idxprom");
