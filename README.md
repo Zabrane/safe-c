@@ -264,6 +264,13 @@ maintain: the mistakes are reported where you write them, with no collector or r
   guarantees it.
 - **Clang's lifetime analysis** (Google) is the engine under the Safe C++ borrow checker; Safe C++ runs it in a strict
   mode and adds invalidation, overlap and thread rules.
+- **Apple's `-fbounds-safety`** gives Safe C its bounds: `__counted_by`, `__sized_by` and the other bounds
+  annotations, proven at compile time where possible and checked at run time otherwise. Safe C adds ownership,
+  borrows, nulls and races on top.
+- **libc++'s hardening** (Apple, Google) gives Safe C++ its bounds checks, and its bounded iterators carry their range.
+  Safe C++ makes the rest of the library's misuse a compile error.
+- **Clang's thread-safety analysis** (Google) is what `_Guarded_by` builds on. Safe C makes it a requirement instead of
+  a warning.
 - **Checked C**, **Fil-C** and **Rust**: see [Comparison](#comparison).
 
 ## Adopting
