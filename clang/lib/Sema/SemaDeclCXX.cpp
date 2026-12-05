@@ -415,6 +415,9 @@ Sema::ActOnParamDefaultArgument(Decl *param, SourceLocation EqualLoc,
     }
   }
 
+  if (getLangOpts().SafeCXX)
+    SafeCXXCheckDefaultArg(*this, DefaultArg);
+
   SetParamDefaultArgument(Param, DefaultArg, EqualLoc);
 }
 

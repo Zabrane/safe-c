@@ -6266,7 +6266,7 @@ LValue CodeGenFunction::EmitArraySubscriptExpr(const ArraySubscriptExpr *E,
         }
 
     // Safe C++ lets a const table with static storage be read by a run-time
-    // index (SemaSafeCXX: isConstTableRead); the index must be below its
+    // index (SemaSafeCXX: constTable); the index must be below its
     // bound. This covers every static array named directly, a superset of what
     // Sema accepts, so the two cannot drift into an unchecked read.
     if (getLangOpts().SafeCXX)

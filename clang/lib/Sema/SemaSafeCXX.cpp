@@ -233,26 +233,34 @@ static bool isStringConstant(const Expr *E) {
 // written. A constant index must be inside the bound; a run-time one is checked
 // against it by CodeGen (EmitArraySubscriptExpr), which traps. A local array,
 // a non-const one, a pointer the array decayed to, and a row of a 2-D table
-// stay refused.
-static bool isConstTableRead(const ArraySubscriptExpr *E, ASTContext &Ctx) {
+// stay refused. Returns the table's type when the shape fits, whatever the
+// index; constTableIndexFits then says whether the index is allowed.
+static const ConstantArrayType *constTable(const ArraySubscriptExpr *E,
+                                           ASTContext &Ctx) {
   const auto *Decay = dyn_cast<ImplicitCastExpr>(E->getBase()->IgnoreParens());
   if (!Decay || Decay->getCastKind() != CK_ArrayToPointerDecay)
-    return false;
+    return nullptr;
   const Expr *Arr = Decay->getSubExpr()->IgnoreParens();
   const auto *DRE = dyn_cast<DeclRefExpr>(Arr);
   const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
   if (!VD || VD->getStorageDuration() != SD_Static)
-    return false;
+    return nullptr;
   const ConstantArrayType *AT = Ctx.getAsConstantArrayType(Arr->getType());
   if (!AT)
-    return false;
+    return nullptr;
   QualType Elt = AT->getElementType();
   if (!Elt.isConstQualified() || Elt.isVolatileQualified() ||
       !(Elt->isArithmeticType() || Elt->isEnumeralType()))
-    return false;
+    return nullptr;
+  return AT;
+}
+static bool constTableIndexFits(const ArraySubscriptExpr *E,
+                                const ConstantArrayType *AT, ASTContext &Ctx) {
+  // A dependent index is judged in each instantiation; CodeGen checks it
+  // against the bound either way.
   const Expr *Idx = E->getIdx();
   if (Idx->isValueDependent())
-    return false;
+    return true;
   if (std::optional<llvm::APSInt> I = Idx->getIntegerConstantExpr(Ctx))
     return !I->isNegative() && I->getActiveBits() <= 64 &&
            I->getZExtValue() < AT->getZExtSize();
@@ -1585,8 +1593,13 @@ public:
       ArgvBases.insert(E->getBase()->IgnoreParenImpCasts());
       return true;
     }
-    if (isConstTableRead(E, S.Context))
+    if (const ConstantArrayType *AT = constTable(E, S.Context)) {
+      if (!constTableIndexFits(E, AT, S.Context))
+        ban(S, E->getIdx()->getBeginLoc(), "a constant index outside the table",
+            ("the table has " + std::to_string(AT->getZExtSize()) + " elements")
+                .c_str());
       return true;
+    }
     ban(S, E->getBeginLoc(), "indexing a C array or raw pointer",
         "use std::array, std::vector or std::span, whose operator[] is "
         "checked");
@@ -4031,6 +4044,20 @@ void clang::SafeCXXCheckFieldInit(Sema &S, const FieldDecl *Field,
   BanVisitor V(S);
   V.TraverseStmt(const_cast<Expr *>(Init));
   checkInitUsesOnlyBuiltMembers(S, Field, Init);
+}
+
+// A default argument runs in the caller, at every call that leaves it out, and
+// calls do not look inside it, so it gets every ban a function body gets. It
+// is checked once: where it is written, or for a template, each time it is
+// instantiated (a dependent one cannot be checked before). It is checked
+// even on an '__unsafe' function: it is part of the signature, and runs in
+// the caller's code. Fn stays null, so member-only allowances do not apply.
+void clang::SafeCXXCheckDefaultArg(Sema &S, const Expr *Arg) {
+  if (!Arg || Arg->isInstantiationDependent() ||
+      isTrusted(S, Arg->getBeginLoc()))
+    return;
+  BanVisitor V(S);
+  V.TraverseStmt(const_cast<Expr *>(Arg));
 }
 
 // A scalar, an array of scalars, or a std::array of them: left as garbage by

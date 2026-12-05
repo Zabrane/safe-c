@@ -62,6 +62,9 @@ overflow, division by zero and a shift by too much stop the program too; unsigne
 
 Each error message gives the replacement, so most fixes follow from the message alone.
 
+A default argument runs in every call that leaves it out, so it is held to the same rules as a function body,
+also on an `__unsafe` function; a template's default argument is checked for each instantiation.
+
 ### C strings
 
 `std::string`, `std::string_view` and streams take a raw `const char*` only when it is a string literal, a
