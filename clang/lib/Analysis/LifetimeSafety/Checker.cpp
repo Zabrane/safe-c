@@ -153,6 +153,9 @@ private:
   // keeps only what the view points into.
   SourceLocation ViewParamStorageEscape;
   SourceLocation ViewSelfField;
+  // Where a body stores or returns a borrow its [[clang::lifetimes]]
+  // contract does not bind there.
+  SourceLocation ContractFieldStore, ContractReturn;
   const LoanPropagationAnalysis &LoanPropagation;
   const MovedLoansAnalysis &MovedLoans;
   const LiveOriginsAnalysis &LiveOrigins;
@@ -204,6 +207,10 @@ public:
       SemaHelper->reportSafeCXXAt(ViewParamStorageEscape, 5);
     if (ViewSelfField.isValid() && SemaHelper)
       SemaHelper->reportSafeCXXAt(ViewSelfField, 6);
+    if (ContractFieldStore.isValid() && SemaHelper)
+      SemaHelper->reportSafeCXXAt(ContractFieldStore, 7);
+    if (ContractReturn.isValid() && SemaHelper)
+      SemaHelper->reportSafeCXXAt(ContractReturn, 8);
     inferSafeCXXReturnContract();
     suggestAnnotations();
     if (LSOpts.CheckFieldOriginEscape)
@@ -231,6 +238,8 @@ public:
   void checkAnnotations(const OriginEscapesFact *OEF) {
     OriginID EscapedOID = OEF->getEscapedOriginID();
     LoanSet EscapedLoans = LoanPropagation.getLoans(EscapedOID, OEF);
+    if (AST.getLangOpts().SafeCXX)
+      checkLifetimeContract(*OEF, EscapedLoans);
     auto CheckParam = [&](const ParmVarDecl *PVD, bool IsMoved,
                           bool Targets) {
       if (isa<ReturnEscapeFact>(OEF))
@@ -311,6 +320,10 @@ public:
       const auto *MD = dyn_cast<CXXMethodDecl>(FD);
       if (MD && implicitObjectParamIsLifetimeBound(MD))
         return;
+      // A [[clang::lifetimes]] contract says which fields it may return;
+      // checkLifetimeContract holds the body to it.
+      if (MD && getLifetimeContract(MD))
+        return;
       if (auto *ReturnEsc = dyn_cast<ReturnEscapeFact>(OEF)) {
         // Ignore field loans in inner origins, e.g., returning a reference to
         // a view field borrows *this.
@@ -333,6 +346,65 @@ public:
         CheckImplicitThis(MD);
       else if (const auto *Field = PB->getFieldDecl())
         CheckField(Field);
+    }
+  }
+
+  /// Safe C++: a body is checked against its [[clang::lifetimes]] contract.
+  /// A constructor may store into a [[clang::lifetime(p)]] field only what a
+  /// parameter bound to p borrows; a function may return, as lifetime
+  /// parameter p of its result, only what a source bound to p borrows (any
+  /// bound source for the result as a whole).
+  void checkLifetimeContract(const OriginEscapesFact &OEF,
+                             const LoanSet &Loans) {
+    const auto *Fn = dyn_cast<FunctionDecl>(FD);
+    auto Contract = getLifetimeContract(Fn);
+    if (!Contract)
+      return;
+    const auto *FieldEsc = dyn_cast<FieldEscapeFact>(&OEF);
+    std::optional<unsigned> Target;
+    if (FieldEsc) {
+      if (!isa<CXXConstructorDecl>(Fn))
+        return;
+      Target = getFieldLifetimeParam(FieldEsc->getFieldDecl());
+      if (!Target)
+        return;
+    } else if (isa<ReturnEscapeFact>(&OEF)) {
+      Target =
+          FactMgr.getOriginMgr().getParamIndexOf(OEF.getEscapedOriginID());
+    } else {
+      return;
+    }
+    auto Binds = [&](const LifetimeBinding &B) {
+      return !Target || bindsLifetimeParam(B, *Target);
+    };
+    for (LoanID LID : Loans) {
+      const PlaceholderBase *PB =
+          FactMgr.getLoanMgr().getLoan(LID)->getAccessPath().getAsPlaceholderBase();
+      if (!PB)
+        continue;
+      bool Bound;
+      if (const ParmVarDecl *PVD = PB->getParmVarDecl()) {
+        Bound = llvm::any_of(*Contract, [&](const LifetimeBinding &B) {
+          return B.Kind == LifetimeBinding::Param &&
+                 B.Index == PVD->getFunctionScopeIndex() && Binds(B);
+        });
+      } else if (const FieldDecl *F = PB->getFieldDecl()) {
+        std::optional<unsigned> C = getFieldLifetimeParam(F);
+        if (!C)
+          continue;
+        Bound = llvm::any_of(*Contract, [&](const LifetimeBinding &B) {
+          return ((B.Kind == LifetimeBinding::ClassParam && B.Index == *C) ||
+                  B.Kind == LifetimeBinding::This) &&
+                 Binds(B);
+        });
+      } else {
+        continue;
+      }
+      if (Bound)
+        continue;
+      SourceLocation &Loc = FieldEsc ? ContractFieldStore : ContractReturn;
+      if (Loc.isInvalid())
+        Loc = escapeLoc(OEF);
     }
   }
 

@@ -235,7 +235,16 @@ public:
          "the value instead"},
         {"a view class field that points into the object itself",
          "a view class is copied and returned freely, so its fields may only "
-         "borrow what the constructor is given; store an index instead"}};
+         "borrow what the constructor is given; store an index instead"},
+        {"storing in a [[clang::lifetime(p)]] field a borrow the "
+         "constructor's [[clang::lifetimes]] does not bind to p",
+         "bind the parameter it comes from to the field's lifetime "
+         "parameter, as in [[clang::lifetimes(p = arg)]]"},
+        {"returning a borrow the function's [[clang::lifetimes]] does not "
+         "bind to the result there",
+         "name where it comes from in the contract, as in "
+         "[[clang::lifetimes(return = arg)]] or (p = arg) for lifetime "
+         "parameter p of the result"}};
     S.Diag(Loc, diag::err_safe_cxx_banned) << What[Which][0] << What[Which][1];
   }
 

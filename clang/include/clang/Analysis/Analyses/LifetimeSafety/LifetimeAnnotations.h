@@ -183,6 +183,38 @@ bool isSafeCXXRangeForAccessor(const CXXMethodDecl &MD);
 // but never guessing a narrower source). The body is checked against it.
 bool safeCXXElidedLifetimeBound(const FunctionDecl *FD);
 
+// Safe C++ lifetime parameters ([[clang::lifetime_params]]) of a class, or
+// null. A class template's specializations take the primary's.
+const LifetimeParamsAttr *getLifetimeParams(const CXXRecordDecl *RD);
+
+// Safe C++: the number of lifetime parameters of T's class when it is a view
+// class (0 otherwise). Its values carry one loan set per parameter.
+unsigned getNumLifetimeParams(QualType T);
+
+// The index of the lifetime parameter a [[clang::lifetime(p)]] field borrows
+// under, in its class's lifetime_params.
+std::optional<unsigned> getFieldLifetimeParam(const FieldDecl *FD);
+
+// One binding of a [[clang::lifetimes(...)]] contract, resolved to indices.
+struct LifetimeBinding {
+  // A lifetime parameter of the result's class (or the constructed class);
+  // -1 for 'return', which binds all of them (or the whole result).
+  int Target;
+  enum SourceKind { Param, This, ClassParam } Kind;
+  // A parameter's index, or a lifetime parameter of the method's class.
+  unsigned Index;
+};
+
+// The resolved [[clang::lifetimes(...)]] contract of FD (from any of its
+// declarations), or nullopt if it has none.
+std::optional<llvm::SmallVector<LifetimeBinding, 4>>
+getLifetimeContract(const FunctionDecl *FD);
+
+// Whether binding B binds lifetime parameter I of the result.
+inline bool bindsLifetimeParam(const LifetimeBinding &B, unsigned I) {
+  return B.Target < 0 || (unsigned)B.Target == I;
+}
+
 // Safe C++: a class of our own marked [[gsl::Pointer]], which may hold
 // references and views and is tracked like a string_view.
 bool isSafeCXXViewClass(const CXXRecordDecl *RD);

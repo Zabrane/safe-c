@@ -1952,7 +1952,10 @@ public:
         lifetimes::isSafeCXXViewClass(
             dyn_cast<CXXRecordDecl>(F->getParent())) &&
         containsBorrow(F->getType()) &&
-        !isa<CXXThisExpr>(ME->getBase()->IgnoreParenImpCasts()))
+        !isa<CXXThisExpr>(ME->getBase()->IgnoreParenImpCasts()) &&
+        // A [[clang::lifetime(p)]] field is read as what the object borrows
+        // under p.
+        !lifetimes::getFieldLifetimeParam(F))
       ban(S, ME->getMemberLoc(), "reading a view class's borrow from outside",
           "add a method that returns it");
     if (const auto *F = dyn_cast<FieldDecl>(ME->getMemberDecl());
@@ -3639,6 +3642,15 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
           "iterator",
           "return the reference, view or iterator itself, or an owning value");
   }
+  // A delegating constructor's contract would have to be checked against
+  // the target's; it is simpler to set the fields directly.
+  if (const auto *Ctor = dyn_cast<CXXConstructorDecl>(D);
+      Ctor && Ctor->isDelegatingConstructor() &&
+      lifetimes::getLifetimeParams(Ctor->getParent()))
+    ban(S, Ctor->getLocation(),
+        "a delegating constructor in a class with lifetime parameters",
+        "set the fields in its own initializer list, so its "
+        "[[clang::lifetimes]] contract is checked against them");
   // Every scalar field is set by every constructor (a default member
   // initializer, or a member initializer): a heap object is not zeroed.
   if (const auto *Ctor = dyn_cast<CXXConstructorDecl>(D);
@@ -3840,6 +3852,14 @@ void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
         T.isDestructedType())
       ban(S, F->getLocation(), "an owning field in a view class",
           "a view class holds only borrows and plain values");
+    // A class with lifetime parameters says which one each borrow is under.
+    if (lifetimes::getLifetimeParams(RD) && containsBorrow(T) &&
+        !F->hasAttr<LifetimeFieldAttr>())
+      ban(S, F->getLocation(),
+          "a field holding a reference, pointer, view or iterator without "
+          "[[clang::lifetime(p)]] in a class with lifetime parameters",
+          "say which lifetime parameter it borrows under, as in "
+          "[[clang::lifetime(a)]]");
     if (containsBorrow(T) && !lifetimes::isSafeCXXViewClass(RD) &&
         !isOwnerStorageField(F))
       // A borrow stored in an object outlives anything the analysis can
