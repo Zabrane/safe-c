@@ -50,7 +50,7 @@ Bounds are checked at run time by hardened libc++, and a failed check stops the 
 | `reinterpret_cast`, `const_cast`, C casts, `static_cast` down a hierarchy | `dynamic_cast`, `std::bit_cast` on plain data |
 | Pointer arithmetic, `&x`, indexing a raw pointer or C array | references, `std::array`, `std::vector`, `std::span` |
 | Unions, `mutable` | `std::variant`; const methods that change nothing |
-| A field or container element that holds a borrow (`vector<string_view>`, `optional<int&>`) | an owning type, or a view class |
+| A field that holds a borrow, or a container of borrows other than `std::optional` of a view (`vector<string_view>`, `optional<int&>`, `map<string_view, int>`) | an owning type, or a view class |
 | A lambda that captures by reference and can outlive the call | capture by value, pass it to a standard algorithm, or keep it in a local that is only called |
 | Changing an object through `std::shared_ptr<T>` | `std::shared_ptr<const T>`, or a single owner |
 | Stepping a map, set, list or deque iterator by hand | `at()`, `contains()`, range-for, a standard algorithm |
@@ -73,6 +73,18 @@ Each error message gives the replacement, so most fixes follow from the message 
 A class marked `[[gsl::Pointer]]` may hold references, views and iterators. The checker tracks it the way it tracks a
 `string_view`: the view may not outlive what it refers to, and changing that object ends the view. A view class has no
 destructor and no assignment operator.
+
+### Containers of views
+
+`std::optional<T>` may hold a view: a `std::string_view` or `std::span`, a view class, or a class with lifetime
+parameters. The checker treats the optional as one value that borrows everything its element borrows:
+
+- Assigning, `emplace`, `swap` and copying add the new element's borrows; the optional may not outlive any of them.
+- An element taken out (`*o`, `o.value()`, `o.value_or(t)`, a function given the optional) carries the same borrows.
+- An element is replaced only through the optional's own variable (`o = t`, `*o = t`); writing a view through any
+  other reference is refused.
+- The optional must be checked before `*o` or `o->`, as for any optional.
+- A class with several lifetime parameters is tracked as one: the optional borrows all of them together.
 
 ### Threads
 

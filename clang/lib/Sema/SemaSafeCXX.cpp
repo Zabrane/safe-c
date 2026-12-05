@@ -271,8 +271,11 @@ static bool hasRawPointerStorage(const CXXRecordDecl *RD) {
   });
 }
 
+// A std container of views (std::optional<Token>) is tracked as one value
+// holding what its elements borrow.
 static bool isTrackedBorrow(QualType T) {
-  return T->isReferenceType() || lifetimes::isPointerLikeType(T);
+  return T->isReferenceType() || lifetimes::isPointerLikeType(T) ||
+         !lifetimes::getSafeCXXContainedView(T).isNull();
 }
 
 // Whether a value of type T can hold a borrow: a reference, pointer, view or
@@ -2011,6 +2014,68 @@ public:
   const Expr *CurCall = nullptr;
   const FunctionDecl *Fn = nullptr;
 
+  // A container of views gains borrows only through its own variable (or a
+  // temporary): the checker adds what goes in to that variable, and could
+  // not to one reached through a reference, a ?: or std::move.
+  static bool namesContainerVariable(const Expr *E) {
+    E = E->IgnoreParenImpCasts();
+    if (isa<MaterializeTemporaryExpr>(E) || E->isPRValue())
+      return true;
+    const auto *DRE = dyn_cast<DeclRefExpr>(E);
+    const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+    return VD && !VD->getType()->isReferenceType();
+  }
+
+  // A library call that may change a container of views (a non-const method,
+  // or one taking it by non-const reference) must be given its variable.
+  void checkViewContainerTargets(const FunctionDecl *FD,
+                                 ArrayRef<const Expr *> Args, unsigned Shift) {
+    if (!inStd(FD))
+      return;
+    const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+    for (unsigned I = 0; I < Args.size(); ++I) {
+      // A method of an internal base (optional::reset) is given the
+      // container through a cast.
+      if (lifetimes::getSafeCXXContainedView(
+              Args[I]->IgnoreParenImpCasts()->getType())
+              .isNull())
+        continue;
+      bool Changes;
+      if (I < Shift)
+        Changes = MD && MD->isInstance() && !MD->isConst();
+      else {
+        if (I - Shift >= FD->getNumParams())
+          continue;
+        QualType P = FD->getParamDecl(I - Shift)->getType();
+        Changes = P->isLValueReferenceType() &&
+                  !P.getNonReferenceType().isConstQualified();
+      }
+      if (Changes && !namesContainerVariable(Args[I]))
+        ban(S, Args[I]->getBeginLoc(),
+            "changing a container of views other than through its variable",
+            "call the method on the variable that holds the container");
+    }
+  }
+
+  // An element of a container of views is replaced through the container's
+  // variable (o.value() = t, *o = t, v[i] = t), where the checker adds the
+  // new borrows to the container. Through any other reference (an iterator,
+  // a span) it could not.
+  void checkViewElementAssign(const Expr *LHS, SourceLocation Loc) {
+    QualType T = LHS->getType();
+    if (!lifetimes::isSafeCXXElementView(T))
+      return;
+    const Expr *E = LHS->IgnoreParenImpCasts();
+    if (isa<DeclRefExpr>(E) || isa<MemberExpr>(E))
+      return;
+    if (const Expr *Obj = lifetimes::getSafeCXXElementContainer(E);
+        Obj && namesContainerVariable(Obj))
+      return;
+    ban(S, Loc, "assigning a view through a reference",
+        "assign the variable that holds it, or the element through its "
+        "container's variable (o = t, *o = t, v[i] = t)");
+  }
+
   // A view class's borrows are set by its constructor and nowhere else.
   void checkViewFieldAssign(const Expr *LHS, SourceLocation Loc) {
     const auto *ME = dyn_cast<MemberExpr>(LHS->IgnoreParenImpCasts());
@@ -2023,6 +2088,7 @@ public:
         !isa_and_nonnull<CXXConstructorDecl>(Fn))
       ban(S, Loc, "changing what a view class borrows",
           "build a new one; its borrows are set by its constructor");
+    checkViewElementAssign(LHS, Loc);
   }
 
   // A member of an allowed type, an operator, or a listed function. The
@@ -2253,6 +2319,7 @@ public:
 
   void checkArgsRest(const FunctionDecl *FD, ArrayRef<const Expr *> Args,
                      unsigned Shift, SourceLocation Loc) {
+    checkViewContainerTargets(FD, Args, Shift);
     using lifetimes::LibraryParamRole;
     const llvm::SmallVector<lifetimes::LibraryParam, 8> Roles =
         lifetimes::getLibraryParamRoles(FD);
@@ -2351,7 +2418,13 @@ public:
     if (Reassigns)
       for (unsigned I = Shift; I < Args.size(); ++I)
         if (I - Shift < FD->getNumParams() &&
-            isMutableBorrowRef(FD->getParamDecl(I - Shift)->getType())) {
+            isMutableBorrowRef(FD->getParamDecl(I - Shift)->getType()) &&
+            // swap(o, p) of two containers of views: each gains the
+            // other's borrows.
+            (!inStd(FD) ||
+             lifetimes::getSafeCXXContainedView(
+                 FD->getParamDecl(I - Shift)->getType().getNonReferenceType())
+                 .isNull())) {
           ban(S, Args[I]->getBeginLoc(),
               "passing a reference, view or iterator variable to be changed",
               "assign the new value where the variable is declared");
@@ -3265,8 +3338,11 @@ static void checkLifetimeBoundSignature(Sema &S, const FunctionDecl *FD) {
   for (const ParmVarDecl *P : FD->parameters())
     if (P->hasAttr<LifetimeBoundAttr>()) {
       QualType T = P->getType();
+      // A container of views passed by value lends what its elements
+      // borrow, as a view passed by value does.
       if (!T->isReferenceType() && !T->isPointerType() &&
-          !lifetimes::isPointerLikeType(T))
+          !lifetimes::isPointerLikeType(T) &&
+          lifetimes::getSafeCXXContainedView(T).isNull())
         ban(S, P->getLocation(),
             "[[clang::lifetimebound]] on a parameter passed by value",
             "a copy dies when the call returns; take it by reference");

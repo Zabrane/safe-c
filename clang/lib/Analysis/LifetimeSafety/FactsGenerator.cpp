@@ -966,6 +966,11 @@ void FactsGenerator::VisitCastExpr(const CastExpr *CE) {
     // gsl::Pointer annotations. Skip if their origin shape differ.
     if (Dest && Src && Dest->getLength() == Src->getLength())
       flow(Dest, Src, /*Kill=*/true);
+    // Safe C++: the base is part of the same object, whatever it holds
+    // (o.reset() is a method of std::optional's internal base).
+    else if (Dest && Src && AC.getASTContext().getLangOpts().SafeCXX)
+      CurrentBlockFacts.push_back(FactMgr.createFact<OriginFlowFact>(
+          Dest->getOuterOriginID(), Src->getOuterOriginID(), /*Kill=*/true));
     return;
   case CK_ArrayToPointerDecay:
     // va_arg(ap, array_type) is UB and does not provide addressable array
@@ -1091,6 +1096,18 @@ void FactsGenerator::handleAssignment(const Expr *TargetExpr,
     LHSList = getOriginsList(*ME_LHS);
     assert(LHSList && "LHS is a MemberExpr and should have an origin list");
   }
+  // Safe C++: o.value() = t, *o = t, v[i] = t replace one element of a
+  // container of views; the container now borrows what t does too. (Sema
+  // allows such an assignment only through the container's variable.)
+  if (!LHSList && RHSList && AC.getASTContext().getLangOpts().SafeCXX)
+    if (const Expr *Obj = getSafeCXXElementContainer(LHSExpr)) {
+      OriginList *Elems = getOriginsList(*Obj);
+      while (Elems && Elems->getLength() > RHSList->getLength())
+        Elems = Elems->peelOuterOrigin();
+      if (Elems && Elems->getLength() == RHSList->getLength())
+        flow(Elems, RHSList, /*Kill=*/false);
+      return;
+    }
   if (!LHSList)
     return;
 
@@ -1218,6 +1235,13 @@ void FactsGenerator::VisitCXXOperatorCallExpr(const CXXOperatorCallExpr *OCE) {
       hasOrigins(OCE->getArg(0)->getType())) {
     // Pointer-like types: assignment inherently propagates origins.
     QualType LHSTy = OCE->getArg(0)->getType();
+    // Safe C++: a container of views may be assigned from anything its
+    // elements can be built from (optional<string_view> = string), which
+    // the library call handles.
+    if (!getSafeCXXContainedView(LHSTy).isNull()) {
+      handleFunctionCall(OCE);
+      return;
+    }
     if (LHSTy->isPointerOrReferenceType() || isGslPointerType(LHSTy) ||
         isGslOwnerType(LHSTy)) {
       handleAssignment(OCE, OCE->getArg(0), OCE->getArg(1));
@@ -1675,6 +1699,21 @@ void FactsGenerator::handleMovedArgsInCall(const FunctionDecl *FD,
   }
 }
 
+// optional<string_view>(s), o = s, o.emplace(s): the library forwards s by
+// non-const reference, but only to build a std view of it, which reads it.
+// (A view class's constructor is user code and may take it to change it.)
+static bool buildsStdViewElement(const Expr *Call, const FunctionDecl *FD,
+                                 ArrayRef<const Expr *> Args, unsigned I) {
+  if (!isInStlNamespace(FD) || !FD->getPrimaryTemplate() ||
+      !getSafeCXXContainedView(Args[I]->getType()).isNull())
+    return false;
+  QualType E = getSafeCXXContainedView(Call->getType());
+  if (E.isNull() && hasImplicitObjectArg(*FD) && !Args.empty())
+    E = getSafeCXXContainedView(Args[0]->getType());
+  const auto *RD = E.isNull() ? nullptr : E->getAsCXXRecordDecl();
+  return RD && isInStlNamespace(RD);
+}
+
 void FactsGenerator::handleInvalidatingCall(const Expr *Call,
                                             const FunctionDecl *FD,
                                             ArrayRef<const Expr *> Args) {
@@ -1745,7 +1784,8 @@ void FactsGenerator::handleInvalidatingCall(const Expr *Call,
           InvalidateTarget(Args[I]);
       } else if ((T->isReferenceType() || T->isPointerType()) &&
                  !T->getPointeeType().isConstQualified() &&
-                 !isSafeCXXReadOnlyFormatArg(*FD, *PVD))
+                 !isSafeCXXReadOnlyFormatArg(*FD, *PVD) &&
+                 !buildsStdViewElement(Call, FD, Args, I))
         Invalidate(Args[I]);
     }
     return;
@@ -1919,6 +1959,144 @@ void FactsGenerator::handleAllocatingCall(const Expr *Call,
       FactMgr.createFact<IssueFact>(L->getID(), CallList->getOuterOriginID()));
 }
 
+// Whether a view of type E may be built from a scalar: a view class with a
+// reference or pointer field (const int &r) may borrow one; a std view may
+// not.
+static bool viewMayBorrowScalar(QualType E, unsigned Depth = 0) {
+  const auto *RD = E->getAsCXXRecordDecl();
+  if (!RD || !RD->hasDefinition() || isInStlNamespace(RD) || Depth > 4)
+    return false;
+  for (const FieldDecl *F : RD->fields()) {
+    QualType T = F->getType();
+    if (T->isReferenceType() || T->isPointerType() ||
+        (T->isRecordType() && viewMayBorrowScalar(T, Depth + 1)))
+      return true;
+  }
+  for (const CXXBaseSpecifier &B : RD->bases())
+    if (viewMayBorrowScalar(B.getType(), Depth + 1))
+      return true;
+  return false;
+}
+
+// The innermost Len levels of L: what a value of the element view borrows,
+// under the levels of a reference, an iterator or a variable's storage.
+static OriginList *viewLevels(OriginList *L, unsigned Len) {
+  while (L && L->getLength() > Len)
+    L = L->peelOuterOrigin();
+  return L && L->getLength() == Len ? L : nullptr;
+}
+
+void FactsGenerator::handleSafeCXXViewContainerCall(
+    const Expr *Call, const FunctionDecl *FD, ArrayRef<const Expr *> RawArgs,
+    bool Result) {
+  if (!FD || !isInStlNamespace(FD))
+    return;
+  // A method of a container's internal base (optional::reset) is called on
+  // the container itself.
+  llvm::SmallVector<const Expr *, 4> Args;
+  for (const Expr *A : RawArgs) {
+    const Expr *C = A;
+    while (const auto *ICE = dyn_cast<ImplicitCastExpr>(C)) {
+      CastKind K = ICE->getCastKind();
+      if (K != CK_DerivedToBase && K != CK_UncheckedDerivedToBase &&
+          K != CK_NoOp)
+        break;
+      C = ICE->getSubExpr();
+    }
+    Args.push_back(getSafeCXXContainedView(C->getType()).isNull() ? A : C);
+  }
+  // The element view: from a container among the arguments, or the
+  // container the call builds or returns.
+  QualType E = getSafeCXXContainedView(Call->getType());
+  for (unsigned I = 0; E.isNull() && I < Args.size(); ++I)
+    E = getSafeCXXContainedView(Args[I]->getType());
+  if (E.isNull())
+    return;
+  // A view with several lifetime parameters has one origin for all it
+  // borrows and one per parameter.
+  unsigned N = getNumLifetimeParams(E);
+  unsigned ELen = 1 + (N >= 2 ? N : 0);
+  const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+  bool ObjectArg = hasImplicitObjectArg(*FD);
+  auto IsContainer = [&](const Expr *A) {
+    return getSafeCXXContainedView(A->getType()) == E;
+  };
+  // A container the call may change: a non-const method's object, or a
+  // non-const reference parameter (std::swap, std::ranges::fill).
+  auto IsTarget = [&](unsigned I) {
+    if (!IsContainer(Args[I]) || !Args[I]->isGLValue())
+      return false;
+    if (I == 0 && ObjectArg)
+      return MD && !MD->isConst();
+    const ParmVarDecl *P = getParamForArg(*FD, I);
+    return P && P->getType()->isReferenceType() &&
+           !P->getType().getNonReferenceType().isConstQualified();
+  };
+  // Adds what argument I may put into the elements to Dst.
+  auto FlowFrom = [&](OriginList *Dst, unsigned I) {
+    OriginList *ArgList = getOriginsList(*Args[I]);
+    if (!ArgList)
+      return;
+    // A view, a container of them, a reference or an iterator to one: its
+    // elements' borrows, level by level.
+    if (getSafeCXXCarriedView(Args[I]->getType()) == E) {
+      if (OriginList *Src = viewLevels(ArgList, ELen))
+        flow(Dst, Src, /*Kill=*/false);
+      return;
+    }
+    // Anything else handed to a template (emplace's arguments, optional's
+    // converting constructor, a generator) may become part of an element
+    // inside the library: the elements borrow all of it, at any depth.
+    const ParmVarDecl *P = getParamForArg(*FD, I);
+    if (!P || !FD->getPrimaryTemplate())
+      return;
+    QualType T = Args[I]->getType().getNonReferenceType();
+    if (T->isScalarType() && !T->isPointerType() && !viewMayBorrowScalar(E))
+      return;
+    // A view is copied into the element, which borrows what it points at,
+    // never the view object itself (a view class may not refer to a view).
+    if (Args[I]->isGLValue() && isGslPointerType(T))
+      ArgList = ArgList->peelOuterOrigin();
+    for (OriginList *L = ArgList; L; L = L->peelOuterOrigin())
+      CurrentBlockFacts.push_back(FactMgr.createFact<OriginFlowFact>(
+          Dst->getOuterOriginID(), L->getOuterOriginID(), /*KillDest=*/false,
+          /*Interior=*/true, nullptr, /*AnyDepth=*/true));
+  };
+  if (!Result) {
+    bool Assign = MD && (MD->isCopyAssignmentOperator() ||
+                         MD->isMoveAssignmentOperator() ||
+                         MD->getOverloadedOperator() == OO_Equal);
+    for (unsigned I = 0; I < Args.size(); ++I) {
+      if (!IsTarget(I))
+        continue;
+      OriginList *Dst = getOriginsList(*Args[I]);
+      Dst = Dst ? viewLevels(Dst, ELen) : nullptr;
+      if (!Dst)
+        continue;
+      // operator= replaces every element.
+      if (Assign && I == 0)
+        for (OriginList *L = Dst; L; L = L->peelOuterOrigin())
+          CurrentBlockFacts.push_back(
+              FactMgr.createFact<KillOriginFact>(L->getOuterOriginID()));
+      for (unsigned J = 0; J < Args.size(); ++J)
+        if (J != I)
+          FlowFrom(Dst, J);
+    }
+    return;
+  }
+  // The result: a container the call builds or returns, or an element, a
+  // reference, pointer or iterator to one, takes the borrows of every
+  // container argument and of what may become an element.
+  if (getSafeCXXCarriedView(Call->getType()) != E)
+    return;
+  OriginList *CallList = getOriginsList(*Call);
+  OriginList *Dst = CallList ? viewLevels(CallList, ELen) : nullptr;
+  if (!Dst)
+    return;
+  for (unsigned I = 0; I < Args.size(); ++I)
+    FlowFrom(Dst, I);
+}
+
 void FactsGenerator::handleFunctionCall(const Expr *Call,
                                         bool IsGslConstruction) {
   FunctionCallInfo CallInfo(Call);
@@ -1958,6 +2136,8 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
   handleLifetimeCaptureBy(FD, Args);
   handleAllocatingCall(Call, FD);
   handleFreeingCall(Call, FD, Args);
+  if (SafeCXX)
+    handleSafeCXXViewContainerCall(Call, FD, Args, /*Result=*/false);
   if (!CallList)
     return;
   if (isStdReferenceCast(FD)) {
@@ -2138,7 +2318,9 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
       }
       KillSrc = false;
     } else if (ShouldTrackArg && SafeCXX && Args[I]->isGLValue() &&
-               isPointerLikeType(Args[I]->getType()) &&
+               (isPointerLikeType(Args[I]->getType()) ||
+                // A container of views lends what its elements borrow.
+                !getSafeCXXContainedView(Args[I]->getType()).isNull()) &&
                (ArgList->getLength() == CallList->getLength() + 1 ||
                 // A value with several lifetime parameters has more levels
                 // than the result, but the same targets.
@@ -2157,6 +2339,19 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
           ArgList->peelOuterOrigin()->getOuterOriginID(), KillSrc, InsideTarget,
           nullptr, /*AnyDepth=*/true));
       KillSrc = false;
+      // A container holds its elements: a reference or pointer result, or a
+      // view that can point at a scalar inside an element, may borrow the
+      // container itself too.
+      if (!getSafeCXXContainedView(Args[I]->getType()).isNull()) {
+        QualType R = Call->getType();
+        QualType RV = getSafeCXXCarriedView(R);
+        if (Call->isGLValue() || R->isPointerType() || RV.isNull() ||
+            viewMayBorrowScalar(RV))
+          CurrentBlockFacts.push_back(FactMgr.createFact<OriginFlowFact>(
+              CallList->getOuterOriginID(), ArgList->getOuterOriginID(),
+              /*KillDest=*/false, /*Interior=*/true, nullptr,
+              /*AnyDepth=*/true));
+      }
       // It may also return one of the view's own plain fields, so it borrows
       // the view object too.
       if (InsideTarget && viewHasPlainFields(ViewMD->getParent()))
@@ -2179,6 +2374,8 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
     if (Contract && ResultParams)
       bindContractParams(Call, FD, CallList, I, First);
   }
+  if (SafeCXX)
+    handleSafeCXXViewContainerCall(Call, FD, Args, /*Result=*/true);
 }
 
 void FactsGenerator::bindContractParams(const Expr *Call,

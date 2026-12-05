@@ -156,6 +156,14 @@ private:
   // For instance methods, Args[0] is the implicit 'this' pointer.
   void handleSafeCXXCallArgs(const Expr *Call, const FunctionDecl *FD,
                              ArrayRef<const Expr *> Args);
+  /// Safe C++: a call into the standard library that puts views into a
+  /// container of views (push_back, emplace, operator=, a constructor) adds
+  /// their borrows to the container's; one that takes a view out (value(),
+  /// v[i], an iterator) gives the result the container's. With \p Result
+  /// false it handles the container arguments, otherwise the call's result.
+  void handleSafeCXXViewContainerCall(const Expr *Call, const FunctionDecl *FD,
+                                      ArrayRef<const Expr *> Args,
+                                      bool Result);
   void handleInvalidatingCall(const Expr *Call, const FunctionDecl *FD,
                               ArrayRef<const Expr *> Args);
 

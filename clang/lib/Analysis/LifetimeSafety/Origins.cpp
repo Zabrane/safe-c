@@ -137,7 +137,8 @@ private:
 } // namespace
 
 bool OriginManager::hasOrigins(QualType QT, bool IntrinsicOnly) const {
-  if (QT->isPointerOrReferenceType() || isGslPointerType(QT))
+  if (QT->isPointerOrReferenceType() || isGslPointerType(QT) ||
+      !getSafeCXXContainedView(QT).isNull())
     return true;
   if (!IntrinsicOnly &&
       LifetimeAnnotatedOriginTypes.contains(QT.getCanonicalType().getTypePtr()))
@@ -240,6 +241,11 @@ OriginList *OriginManager::buildListForType(QualType QT, const T *Node,
   // `_Atomic(T)` is transparent for lifetime purposes: build the node for T.
   if (const auto *AT = QT->getAs<AtomicType>())
     return buildListForType(AT->getValueType(), Node, NamesDeclStorage);
+  // Safe C++: a std container of views (std::optional<Token>) holds what all
+  // its elements borrow, in the shape of one element.
+  if (QualType E = getSafeCXXContainedView(QT);
+      !E.isNull() && !isGslPointerType(QT))
+    return buildListForType(E, Node, NamesDeclStorage);
   OriginList *Head = createNode(Node, QT, NamesDeclStorage);
   // Safe C++: a value of a class with several lifetime parameters carries one
   // origin per parameter after the one holding all its loans.
