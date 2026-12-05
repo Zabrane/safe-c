@@ -86,6 +86,15 @@ Threads are `std::jthread`, which needs libc++ 20 or later (Xcode 16's libc++ ha
   - It reaches fields only through `this`.
   - A condition variable wait may appear only at the start of a locked method.
 
+## ABI
+
+Safe C++ builds with libc++'s bounded iterators, which carry the range they belong to, so `*(v.begin() + 100)` stops
+the program instead of reading past the end. That makes a standard iterator larger than in a plain libc++ build.
+Functions that take or return iterators are named differently, so a mismatch is a link error. A struct holding an
+iterator, from a header shared by a Safe C++ file and a plain file, has a different size in each, with no error: build
+code that passes such structs between the two with the same libc++ settings. Containers, `std::string` and other
+types without iterator members are unaffected.
+
 ## Escape hatch
 
 Put `__unsafe` before a function to stop checking its body. Its signature is still checked: callers see the same rules,
