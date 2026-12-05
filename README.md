@@ -187,8 +187,10 @@ literal or `c_str()` (so `memcpy`, `strlen(&c)`, `std::fill_n(v.data(), ...)`).
   built by other compilers: every library, libc included, must be rebuilt with Fil-C.
 - **Safe C and Safe C++** reject use after free, double free, null and data races when they compile, so developers
   find those bugs before users do, and the checks cost nothing at run time. The only run-time checks are bounds checks
-  the compiler cannot prove away. There is no collector, the ABI is unchanged, and safe files link with any C or C++
-  code and stock libc. The cost moves to the source: annotations in C, staying in the safe subset in C++.
+  the compiler cannot prove away. There is no collector, and safe files link with any C or C++ code and stock libc.
+  Safe C keeps the C ABI unchanged. Safe C++ builds with libc++'s bounded iterators, so a standard iterator carries its
+  range: code that passes iterators between Safe C++ files and plain files must use the same libc++ settings
+  ([details](safe-c-docs/safe-cxx.md#abi)). The cost moves to the source: annotations in C, staying in the safe subset in C++.
 
 Fil-C fits a large program you want to run safely without touching it. Safe C fits code you maintain.
 
@@ -213,8 +215,9 @@ Fil-C fits a large program you want to run safely without touching it. Safe C fi
 
 **What is different**
 
-- **No lifetimes.** A borrow lives in a local or a parameter. A returned borrow comes from the first borrowed
-  parameter; any other function has to be written another way. Rust needs `'a` for what Safe C rejects.
+- **No lifetime annotations.** Lifetimes are checked, but never written: a borrow lives in a local, a parameter or a
+  `_View` struct, and a returned borrow comes from the first borrowed parameter. A function that needs Rust's `'a`
+  to say anything else is written another way.
 - **Aliasing is allowed, within a thread.** Several mutable pointers to one object are fine. What ends them is a change
   to what the object owns: freeing, taking, replacing, or a call that may. No pointer is shared between threads: a
   thread is given only what it owns, so this aliasing cannot become a data race.
@@ -251,6 +254,18 @@ maintain: the mistakes are reported where you write them, with no collector or r
 
 </details>
 
+## Related work
+
+- **Safe C++** (Sean Baxter, [P3390](https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2024/p3390r0.html),
+  [safecpp.org](https://safecpp.org/), implemented in [Circle](https://www.circle-lang.org/)) came first and owns the
+  name. It makes C++ safe by adding to it: borrows (`T^`), lifetime parameters, relocation, `choice`/`match` and a new
+  standard library. `-fsafe-cxx` goes the other way: plain C++ only, rejecting what it cannot check.
+- **Profiles** (Stroustrup, Sutter) keep all of C++ and warn where they can. `-fsafe-cxx` keeps a subset and
+  guarantees it.
+- **Clang's lifetime analysis** (Google) is the engine under the Safe C++ borrow checker; Safe C++ runs it in a strict
+  mode and adds invalidation, overlap and thread rules.
+- **Checked C**, **Fil-C** and **Rust**: see [Comparison](#comparison).
+
 ## Adopting
 
 You can try it on one file and walk away at any point: nothing about the code locks you in.
@@ -275,10 +290,28 @@ You can try it on one file and walk away at any point: nothing about the code lo
   line per trusted header.
 
 **Safe C++.** There is no risk: Safe C++ is a subset of C++, with no new keywords or types. A file that passes is
-standard C++ that every C++ compiler builds. The only additions are two attributes stock Clang already reads
-(`[[gsl::Pointer]]`, `[[clang::lifetimebound]]`) and `__unsafe`, which other compilers see as an empty macro (one
-`#define`). Run `safec++ -fsyntax-only` anywhere; a build gets its bounds checks from libc++ (the macOS default, or
+standard C++ that every C++ compiler builds. The only additions are attributes (`[[gsl::Pointer]]` and
+`[[clang::lifetimebound]]`, which stock Clang reads, and the optional `[[clang::lifetime_params]]`,
+`[[clang::lifetime]]` and `[[clang::lifetimes]]`, which other compilers ignore) and `__unsafe`, which other compilers
+see as an empty macro (one `#define`). Run `safec++ -fsyntax-only` anywhere; a build gets its bounds checks from libc++ (the macOS default, or
 `-stdlib=libc++`).
+
+**Lifetimes.** Safe C++ checks lifetimes with Clang's lifetime analysis, and most are never written, as in Rust when
+every lifetime is elided: a method's result borrows from the object, a free function's from its parameters, and a
+function defined in the same file borrows only what its body actually returns. Where that is wrong, attributes say so
+instead of new syntax:
+
+```cpp
+struct [[clang::lifetime_params(key, val)]] Entry {  // borrows with two lifetimes
+  [[clang::lifetime(key)]] std::string_view k;
+  [[clang::lifetime(val)]] std::string_view v;
+};
+[[clang::lifetimes(key = a, val = b)]] Entry make(const std::string& a, const std::string& b);
+```
+
+Each lifetime is tracked on its own (when `b` dies, `e.v` is an error and `e.k` is not), and bodies are checked
+against their contracts. A class with one lifetime can also be written `[[gsl::Pointer]]`. Not supported yet:
+containers or `optional` of such classes, and outlives constraints between lifetimes.
 
 The order, the four levels a file goes through and the tooling: [adoption](safe-c-docs/adoption.md).
 
