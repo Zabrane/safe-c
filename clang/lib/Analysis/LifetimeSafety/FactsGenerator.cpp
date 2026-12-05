@@ -336,24 +336,20 @@ static bool isSafeCXXElementStep(const FunctionDecl *FD,
              FD->getName());
 }
 
-// The name of a library algorithm (std::sort, or std::ranges::__sort's
-// operator()).
+// The name of a library algorithm (std::sort, or std::ranges::sort, an
+// object), not a container's member.
 static StringRef libraryAlgorithmName(const FunctionDecl *FD) {
   if (!isInStlNamespace(FD))
     return {};
-  if (const auto *MD = dyn_cast<CXXMethodDecl>(FD)) {
-    if (MD->getOverloadedOperator() != OO_Call ||
-        !MD->getParent()->getIdentifier())
-      return {};
-    StringRef N = MD->getParent()->getName();
-    return N.consume_front("__") ? N : StringRef();
-  }
-  return FD->getIdentifier() ? FD->getName() : StringRef();
+  if (const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+      MD && MD->getOverloadedOperator() != OO_Call)
+    return {};
+  return getLibraryCallName(FD);
 }
 
 // Library algorithms that change the elements of their input range in place.
 // Every other algorithm only reads its inputs and writes only through its
-// output iterator (__result).
+// output iterator (result).
 static bool algorithmWritesInputs(StringRef N) {
   static const llvm::StringSet<> Names = {
       "sort",          "stable_sort", "partial_sort",     "nth_element",
@@ -367,18 +363,6 @@ static bool algorithmWritesInputs(StringRef N) {
   return Names.contains(N);
 }
 
-static bool isOutputParam(const ParmVarDecl *P) {
-  return P && P->getIdentifier() &&
-         (P->getName().starts_with("__result") ||
-          P->getName().starts_with("__out") ||
-          P->getName().starts_with("__d_first"));
-}
-
-static bool isStdIteratorType(QualType T) {
-  const auto *RD = T.getNonReferenceType()->getAsCXXRecordDecl();
-  return RD && RD->getIdentifier() && isInStlNamespace(RD) &&
-         RD->getName().contains("iter");
-}
 
 // The container or stream a sink argument (std::back_inserter(v),
 // std::inserter(v, p), std::ostream_iterator<T>(os)) appends to, or null.
@@ -422,7 +406,8 @@ static bool isSafeCXXPositionArg(const FunctionDecl *FD, unsigned I) {
       MD->getOverloadedOperator() == OO_Call)
     return false;
   const ParmVarDecl *P = getParamForArg(*FD, I);
-  if (!P || !isStdIteratorType(P->getType()) || P->getType()->isReferenceType())
+  if (!P || !isLibraryIteratorType(P->getType()) ||
+      P->getType()->isReferenceType())
     return false;
   const FunctionDecl *Pattern = FD->getTemplateInstantiationPattern();
   const ParmVarDecl *PP =
@@ -462,7 +447,10 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
   const auto *MD = dyn_cast<CXXMethodDecl>(FD);
   bool Library = isInStlNamespace(FD);
   llvm::SmallVector<SafeCXXCallFact::Arg, 4> Out;
-  llvm::SmallVector<StringRef, 4> Names;
+  const llvm::SmallVector<LibraryParam, 8> ParamRoles =
+      getLibraryParamRoles(FD);
+  // The role of each argument in Out.
+  llvm::SmallVector<LibraryParam, 4> Roles;
   // condition_variable_any::wait(lock, pred): the predicate runs with the
   // lock held, between the waits; it is no second name for the cv.
   bool CVWait = MD && Library && MD->getParent()->getIdentifier() &&
@@ -477,7 +465,7 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
       if (OriginList *TL = getOriginsList(*T)) {
         Out.push_back(
             {TL->getOuterOriginID(), T, K::Mutable, -1, false, true, true});
-        Names.push_back(StringRef());
+        Roles.push_back(LibraryParam());
       }
       continue;
     }
@@ -523,7 +511,7 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
           L = L->peelOuterOrigin();
       } else if (T->isReferenceType() || T->isPointerType()) {
         Kind = T->getPointeeType().isConstQualified() ? K::Shared : K::Mutable;
-      } else if (isStdIteratorType(T)) {
+      } else if (isLibraryIteratorType(T)) {
         if (!Library)
           continue;
         Kind =
@@ -546,22 +534,25 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
     // An algorithm writes through an output iterator, and through its input
     // iterators only if it changes elements in place.
     StringRef Alg = libraryAlgorithmName(FD);
-    bool Output = isOutputParam(P);
+    LibraryParam Role = P && P->getFunctionScopeIndex() < ParamRoles.size()
+                            ? ParamRoles[P->getFunctionScopeIndex()]
+                            : LibraryParam();
+    bool Output = Role.Role == LibraryParamRole::Output;
     bool Writes = (Kind == K::Other || Kind == K::Position) &&
                   !viewIsConst(Args[I]->getType()) &&
                   (Alg.empty() || Output || algorithmWritesInputs(Alg));
     Out.push_back(
         {L->getOuterOriginID(), Args[I], Kind, -1, SameVar, Writes, Output});
-    Names.push_back(P && P->getIdentifier() ? P->getName() : StringRef());
+    Roles.push_back(Role);
   }
-  // libc++ names the ends of each input range __first[N] and __last[N].
+  // The two ends of each input range (first, last; first2, last2).
   for (unsigned I = 0; I < Out.size(); ++I) {
-    if (Out[I].K != K::Other || !Names[I].starts_with("__last"))
+    if (Out[I].K != K::Other || Roles[I].Role != LibraryParamRole::RangeEnd)
       continue;
-    StringRef Suffix = Names[I].drop_front(6);
     for (unsigned J = 0; J < Out.size(); ++J)
-      if (Out[J].K == K::Other && Names[J].starts_with("__first") &&
-          Names[J].drop_front(7) == Suffix) {
+      if (Out[J].K == K::Other &&
+          Roles[J].Role == LibraryParamRole::RangeBegin &&
+          Roles[J].Range == Roles[I].Range) {
         Out[I].K = K::RangeEnd;
         Out[I].Partner = J;
         const VarDecl *A = rangeBaseVar(Out[I].E), *B = rangeBaseVar(Out[J].E);
@@ -1579,11 +1570,14 @@ void FactsGenerator::handleInvalidatingCall(const Expr *Call,
       if (isSafeCXXBorrowingClosure(Target->getAsCXXRecordDecl())) {
         if (!isa<LambdaExpr>(Args[I]->IgnoreImplicit()))
           InvalidateTarget(Args[I]);
-      } else if ((isPointerLikeType(Target) || isStdIteratorType(Target)) &&
-          !viewIsConst(Target)) {
+      } else if ((isPointerLikeType(Target) || isLibraryIteratorType(Target)) &&
+                 !viewIsConst(Target)) {
         StringRef Alg = libraryAlgorithmName(FD);
         bool Reads =
-            !Alg.empty() && !isOutputParam(PVD) && !algorithmWritesInputs(Alg);
+            !Alg.empty() &&
+            getLibraryParamRoles(FD)[PVD->getFunctionScopeIndex()].Role !=
+                LibraryParamRole::Output &&
+            !algorithmWritesInputs(Alg);
         if (mayWriteThroughViews(FD) && !Reads)
           InvalidateTarget(Args[I]);
       } else if ((T->isReferenceType() || T->isPointerType()) &&
