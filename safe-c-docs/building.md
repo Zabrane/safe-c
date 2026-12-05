@@ -50,7 +50,8 @@ One flag; no other flags are needed:
 
 - The Safe C++ allowlist and borrow rules, and Clang's lifetime analysis as errors.
 - Traps on integer divide by zero, signed overflow, bad shifts, null, VLA bounds, bad `enum` and `bool` values;
-  signed overflow wraps (`-fwrapv`).
+  `-fwrapv` is passed too, but the signed overflow check runs first, so signed overflow stops the program
+  rather than wrapping (unsigned arithmetic wraps, as in standard C++).
 - Locals start zeroed, and stack-clash protection.
 - Bounds checks come from libc++'s hardening.
 

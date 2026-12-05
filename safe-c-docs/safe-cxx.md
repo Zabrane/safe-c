@@ -40,7 +40,8 @@ The borrow checker follows every borrow to its owner:
 - Two arguments to one call may not overlap if either can be written. `f(v, v[0])` with `v` taken by non-const reference is
   refused.
 
-Bounds are checked at run time by hardened libc++, and a failed check stops the program at once. Integer overflow wraps.
+Bounds are checked at run time by hardened libc++, and a failed check stops the program at once. Signed integer
+overflow, division by zero and a shift by too much stop the program too; unsigned arithmetic wraps, as in standard C++.
 
 ## What is refused, and what to write instead
 
