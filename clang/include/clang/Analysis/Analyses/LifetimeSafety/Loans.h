@@ -18,6 +18,7 @@
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/Analysis/Analyses/LifetimeSafety/Utils.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/FoldingSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/raw_ostream.h"
@@ -265,6 +266,14 @@ public:
     return createLoan(AccessPath(getOrCreatePlaceholderBase(FD)));
   }
 
+  /// Safe C++: the P.** loan a reference parameter P gets on what it refers
+  /// to points into (see FactsGenerator::issuePlaceholderLoans). Loans derived
+  /// from P's own loan (P.f, P.*) are not marked.
+  void markParamTargetsLoan(LoanID ID) { ParamTargetsLoans.insert(ID.Value); }
+  bool isParamTargetsLoan(LoanID ID) const {
+    return ParamTargetsLoans.contains(ID.Value);
+  }
+
   const Loan *getLoan(LoanID ID) const {
     assert(ID.Value < AllLoans.size());
     return AllLoans[ID.Value];
@@ -328,6 +337,7 @@ private:
   /// TODO(opt): Profile and evaluate the usefullness of small buffer
   /// optimisation.
   llvm::SmallVector<const Loan *> AllLoans;
+  llvm::DenseSet<unsigned> ParamTargetsLoans;
   llvm::BumpPtrAllocator LoanAllocator;
 };
 } // namespace clang::lifetimes::internal

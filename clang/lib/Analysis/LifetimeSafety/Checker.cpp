@@ -152,6 +152,7 @@ private:
   // Where the storage of a view passed by reference escapes, when the caller
   // keeps only what the view points into.
   SourceLocation ViewParamStorageEscape;
+  SourceLocation ViewSelfField;
   const LoanPropagationAnalysis &LoanPropagation;
   const MovedLoansAnalysis &MovedLoans;
   const LiveOriginsAnalysis &LiveOrigins;
@@ -201,6 +202,8 @@ public:
       SemaHelper->reportSafeCXXCall(ViewSelfReturn, 4);
     if (ViewParamStorageEscape.isValid() && SemaHelper)
       SemaHelper->reportSafeCXXAt(ViewParamStorageEscape, 5);
+    if (ViewSelfField.isValid() && SemaHelper)
+      SemaHelper->reportSafeCXXAt(ViewSelfField, 6);
     inferSafeCXXReturnContract();
     suggestAnnotations();
     if (LSOpts.CheckFieldOriginEscape)
@@ -228,12 +231,14 @@ public:
   void checkAnnotations(const OriginEscapesFact *OEF) {
     OriginID EscapedOID = OEF->getEscapedOriginID();
     LoanSet EscapedLoans = LoanPropagation.getLoans(EscapedOID, OEF);
-    auto CheckParam = [&](const ParmVarDecl *PVD, bool IsMoved) {
+    auto CheckParam = [&](const ParmVarDecl *PVD, bool IsMoved,
+                          bool Targets) {
       if (isa<ReturnEscapeFact>(OEF))
         ReturnedParams.insert(PVD);
-      // A parameter's placeholder loan sits on its outermost origin: for a
-      // reference to a view, the view object itself, never what it points to.
-      if (callerKeepsOnlyViewTargets(*PVD, *OEF)) {
+      // A parameter's own placeholder loan sits on its outermost origin: for a
+      // reference to a view, the view object itself. Its P.** loan is what the
+      // view points into, which callers that peel keep alive.
+      if (!Targets && callerKeepsOnlyViewTargets(*PVD, *OEF)) {
         if (ViewParamStorageEscape.isInvalid())
           ViewParamStorageEscape = escapeLoc(*OEF);
         return;
@@ -277,6 +282,15 @@ public:
       // field!
     };
     auto CheckImplicitThis = [&](const CXXMethodDecl *MD) {
+      // A view class's fields are taken to borrow only from outside the
+      // object (copies and returns carry them), so one may not point into
+      // the object itself.
+      if (isa<FieldEscapeFact>(OEF) && AST.getLangOpts().SafeCXX &&
+          isGslPointerType(AST.getCanonicalTagType(MD->getParent()))) {
+        if (ViewSelfField.isInvalid())
+          ViewSelfField = escapeLoc(*OEF);
+        return;
+      }
       if (auto *ReturnEsc = dyn_cast<ReturnEscapeFact>(OEF)) {
         // Callers take the result to carry only what the object borrows.
         if (safeCXXResultBorrowsViewTargets(MD)) {
@@ -313,7 +327,8 @@ public:
       if (!PB)
         continue;
       if (const auto *PVD = PB->getParmVarDecl())
-        CheckParam(PVD, /*IsMoved=*/MovedAtEscape.lookup(LID));
+        CheckParam(PVD, /*IsMoved=*/MovedAtEscape.lookup(LID),
+                   /*Targets=*/FactMgr.getLoanMgr().isParamTargetsLoan(LID));
       else if (const auto *MD = PB->getImplicitThisParent())
         CheckImplicitThis(MD);
       else if (const auto *Field = PB->getFieldDecl())

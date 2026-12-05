@@ -232,7 +232,10 @@ public:
         {"handing out the view object a reference parameter refers to, "
          "rather than what that view borrows",
          "callers keep only what the view borrows alive; return a copy of "
-         "the value instead"}};
+         "the value instead"},
+        {"a view class field that points into the object itself",
+         "a view class is copied and returned freely, so its fields may only "
+         "borrow what the constructor is given; store an index instead"}};
     S.Diag(Loc, diag::err_safe_cxx_banned) << What[Which][0] << What[Which][1];
   }
 
