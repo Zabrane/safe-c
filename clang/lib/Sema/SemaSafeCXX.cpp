@@ -244,6 +244,28 @@ static StringRef stdRecordName(QualType T) {
   return stdRecordName(T.getNonReferenceType()->getAsCXXRecordDecl());
 }
 
+// std::string_view(arr, len) where arr is an array of known bound and len a
+// constant no larger than that bound: the view stays inside the array. Only
+// in an instantiation, where a template's N - 1 is a number.
+static bool isArrayPrefixView(const FunctionDecl *FD,
+                              ArrayRef<const Expr *> Args, unsigned I) {
+  const auto *CD = dyn_cast<CXXConstructorDecl>(FD);
+  if (!CD || stdRecordName(CD->getParent()) != "basic_string_view" ||
+      Args.size() != 2 || I != 0)
+    return false;
+  const auto *Decay = dyn_cast<ImplicitCastExpr>(Args[0]->IgnoreParens());
+  if (!Decay || Decay->getCastKind() != CK_ArrayToPointerDecay)
+    return false;
+  ASTContext &Ctx = FD->getASTContext();
+  const auto *AT = Ctx.getAsConstantArrayType(Decay->getSubExpr()->getType());
+  const Expr *Len = Args[1];
+  if (!AT || Len->isValueDependent() || Len->isTypeDependent())
+    return false;
+  std::optional<llvm::APSInt> V = Len->getIntegerConstantExpr(Ctx);
+  return V && !V->isNegative() &&
+         V->getZExtValue() <= AT->getSize().getZExtValue();
+}
+
 // A borrow the lifetime analysis follows on its own: a reference, a raw
 // pointer, or a view or iterator type.
 // An anonymous union directly in an owner class: its inline storage.
@@ -2402,6 +2424,15 @@ public:
               Args[I]->isNullPointerConstant(S.Context,
                                              Expr::NPC_ValueDependentIsNotNull))
             continue;
+          // span's constructor from a reference to an array takes the bound
+          // from the array's type, so the span covers exactly the array.
+          if (R == "span" && isa<CXXConstructorDecl>(MD) &&
+              S.Context.getAsConstantArrayType(T) &&
+              I - Shift < MD->getNumParams() &&
+              MD->getParamDecl(I - Shift)->getType()->isLValueReferenceType() &&
+              S.Context.getAsConstantArrayType(
+                  MD->getParamDecl(I - Shift)->getType()->getPointeeType()))
+            continue;
           if ((T->isPointerType() && !T->isFunctionPointerType()) ||
               T->isArrayType())
             ban(S, Args[I]->getBeginLoc(),
@@ -2901,6 +2932,8 @@ public:
            (FD->getIdentifier() && FD->getName() == "time")))
         continue;
       if (!HasLength && isTerminatedString(Arg))
+        continue;
+      if (isArrayPrefixView(FD, Args, I))
         continue;
       S.Diag(Arg->getBeginLoc(), diag::err_safe_cxx_unchecked_pointer_arg)
           << FD << HasLength;

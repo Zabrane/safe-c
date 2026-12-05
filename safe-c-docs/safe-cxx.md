@@ -69,6 +69,11 @@ Each error message gives the replacement, so most fixes follow from the message 
 static member or as a static local). A local `constexpr` array is on the stack and a `const` pointer that is not
 `constexpr` could point anywhere, so both are refused.
 
+An array of known bound, such as a parameter `const char (&s)[N]`, carries its size in its type. `std::span(s)` and
+`std::span<const char, N>(s)` view all of it, and `std::string_view(s, n)` is allowed when `n` is a constant no larger
+than `N` (`N - 1` leaves out the terminator; in a template, the check is made for each `N`). A length known only at run
+time, a span built from a pointer and a count, or a plain pointer is refused.
+
 ### Lambdas
 
 - A lambda passed straight to a standard algorithm or `std::ranges` algorithm may capture by reference, but it may only
