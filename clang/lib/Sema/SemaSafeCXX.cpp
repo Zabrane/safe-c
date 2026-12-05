@@ -998,6 +998,13 @@ static bool isAllowedStdType(StringRef N) {
                                           "weak_ptr",
                                           "optional",
                                           "nullopt_t",
+                                          // value(), operator* and error() are
+                                          // checked by libc++'s hardening
+                                          "expected",
+                                          "unexpected",
+                                          "unexpect_t",
+                                          "bad_expected_access",
+                                          "source_location",
                                           "variant",
                                           "monostate",
                                           "pair",
@@ -1132,6 +1139,8 @@ static bool isAllowedLibraryFunctionName(StringRef N) {
       "getline", "size", "ssize", "empty", "begin", "end", "cbegin", "cend",
       "rbegin", "rend", "hash", "gcd", "lcm", "midpoint", "cmp_less",
       "cmp_equal", "in_range",
+      // <thread>: std::this_thread
+      "sleep_for", "sleep_until", "yield",
       // <format>, <print>: the format string is checked against the arguments
       // at compile time, and print formats into a buffer, then writes it with
       // the FILE locked, as printf does (std::cout's << shares unlocked state).
