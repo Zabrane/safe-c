@@ -979,6 +979,8 @@ static bool isAllowedStdType(StringRef N) {
                                           "condition_variable_any",
                                           "basic_string",
                                           "basic_string_view",
+                                          // a compile-time-checked format literal
+                                          "basic_format_string",
                                           "char_traits",
                                           "allocator",
                                           "vector",
@@ -1126,6 +1128,10 @@ static bool isAllowedLibraryFunctionName(StringRef N) {
       "getline", "size", "ssize", "empty", "begin", "end", "cbegin", "cend",
       "rbegin", "rend", "hash", "gcd", "lcm", "midpoint", "cmp_less",
       "cmp_equal", "in_range",
+      // <format>, <print>: the format string is checked against the arguments
+      // at compile time, and print formats into a buffer, then writes it with
+      // the FILE locked, as printf does (std::cout's << shares unlocked state).
+      "format", "print", "println",
       // algorithms (also as std::ranges::...)
       "sort", "stable_sort", "partial_sort", "nth_element", "find", "find_if",
       "find_if_not", "count", "count_if", "any_of", "all_of", "none_of",
@@ -1975,6 +1981,10 @@ public:
       return;
     if (HarmlessTemps.contains(E))
       return;
+    // std::format_string views its literal, which lives in static storage
+    // (the constructor is consteval), and the temporary ends with the call.
+    if (stdRecordName(T) == "basic_format_string")
+      return;
     if (E->isPRValue() && T->isRecordType() && containsBorrow(T) &&
         !isTrackedBorrow(T))
       ban(S, E->getBeginLoc(), "a temporary of a class that holds a borrow",
@@ -2193,7 +2203,10 @@ public:
       bool CString = R == "basic_string" || R == "basic_string_view" ||
                      R.contains("stream") || R == "char_traits" ||
                      R.ends_with("_error") || R.ends_with("exception") ||
-                     R == "invalid_argument" || R == "out_of_range";
+                     R == "invalid_argument" || R == "out_of_range" ||
+                     // Its constructor is consteval: the argument is a
+                     // constant expression, so a literal in static storage.
+                     R == "basic_format_string";
       if (!CString)
         for (unsigned I = Shift; I < Args.size(); ++I) {
           QualType T = Args[I]->getType();
