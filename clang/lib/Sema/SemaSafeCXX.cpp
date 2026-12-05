@@ -3971,7 +3971,14 @@ void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
                 (lifetimes::isPointerLikeType(T) &&
                  !lifetimes::isSafeCXXViewClass(T->getAsCXXRecordDecl())) ||
                 T->isScalarType();
-      if (!OK)
+      // A span or iterator over views borrows twice (the storage and what the
+      // elements borrow); a view class field carries one borrow only.
+      if (OK && !lifetimes::getSafeCXXViewSource(T).isNull())
+        Plain(F->getLocation(),
+              "a span or iterator over views as a field of a view class");
+      else if (!OK && T->isArrayType())
+        Plain(F->getLocation(), "an array field in a view class");
+      else if (!OK)
         Plain(F->getLocation(), "a field of class type in a view class");
     }
   }

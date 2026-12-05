@@ -92,6 +92,8 @@ as one value that borrows everything any element borrows:
 - A class with several lifetime parameters is tracked as one: the container borrows all of them together.
 - An optional must be checked before `*o` or `o->`. Structured bindings of a `std::array` of views are refused; index
   it instead.
+- A view class may not hold a span or iterator over views as a field: a field carries one borrow, and those carry two.
+- Assigning a view variable ends references to it (`const std::string_view &r = sv; sv = s;` ends `r`).
 
 ### Threads
 

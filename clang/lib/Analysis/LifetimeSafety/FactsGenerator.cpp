@@ -1130,6 +1130,14 @@ void FactsGenerator::handleAssignment(const Expr *TargetExpr,
   if (IsCMode)
     LHSList = LHSList->peelOuterOrigin();
   flow(getOriginsList(*TargetExpr), LHSList, /*Kill=*/true);
+  // Safe C++: a reference to a view variable holds a copy of what the view
+  // borrowed when the reference was made, so `const string_view &r = sv;
+  // sv = s;` would leave r borrowing the old source. Assigning the view ends
+  // every reference into it instead. Raw pointers are left out: their
+  // assignment result is often tested (`(p = next()) != nullptr`).
+  if (AC.getASTContext().getLangOpts().SafeCXX && isa<DeclRefExpr>(LHSExpr) &&
+      LHSExpr->getType()->isRecordType())
+    invalidateViewContainer(LHSExpr, TargetExpr);
 }
 
 void FactsGenerator::handlePointerArithmetic(const BinaryOperator *BO) {
@@ -1305,6 +1313,13 @@ void FactsGenerator::VisitInitListExpr(const InitListExpr *ILE) {
     // A type with origins may be list-initialized from an element with none
     // (e.g., an int). Only flow if the element carries any.
     if (!hasOrigins(ILE->getInit(0)))
+      return;
+    // Safe C++: View{span_of_views} has a shape that differs from the view
+    // class's (Sema refuses such a field); keep going without a mismatch.
+    OriginList *Dst = getOriginsList(*ILE);
+    OriginList *Src = getOriginsList(*ILE->getInit(0));
+    if (AC.getASTContext().getLangOpts().SafeCXX && Dst && Src &&
+        Dst->getLength() != Src->getLength())
       return;
     killAndFlowOrigin(*ILE, *ILE->getInit(0));
   }
@@ -1772,8 +1787,23 @@ void FactsGenerator::handleInvalidatingCall(const Expr *Call,
               L->getOuterOriginID(), Call, /*InteriorOnly=*/true));
       }
     };
-    if ((ViewObject && !viewIsConst(Args[0]->getType())) || Closure)
-      InvalidateTarget(Args[0]);
+    // Through o->grow() or it->grow() the object is a pointer to the view
+    // (operator-> or a raw array iterator): the view's own origin is one level
+    // in, as it is for (*o).grow().
+    QualType ObjT = Args.empty() ? QualType() : Args[0]->getType();
+    bool ObjPtr = !ObjT.isNull() && ObjT->isPointerType();
+    if ((ViewObject &&
+         !viewIsConst(ObjPtr ? ObjT->getPointeeType() : ObjT)) ||
+        Closure) {
+      if (ObjPtr && !Args[0]->isGLValue()) {
+        if (OriginList *L = getOriginsList(*Args[0]))
+          if ((L = L->peelOuterOrigin()))
+            CurrentBlockFacts.push_back(
+                FactMgr.createFact<InvalidateOriginFact>(
+                    L->getOuterOriginID(), Call, /*InteriorOnly=*/true));
+      } else
+        InvalidateTarget(Args[0]);
+    }
     // std::begin(v) is v.begin(): it takes v by non-const reference only to
     // hand back a mutable iterator.
     if (!MD && isInStlNamespace(FD) && FD->getIdentifier() &&
