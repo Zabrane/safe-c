@@ -1094,6 +1094,7 @@ static bool isAllowedStdType(StringRef N) {
                                           "basic_stringstream",
                                           "basic_ios",
                                           "ios_base",
+                                          "locale",
                                           "duration",
                                           "time_point",
                                           "steady_clock",
@@ -2239,6 +2240,12 @@ public:
       StringRef N = Obj.isNull() ? StringRef() : stdRecordName(Obj);
       if (Obj.isNull() || N.empty())
         N = stdRecordName(MD->getParent());
+      // std::locale: build, copy, compare and name one, and imbue a stream
+      // with it. locale::global sets the default every thread reads, unlocked.
+      if (N == "locale")
+        return isa<CXXConstructorDecl, CXXDestructorDecl>(MD) ||
+               (MD->getIdentifier() &&
+                (MD->getName() == "classic" || MD->getName() == "name"));
       // std::ranges algorithms are objects (libc++: std::ranges::__sort with
       // an operator()); the algorithm's name decides.
       if (MD->getOverloadedOperator() == OO_Call)

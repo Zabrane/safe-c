@@ -74,6 +74,13 @@ An array of known bound, such as a parameter `const char (&s)[N]`, carries its s
 than `N` (`N - 1` leaves out the terminator; in a template, the check is made for each `N`). A length known only at run
 time, a span built from a pointer and a count, or a plain pointer is refused.
 
+### Locales
+
+`std::locale::classic()`, a `std::locale` built from another locale or from a `std::string` name, copying, comparing
+and naming one (`name()`), and `imbue` on a stream the code owns are allowed. `std::locale::global` is refused: it
+changes the default locale every thread reads. Facets are refused: `use_facet` returns a reference into a locale that
+can go first, and a locale built from a facet pointer deletes the facet.
+
 ### Lambdas
 
 - A lambda passed straight to a standard algorithm or `std::ranges` algorithm may capture by reference, but it may only
