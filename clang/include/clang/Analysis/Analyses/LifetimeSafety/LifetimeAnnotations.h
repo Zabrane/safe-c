@@ -187,6 +187,13 @@ bool safeCXXElidedLifetimeBound(const FunctionDecl *FD);
 // references and views and is tracked like a string_view.
 bool isSafeCXXViewClass(const CXXRecordDecl *RD);
 
+// Safe C++: a view class has one lifetime, everything it borrows. A method of
+// one that returns a view, iterator or view class by value (and names no
+// lifetimebound) hands out part of that, not a borrow of the view object, as
+// std::string_view::substr does. Decided from the declaration alone; the body
+// is checked against it.
+bool safeCXXResultBorrowsViewTargets(const FunctionDecl *FD);
+
 // Safe C++: a class of our own marked [[gsl::Owner]], a container like
 // std::vector: it may keep its storage in raw pointer fields and an anonymous
 // union, which only its '__unsafe' code may touch, and it holds a borrow only
