@@ -31,6 +31,7 @@
 #include "clang/Analysis/AnalysisDeclContext.h"
 #include "clang/Analysis/CFG.h"
 #include "clang/Analysis/FlowSensitive/DataflowWorklist.h"
+#include "clang/Basic/CharInfo.h"
 #include "clang/Basic/DiagnosticSema.h"
 #include "clang/Basic/SourceManager.h"
 #include "clang/Lex/Preprocessor.h"
@@ -127,28 +128,17 @@ static void ban(Sema &S, SourceLocation Loc, StringRef What, StringRef Fix) {
 
 static bool inStd(const Decl *D);
 
-// The name a library function is called by. libc++'s customization points
-// are objects: std::ranges::data is std::ranges::__data::__fn::operator(),
-// std::views::counted is std::ranges::views::__counted::__fn::operator().
-// Algorithms too: libc++ 20 names std::ranges::sort's class __sort, libc++ 19
-// (Xcode 16) names it __sort::__fn.
+// A name reserved to the implementation ([lex.name]: __x or _X): one the
+// library gives its own internals.
+static bool isReservedName(StringRef N) {
+  return N.starts_with("__") ||
+         (N.size() > 1 && N[0] == '_' && isUppercase(N[1]));
+}
+
+// The name a library function is called by: std::ranges::sort and
+// std::views::counted are objects, called through their class's operator().
 static StringRef calledName(const FunctionDecl *FD) {
-  if (FD->getIdentifier())
-    return FD->getName();
-  const auto *MD = dyn_cast<CXXMethodDecl>(FD);
-  if (!MD || MD->getOverloadedOperator() != OO_Call)
-    return StringRef();
-  // std::ranges::advance is the object std::ranges::__advance itself.
-  if (const IdentifierInfo *RI = MD->getParent()->getIdentifier()) {
-    StringRef R = RI->getName();
-    if (R.consume_front("__") && !R.empty() && R != "fn")
-      return R;
-  }
-  const auto *NS = dyn_cast<NamespaceDecl>(MD->getParent()->getParent());
-  if (!NS || !NS->getIdentifier())
-    return StringRef();
-  StringRef N = NS->getName();
-  return N.consume_front("__") ? N : StringRef();
+  return lifetimes::getLibraryCallName(FD);
 }
 
 // Library functions that call a by-reference lambda before they return.
@@ -191,8 +181,27 @@ static bool isStdMethod(const CXXMethodDecl *MD, StringRef Name) {
 
 // A pointer the library can rely on: a string literal or a std::string's
 // c_str(), both NUL-terminated.
+// main's argv, named in main: 'int main(int argc, char *argv[])'. The
+// standard gives it argc entries, each a terminated string that lives as long
+// as the program, so argv[i] is a C string; CodeGen checks i against argc.
+static bool isMainArgv(const Expr *E) {
+  const auto *DRE = dyn_cast<DeclRefExpr>(E->IgnoreParenImpCasts());
+  const auto *P = DRE ? dyn_cast<ParmVarDecl>(DRE->getDecl()) : nullptr;
+  const auto *FD =
+      P ? dyn_cast<FunctionDecl>(P->getDeclContext()) : nullptr;
+  return FD && FD->isMain() && FD->getNumParams() >= 2 &&
+         P->getFunctionScopeIndex() == 1 &&
+         FD->getParamDecl(0)->getType()->isIntegerType();
+}
+static bool isMainArgvIndex(const Expr *E) {
+  const auto *AS = dyn_cast<ArraySubscriptExpr>(E->IgnoreParenImpCasts());
+  return AS && isMainArgv(AS->getBase());
+}
+
 static bool isTerminatedString(const Expr *E) {
   E = E->IgnoreParenImpCasts();
+  if (isMainArgvIndex(E))
+    return true;
   if (isa<StringLiteral, PredefinedExpr>(E))
     return true;
   if (const auto *CO = dyn_cast<ConditionalOperator>(E))
@@ -307,8 +316,7 @@ containsBorrow(QualType T, unsigned Depth = 0,
   if (!N.empty() &&
       (N == "reference_wrapper" || N == "initializer_list" ||
        N == "move_only_function" || N == "function_ref" ||
-       N.contains("reference") || N.contains("__bit_iterator") ||
-       N.contains("iter")))
+       N.contains("reference") || lifetimes::isLibraryIteratorType(T)))
     return true;
   if (const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD))
     for (const TemplateArgument &A : CTSD->getTemplateArgs().asArray()) {
@@ -760,9 +768,28 @@ static bool isGrowingIterator(StringRef N) {
          N == "ostreambuf_iterator";
 }
 
+// The library's iterator for vector, string, array and span, which -fsafe-cxx
+// relies on to check its own bounds at run time. This depends on the library,
+// not the standard:
+//  - libc++ with the bounded-iterator ABI that -fsafe-cxx turns on
+//    (InitPreprocessor.cpp): __bounded_iter, __static_bounded_iter
+//    (std::array), __capacity_aware_iterator. These check.
+// libstdc++'s __gnu_cxx::__normal_iterator does not check, so it is not
+// listed: code that relies on these checks stays rejected under libstdc++.
+static bool isLibraryBoundedIterator(QualType T) {
+  const auto *RD = T.getNonReferenceType()->getAsCXXRecordDecl();
+  if (!RD || !RD->getIdentifier() || !lifetimes::isInStlNamespace(RD))
+    return false;
+  StringRef N = RD->getName();
+  return N == "__bounded_iter" || N == "__static_bounded_iter" ||
+         N == "__capacity_aware_iterator";
+}
+
 static bool isUncheckedStdIterator(QualType T) {
+  if (!lifetimes::isLibraryIteratorType(T) || isLibraryBoundedIterator(T))
+    return false;
   StringRef N = stdRecordName(T);
-  if (N.empty() || isGrowingIterator(N))
+  if (isGrowingIterator(N))
     return false;
   if (N == "reverse_iterator" || N == "move_iterator" ||
       N == "counted_iterator") {
@@ -772,10 +799,7 @@ static bool isUncheckedStdIterator(QualType T) {
            CTSD->getTemplateArgs()[0].getKind() != TemplateArgument::Type ||
            isUncheckedStdIterator(CTSD->getTemplateArgs()[0].getAsType());
   }
-  if (N == "__bounded_iter" || N == "__static_bounded_iter" ||
-      N == "__capacity_aware_iterator")
-    return false;
-  return N.contains("iter");
+  return true;
 }
 
 // std functions that create or end object lifetimes by hand.
@@ -961,6 +985,8 @@ static bool isAllowedStdType(StringRef N) {
                                           "condition_variable_any",
                                           "basic_string",
                                           "basic_string_view",
+                                          // a compile-time-checked format literal
+                                          "basic_format_string",
                                           "char_traits",
                                           "allocator",
                                           "vector",
@@ -1043,12 +1069,10 @@ static bool isAllowedStdType(StringRef N) {
                                           "insert_return_type",
                                           "strong_ordering",
                                           "weak_ordering",
-                                          "partial_ordering",
-                                          "__basic_node_handle",
-                                          "__bit_reference"};
-  // Names starting with __ are the library's own internals, reachable only
-  // through the types above (a map's __tree_node).
-  return Names.contains(N) || N.contains("iter") || N.starts_with("__");
+                                          "partial_ordering"};
+  // Library internals are reachable only through the types above (a map's
+  // node, node_type, vector<bool>::reference).
+  return Names.contains(N) || N.contains("iter") || isReservedName(N);
 }
 
 // The first library type in T (through pointers, references, arrays and
@@ -1108,6 +1132,10 @@ static bool isAllowedLibraryFunctionName(StringRef N) {
       "getline", "size", "ssize", "empty", "begin", "end", "cbegin", "cend",
       "rbegin", "rend", "hash", "gcd", "lcm", "midpoint", "cmp_less",
       "cmp_equal", "in_range",
+      // <format>, <print>: the format string is checked against the arguments
+      // at compile time, and print formats into a buffer, then writes it with
+      // the FILE locked, as printf does (std::cout's << shares unlocked state).
+      "format", "print", "println",
       // algorithms (also as std::ranges::...)
       "sort", "stable_sort", "partial_sort", "nth_element", "find", "find_if",
       "find_if_not", "count", "count_if", "any_of", "all_of", "none_of",
@@ -1289,18 +1317,85 @@ public:
     return true;
   }
 
+  // std::cin reads are allowed where they touch none of the stream's shared
+  // settings: the standard promises that a synchronized standard stream's
+  // input functions do not race ([iostream.objects.overview]), but width,
+  // flags, locale and tie are plain fields every thread sees. So: >> into a
+  // number, std::getline, and const members (operator bool, eof). Not >> into
+  // a std::string, which resets width (TSan reports it), and not
+  // manipulators, which change flags. Pre-order traversal visits each call
+  // before the std::cin inside it.
+  llvm::SmallPtrSet<const Expr *, 4> StdinReads, StdinOther;
+  static const DeclRefExpr *stdinRoot(const Expr *E) {
+    E = E->IgnoreParenImpCasts();
+    if (const auto *Op = dyn_cast<CXXOperatorCallExpr>(E);
+        Op && Op->getOperator() == OO_GreaterGreater && Op->getNumArgs() == 2)
+      return stdinRoot(Op->getArg(0));
+    const auto *DRE = dyn_cast<DeclRefExpr>(E);
+    const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+    return VD && VD->hasGlobalStorage() && inStd(VD) && VD->getIdentifier() &&
+                   (VD->getName() == "cin" || VD->getName() == "wcin")
+               ? DRE
+               : nullptr;
+  }
+  void noteStdinUse(CallExpr *CE) {
+    if (const auto *Op = dyn_cast<CXXOperatorCallExpr>(CE)) {
+      const auto *MD = dyn_cast_or_null<CXXMethodDecl>(Op->getCalleeDecl());
+      if (Op->getOperator() == OO_GreaterGreater && Op->getNumArgs() == 2) {
+        if (const DeclRefExpr *R = stdinRoot(Op->getArg(0))) {
+          QualType T = Op->getArg(1)->getType().getNonReferenceType();
+          (T->isArithmeticType() ? StdinReads : StdinOther).insert(R);
+        }
+      } else if (MD && Op->getNumArgs() > 0) {
+        if (const DeclRefExpr *R = stdinRoot(Op->getArg(0)))
+          (MD->isConst() ? StdinReads : StdinOther).insert(R);
+      }
+      return;
+    }
+    if (const auto *MC = dyn_cast<CXXMemberCallExpr>(CE)) {
+      if (const DeclRefExpr *R = stdinRoot(MC->getImplicitObjectArgument())) {
+        const CXXMethodDecl *MD = MC->getMethodDecl();
+        (MD && MD->isConst() ? StdinReads : StdinOther).insert(R);
+      }
+      return;
+    }
+    // The no-race promise holds only while the streams stay synchronized
+    // with stdio.
+    if (const FunctionDecl *FD = CE->getDirectCallee();
+        FD && inStd(FD) && FD->getIdentifier() &&
+        FD->getName() == "sync_with_stdio")
+      ban(S, CE->getBeginLoc(), "std::ios::sync_with_stdio",
+          "reading std::cin from several threads is race-free only while the "
+          "standard streams stay synchronized with stdio");
+    if (const FunctionDecl *FD = CE->getDirectCallee();
+        FD && inStd(FD) && FD->getIdentifier() && FD->getName() == "getline" &&
+        CE->getNumArgs() >= 2)
+      if (const DeclRefExpr *R = stdinRoot(CE->getArg(0)))
+        StdinReads.insert(R);
+  }
+
   // std::cout and friends are globals whose formatting state (width, reset
   // by every formatted write) every thread changes without a lock. stdio
   // locks its FILE.
   bool VisitDeclRefExpr(DeclRefExpr *E) {
+    if (isMainArgv(E) && !ArgvBases.count(E))
+      ban(S, E->getBeginLoc(), "using main's argv other than as argv[i]",
+          "read each argument as argv[i], with i below argc (checked when "
+          "it runs), into a std::string or std::string_view");
     if (const auto *VD = dyn_cast<VarDecl>(E->getDecl());
         VD && VD->hasGlobalStorage() && inStd(VD) && VD->getIdentifier()) {
       StringRef N = VD->getName();
-      if (N == "cout" || N == "cerr" || N == "clog" || N == "cin" ||
-          N == "wcout" || N == "wcerr" || N == "wclog" || N == "wcin")
+      if (N == "cin" || N == "wcin") {
+        if (!StdinReads.count(E) || StdinOther.count(E))
+          ban(S, E->getBeginLoc(),
+              "std::cin other than std::getline or >> into a number",
+              "every thread shares its settings (width, flags, locale) "
+              "unlocked; read a line with std::getline(std::cin, line)");
+      } else if (N == "cout" || N == "cerr" || N == "clog" || N == "wcout" ||
+                 N == "wcerr" || N == "wclog")
         ban(S, E->getBeginLoc(), "a global standard stream",
             "every thread shares its formatting state unlocked; use "
-            "std::printf or std::puts");
+            "std::println, std::printf or std::puts");
     }
     return true;
   }
@@ -1386,7 +1481,14 @@ public:
           "use a reference");
     return true;
   }
+  // argv[i] in main: checked against argc when it runs. argv itself is used
+  // only that way (no copy, no reassignment), so the bound always fits it.
+  llvm::SmallPtrSet<const Expr *, 4> ArgvBases;
   bool VisitArraySubscriptExpr(ArraySubscriptExpr *E) {
+    if (isMainArgv(E->getBase())) {
+      ArgvBases.insert(E->getBase()->IgnoreParenImpCasts());
+      return true;
+    }
     ban(S, E->getBeginLoc(), "indexing a C array or raw pointer",
         "use std::array, std::vector or std::span, whose operator[] is "
         "checked");
@@ -1477,8 +1579,8 @@ public:
   // std::__function::__value_func and the like: library internals, which
   // the library list does not cover, named in our own code.
   void checkInternalName(const NamedDecl *D, SourceLocation Loc) {
-    if (D && D->getIdentifier() && D->getName().starts_with("__") &&
-        inStd(D) && !isTrusted(S, Loc))
+    if (D && D->getIdentifier() && isReservedName(D->getName()) && inStd(D) &&
+        !isTrusted(S, Loc))
       ban(S, Loc, ("std::" + D->getName()).str().c_str(),
           "it is a library internal; use the public name");
   }
@@ -1883,6 +1985,10 @@ public:
       return;
     if (HarmlessTemps.contains(E))
       return;
+    // std::format_string views its literal, which lives in static storage
+    // (the constructor is consteval), and the temporary ends with the call.
+    if (stdRecordName(T) == "basic_format_string")
+      return;
     if (E->isPRValue() && T->isRecordType() && containsBorrow(T) &&
         !isTrackedBorrow(T))
       ban(S, E->getBeginLoc(), "a temporary of a class that holds a borrow",
@@ -2083,7 +2189,7 @@ public:
       for (unsigned I = Shift + Pack; I < Args.size(); ++I) {
         QualType T = Args[I]->getType();
         if (T->isArrayType() || T->isPointerType() ||
-            stdRecordName(T).contains("iter"))
+            lifetimes::isLibraryIteratorType(T))
           ban(S, Args[I]->getBeginLoc(),
               "a pointer, string literal or iterator forwarded to a "
               "constructor",
@@ -2101,7 +2207,10 @@ public:
       bool CString = R == "basic_string" || R == "basic_string_view" ||
                      R.contains("stream") || R == "char_traits" ||
                      R.ends_with("_error") || R.ends_with("exception") ||
-                     R == "invalid_argument" || R == "out_of_range";
+                     R == "invalid_argument" || R == "out_of_range" ||
+                     // Its constructor is consteval: the argument is a
+                     // constant expression, so a literal in static storage.
+                     R == "basic_format_string";
       if (!CString)
         for (unsigned I = Shift; I < Args.size(); ++I) {
           QualType T = Args[I]->getType();
@@ -2132,6 +2241,13 @@ public:
 
   void checkArgsRest(const FunctionDecl *FD, ArrayRef<const Expr *> Args,
                      unsigned Shift, SourceLocation Loc) {
+    using lifetimes::LibraryParamRole;
+    const llvm::SmallVector<lifetimes::LibraryParam, 8> Roles =
+        lifetimes::getLibraryParamRoles(FD);
+    auto RoleOf = [&](unsigned I) {
+      return I >= Shift && I - Shift < Roles.size() ? Roles[I - Shift]
+                                                    : lifetimes::LibraryParam();
+    };
     for (unsigned I = 0; I < Args.size(); ++I) {
       const Expr *Arg = Args[I];
       const ParmVarDecl *P = I >= Shift && I - Shift < FD->getNumParams()
@@ -2190,7 +2306,8 @@ public:
          (isa<CXXConstructorDecl>(FD) &&
           stdRecordName(cast<CXXConstructorDecl>(FD)->getParent()) ==
               "subrange" &&
-          !Args.empty() && stdRecordName(Args[0]->getType()).contains("iter"))))
+          !Args.empty() &&
+          lifetimes::isLibraryIteratorType(Args[0]->getType()))))
       ban(S, Loc, "a view built from an iterator and a count or end",
           "nothing checks they are a range of one container; take a span "
           "of the container and use subspan, first or last");
@@ -2200,8 +2317,8 @@ public:
       StringRef N = stdRecordName(cast<CXXConstructorDecl>(FD)->getParent());
       if ((N == "span" || N == "basic_string_view") &&
           llvm::any_of(Args, [](const Expr *A) {
-            StringRef AN = stdRecordName(A->getType());
-            return AN.contains("iter") || AN == "initializer_list";
+            return lifetimes::isLibraryIteratorType(A->getType()) ||
+                   stdRecordName(A->getType()) == "initializer_list";
           }))
         ban(S, Loc, "building a view from iterators or an initializer_list",
             "view a container, then take subspan() or substr()");
@@ -2217,7 +2334,7 @@ public:
         // another container; advance(it, n) only moves it.
         (Called == "advance" &&
          llvm::any_of(Args.drop_front(Shift + 1), [](const Expr *A) {
-           return stdRecordName(A->getType()).contains("iter");
+           return lifetimes::isLibraryIteratorType(A->getType());
          }));
     if (Reassigns)
       for (unsigned I = Shift; I < Args.size(); ++I)
@@ -2246,23 +2363,17 @@ public:
     // one variable. A second range given by its start alone (std::equal with
     // three iterators) is read for the length of the first.
     {
-      auto ParamName = [&](unsigned I) -> StringRef {
-        if (I < Shift || I - Shift >= FD->getNumParams())
-          return {};
-        const ParmVarDecl *P = FD->getParamDecl(I - Shift);
-        return P->getIdentifier() ? P->getName() : StringRef();
-      };
       for (unsigned I = 0; I < Args.size(); ++I) {
-        StringRef N = ParamName(I);
-        if (!N.starts_with("__first"))
+        lifetimes::LibraryParam First = RoleOf(I);
+        if (First.Role != LibraryParamRole::RangeBegin)
           continue;
-        StringRef Suffix = N.drop_front(7);
         int Last = -1;
         for (unsigned J = 0; J < Args.size(); ++J)
-          if (ParamName(J) == ("__last" + Suffix).str())
+          if (RoleOf(J).Role == LibraryParamRole::RangeEnd &&
+              RoleOf(J).Range == First.Range)
             Last = J;
         if (Last < 0) {
-          if (!Suffix.empty()) {
+          if (First.Range > 0) {
             ban(S, Args[I]->getBeginLoc(),
                 "an algorithm that reads a second range given only by its "
                 "start",
@@ -2330,7 +2441,7 @@ public:
       // cannot be.
       if (R == "vector" && (M == "insert" || M == "emplace") &&
           MD->getNumParams() >= 1 &&
-          stdRecordName(MD->getParamDecl(0)->getType()).contains("iter") &&
+          lifetimes::isLibraryIteratorType(MD->getParamDecl(0)->getType()) &&
           Shift < Args.size()) {
         const Expr *P = Args[Shift];
         while (true) {
@@ -2373,7 +2484,7 @@ public:
       if (R == "basic_string" &&
           llvm::any_of(MD->parameters(),
                        [](const ParmVarDecl *P) {
-                         return stdRecordName(P->getType()).contains("iter");
+                         return lifetimes::isLibraryIteratorType(P->getType());
                        }) &&
           !MD->getPrimaryTemplate() && !MD->isTemplated())
         ban(S, Loc, "a std::string member taking an iterator position",
@@ -2386,11 +2497,7 @@ public:
     // projection, cannot take them by writable reference.
     if (inStd(FD))
       for (unsigned I = Shift; I < Args.size(); ++I) {
-        const ParmVarDecl *P = I - Shift < FD->getNumParams()
-                                   ? FD->getParamDecl(I - Shift)
-                                   : nullptr;
-        bool Proj =
-            P && P->getIdentifier() && P->getName().starts_with("__proj");
+        bool Proj = RoleOf(I).Role == LibraryParamRole::Projection;
         QualType T = Args[I]->getType().getNonReferenceType();
         llvm::SmallVector<const FunctionDecl *, 2> Ops;
         if (const auto *RD = T->getAsCXXRecordDecl(); RD && !inStd(RD))
@@ -2433,17 +2540,9 @@ public:
     // writes to a stream) cannot run past the end.
     if (inStd(FD))
       for (unsigned I = Shift; I < Args.size(); ++I) {
-        if (I - Shift >= FD->getNumParams())
-          break;
-        const ParmVarDecl *P = FD->getParamDecl(I - Shift);
-        if (!P->getIdentifier() || !(P->getName().starts_with("__result") ||
-                                     P->getName().starts_with("__out") ||
-                                     P->getName().starts_with("__d_first")))
-          continue;
-        StringRef N = stdRecordName(Args[I]->getType());
-        if (!N.contains("iter") || N == "back_insert_iterator" ||
-            N == "front_insert_iterator" || N == "insert_iterator" ||
-            N == "ostream_iterator" || N == "ostreambuf_iterator")
+        if (RoleOf(I).Role != LibraryParamRole::Output ||
+            !lifetimes::isLibraryIteratorType(Args[I]->getType()) ||
+            isGrowingIterator(stdRecordName(Args[I]->getType())))
           continue;
         ban(S, Args[I]->getBeginLoc(),
             "an algorithm writing through a plain output iterator",
@@ -2546,7 +2645,10 @@ public:
           "algorithm");
     if (const auto *OC = dyn_cast_or_null<CXXOperatorCallExpr>(CurCall);
         OC && OC->getNumArgs() > 0) {
-      QualType Obj = OC->getArg(0)->getType().getNonReferenceType();
+      // The smart pointer as written, not the base class that declares the
+      // operator (libstdc++'s __shared_ptr_access).
+      QualType Obj =
+          OC->getArg(0)->IgnoreParenImpCasts()->getType().getNonReferenceType();
       StringRef N = stdRecordName(Obj);
       if ((N == "unique_ptr" || N == "shared_ptr") &&
           OC->getOperator() == OO_Subscript)
@@ -2563,31 +2665,29 @@ public:
     if (const auto *MC = dyn_cast_or_null<CXXMemberCallExpr>(CurCall))
       if (const CXXMethodDecl *MD = MC->getMethodDecl();
           MD && MD->getIdentifier() && MD->getName() == "get") {
-        QualType Obj = MC->getObjectType();
-        if (stdRecordName(Obj) == "shared_ptr")
-          checkSharedAccess(Obj, Loc);
         QualType Written =
             MC->getImplicitObjectArgument()->IgnoreParenImpCasts()->getType();
+        // As written: get() may be declared in a base (libstdc++'s
+        // __shared_ptr).
+        QualType Obj = Written->isPointerType() ? Written->getPointeeType()
+                                                : Written.getNonReferenceType();
+        if (stdRecordName(Obj) == "shared_ptr")
+          checkSharedAccess(Obj, Loc);
         if (stdRecordName(Obj) == "unique_ptr" && Written.isConstQualified())
           checkConstOwnerAccess(Written, Loc);
       }
     // An unchecked library function trusts a raw pointer to be as long as it
     // needs. Only pointers that carry their own end are let through.
     // A length is a size_t-like parameter; an int (strtol's base) is not.
-    // In std::string's members a size_type may be a position (find(s, pos)),
-    // which libc++ names __pos; any other size_type counts as a length.
-    const auto *StrMD = dyn_cast<CXXMethodDecl>(FD);
-    bool StringMember =
-        StrMD && (stdRecordName(StrMD->getParent()) == "basic_string" ||
-                  stdRecordName(StrMD->getParent()) == "basic_string_view");
-    bool HasLength = llvm::any_of(FD->parameters(), [&](const ParmVarDecl *P) {
-      QualType T = P->getType();
-      if (StringMember && P->getIdentifier() &&
-          P->getName().starts_with("__pos"))
-        return false;
-      return T->isIntegerType() &&
-             Ctx.getTypeSize(T) >= Ctx.getTypeSize(Ctx.getSizeType());
-    });
+    // In std::string's members a size_type may be a position (find(s, pos));
+    // any other size_type counts as a length.
+    bool HasLength = false;
+    for (unsigned P = 0; P < FD->getNumParams(); ++P) {
+      QualType T = FD->getParamDecl(P)->getType();
+      HasLength |= Roles[P].Role != LibraryParamRole::StringPosition &&
+                   T->isIntegerType() &&
+                   Ctx.getTypeSize(T) >= Ctx.getTypeSize(Ctx.getSizeType());
+    }
     // "abc"sv: the compiler passes the literal and its own length.
     bool LiteralOp = isa_and_nonnull<UserDefinedLiteral>(CurCall);
     for (unsigned I = 0; I < Args.size(); ++I) {
@@ -2617,7 +2717,19 @@ public:
     }
   }
 
+  // Clang's Safe Buffers attribute: a library says this function does
+  // unchecked buffer access (usually an old pointer-and-length API with a safe
+  // replacement).
+  void checkUnsafeBufferUsageCallee(const FunctionDecl *FD, SourceLocation L) {
+    if (FD && FD->getMostRecentDecl()->hasAttr<UnsafeBufferUsageAttr>())
+      ban(S, L, "a call to a function marked [[clang::unsafe_buffer_usage]]",
+          "its author marked it as unchecked buffer access; use the safe "
+          "alternative it documents, or call it from an __unsafe function");
+  }
+
   bool VisitCallExpr(CallExpr *CE) {
+    checkUnsafeBufferUsageCallee(CE->getDirectCallee(), CE->getBeginLoc());
+    noteStdinUse(CE);
     // An immediately called lambda cannot outlive its captures.
     if (const auto *OC = dyn_cast<CXXOperatorCallExpr>(CE);
         OC && OC->getOperator() == OO_Call && OC->getNumArgs() > 0)
@@ -2668,6 +2780,7 @@ public:
     return true;
   }
   bool VisitCXXConstructExpr(CXXConstructExpr *CE) {
+    checkUnsafeBufferUsageCallee(CE->getConstructor(), CE->getBeginLoc());
     if (!SeenConstructs.insert(CE).second)
       return true;
     if (!CE->getConstructor()->isCopyOrMoveConstructor())
