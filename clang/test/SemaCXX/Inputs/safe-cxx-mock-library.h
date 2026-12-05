@@ -3,6 +3,10 @@
 // The vector iterator is libc++'s bounded one, the only kind -fsafe-cxx
 // treats as checked, so the errors below come from argument roles alone.
 #pragma clang system_header
+// Safe C++ refuses a standard library other than libc++ (its bounds checks
+// come from libc++). This mock only tests how arguments are read, so it says
+// it is libc++.
+#define _LIBCPP_VERSION 210000
 
 namespace std {
 template <class P> struct __bounded_iter {

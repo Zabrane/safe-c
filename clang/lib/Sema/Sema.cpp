@@ -1620,8 +1620,10 @@ void Sema::ActOnEndOfTranslationUnitFragment(TUFragmentKind Kind) {
     PerformPendingInstantiations();
   }
 
-  if (getLangOpts().SafeCXX)
+  if (getLangOpts().SafeCXX) {
     SafeCXXCheckErasedStores(*this);
+    SafeCXXCheckStdLib(*this);
+  }
 
   emitDeferredDiags();
 

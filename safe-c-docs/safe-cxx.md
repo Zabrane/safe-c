@@ -10,9 +10,13 @@ false positive).
 `brew install safe-c-project/tap/safe-c` installs `safec++` beside `safecc` ([building](building.md)).
 
 ```sh
-safec++ -fsyntax-only foo.cpp      # check only; works on any platform
-safec++ foo.cpp -o foo             # build; bounds checks need libc++ (the macOS default, or -stdlib=libc++)
+safec++ -fsyntax-only foo.cpp      # check only
+safec++ foo.cpp -o foo             # build
 ```
+
+Safe C++ needs libc++: its bounds checks are libc++'s hardening, which libstdc++ and MSVC's library do not have, so a file that
+includes another standard library is refused. `safec++` uses libc++ (the macOS default; bundled in the Linux packages);
+with plain `clang++ -fsafe-cxx`, add `-stdlib=libc++`.
 
 Safe C++ works file by file. A Safe C++ file can include ordinary headers and link with ordinary C++; only the file
 compiled with `-fsafe-cxx` is held to the rules. Headers marked as system headers are trusted, the way Rust trusts its
