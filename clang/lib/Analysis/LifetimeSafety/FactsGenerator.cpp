@@ -2029,9 +2029,13 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
     // is (a variable, a temporary, *this), and no borrow of the object. So
     // does a result (a reference too) whose contract names lifetime
     // parameters of the class.
+    // `this` on a view class's method names the object and everything it
+    // borrows.
     bool ClassParamContract =
-        Contract && llvm::any_of(*Contract, [](const LifetimeBinding &B) {
-          return B.Kind == LifetimeBinding::ClassParam;
+        Contract && llvm::any_of(*Contract, [&](const LifetimeBinding &B) {
+          return B.Kind == LifetimeBinding::ClassParam ||
+                 (B.Kind == LifetimeBinding::This &&
+                  isSafeCXXViewClass(cast<CXXMethodDecl>(FD)->getParent()));
         });
     if (I == 0 && SafeCXX && hasImplicitObjectArg(*FD) &&
         (safeCXXResultBorrowsViewTargets(FD) || ClassParamContract)) {
@@ -2046,21 +2050,25 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
           if (B.Kind == LifetimeBinding::Param)
             continue;
           Named = true;
-          // `this` borrows the object itself.
-          OriginID Src = B.Kind == LifetimeBinding::This
-                             ? ArgList->getOuterOriginID()
-                             : paramOrigin(Target->getOuterOriginID(), B.Index);
-          Fact *F = FactMgr.createFact<OriginFlowFact>(
-              ResultAll, Src, KillSrc, /*Interior=*/true, nullptr,
-              /*AnyDepth=*/true);
-          ParamExempt.insert(F);
-          CurrentBlockFacts.push_back(F);
-          KillSrc = false;
-          for (unsigned J = 0; J < ResultParams; ++J)
-            if (bindsLifetimeParam(B, J))
-              CurrentBlockFacts.push_back(FactMgr.createFact<OriginFlowFact>(
-                  OM.getParamOrigin(ResultAll, J), Src, /*KillDest=*/false,
-                  /*Interior=*/true, nullptr, /*AnyDepth=*/true));
+          // `this` borrows the object itself and all it borrows.
+          llvm::SmallVector<OriginID, 2> Srcs;
+          if (B.Kind == LifetimeBinding::This)
+            Srcs = {ArgList->getOuterOriginID(), Target->getOuterOriginID()};
+          else
+            Srcs = {paramOrigin(Target->getOuterOriginID(), B.Index)};
+          for (OriginID Src : Srcs) {
+            Fact *F = FactMgr.createFact<OriginFlowFact>(
+                ResultAll, Src, KillSrc, /*Interior=*/true, nullptr,
+                /*AnyDepth=*/true);
+            ParamExempt.insert(F);
+            CurrentBlockFacts.push_back(F);
+            KillSrc = false;
+            for (unsigned J = 0; J < ResultParams; ++J)
+              if (bindsLifetimeParam(B, J))
+                CurrentBlockFacts.push_back(FactMgr.createFact<OriginFlowFact>(
+                    OM.getParamOrigin(ResultAll, J), Src, /*KillDest=*/false,
+                    /*Interior=*/true, nullptr, /*AnyDepth=*/true));
+          }
         }
       if (!Named) {
         CurrentBlockFacts.push_back(FactMgr.createFact<OriginFlowFact>(
@@ -2131,7 +2139,12 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
       KillSrc = false;
     } else if (ShouldTrackArg && SafeCXX && Args[I]->isGLValue() &&
                isPointerLikeType(Args[I]->getType()) &&
-               ArgList->getLength() == CallList->getLength() + 1) {
+               (ArgList->getLength() == CallList->getLength() + 1 ||
+                // A value with several lifetime parameters has more levels
+                // than the result, but the same targets.
+                (ArgList->peelOuterOrigin() &&
+                 OM.getNumParamOrigins(
+                     ArgList->peelOuterOrigin()->getOuterOriginID())))) {
       // Safe C++: a call on a view or iterator variable (sv.substr, it + 1,
       // sp[3]) borrows what the view points into, not the variable. A view
       // class's methods return something inside the whole objects it refers

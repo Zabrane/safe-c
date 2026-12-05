@@ -3642,6 +3642,15 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
           "iterator",
           "return the reference, view or iterator itself, or an owning value");
   }
+  // A delegating constructor's contract would have to be checked against
+  // the target's; it is simpler to set the fields directly.
+  if (const auto *Ctor = dyn_cast<CXXConstructorDecl>(D);
+      Ctor && Ctor->isDelegatingConstructor() &&
+      lifetimes::getLifetimeParams(Ctor->getParent()))
+    ban(S, Ctor->getLocation(),
+        "a delegating constructor in a class with lifetime parameters",
+        "set the fields in its own initializer list, so its "
+        "[[clang::lifetimes]] contract is checked against them");
   // Every scalar field is set by every constructor (a default member
   // initializer, or a member initializer): a heap object is not zeroed.
   if (const auto *Ctor = dyn_cast<CXXConstructorDecl>(D);
