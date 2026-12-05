@@ -2766,7 +2766,10 @@ public:
     // Library algorithms write through a raw pointer taken from the output
     // iterator, unchecked: only an iterator that grows its container (or
     // writes to a stream) cannot run past the end.
-    if (inStd(FD))
+    // An in-place transform writes each result over the element it read,
+    // inside the input range.
+    if (inStd(FD) &&
+        !lifetimes::isInPlaceTransform(FD, Args.drop_front(Shift)))
       for (unsigned I = Shift; I < Args.size(); ++I) {
         if (RoleOf(I).Role != LibraryParamRole::Output ||
             !lifetimes::isLibraryIteratorType(Args[I]->getType()) ||

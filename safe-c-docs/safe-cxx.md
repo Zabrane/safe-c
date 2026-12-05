@@ -81,6 +81,15 @@ and naming one (`name()`), and `imbue` on a stream the code owns are allowed. `s
 changes the default locale every thread reads. Facets are refused: `use_facet` returns a reference into a locale that
 can go first, and a locale built from a facet pointer deletes the facet.
 
+### Output iterators
+
+An algorithm writes through its output iterator without a bounds check, so the output must be one that cannot run
+past the end: `std::back_inserter(out)` or a stream iterator. The one plain iterator allowed is an in-place unary
+transform, `std::ranges::transform(s, s.begin(), f)` or `std::transform(s.begin(), s.end(), s.begin(), f)` with the
+same `std::string`, `std::vector`, `std::array` or `std::deque` variable: each result goes over the element it was
+computed from. The transform still counts as assigning every element, so views into the elements end. Any other
+output (`s.begin() + 1`, another container, a binary transform) is refused.
+
 ### Lambdas
 
 - A lambda passed straight to a standard algorithm or `std::ranges` algorithm may capture by reference, but it may only

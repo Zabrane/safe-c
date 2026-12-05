@@ -332,6 +332,14 @@ struct LibraryParam {
 /// None for a function outside the library.
 llvm::SmallVector<LibraryParam, 8> getLibraryParamRoles(const FunctionDecl *FD);
 
+/// std::transform(X.begin(), X.end(), X.begin(), op) or
+/// std::ranges::transform(X, X.begin(), op) on one std container variable X:
+/// a unary transform writing each result over the element it read, which the
+/// standard allows. ParamArgs holds the argument for each of FD's parameters
+/// (null where there is none).
+bool isInPlaceTransform(const FunctionDecl *FD,
+                        ArrayRef<const Expr *> ParamArgs);
+
 } // namespace clang::lifetimes
 
 #endif // LLVM_CLANG_ANALYSIS_ANALYSES_LIFETIMEANNOTATIONS_H

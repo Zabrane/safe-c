@@ -583,7 +583,8 @@ public:
     for (unsigned I = 0; I < Args.size(); ++I)
       for (unsigned J = I + 1; J < Args.size(); ++J) {
         if ((!IsMut(I) && !IsMut(J)) || Partners(I, J) ||
-            Args[I].K == K::Position || Args[J].K == K::Position)
+            Args[I].K == K::Position || Args[J].K == K::Position ||
+            (Args[I].InPlace && Args[J].InPlace))
           continue;
         // Positions into one range given together (first, middle, last) are
         // the normal form; only an output iterator must not overlap them.

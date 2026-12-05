@@ -439,6 +439,9 @@ public:
     bool SameVar; // syntactically X.begin() / X.end() on the partner's X
     bool Writes;  // an iterator through which a library algorithm may write
     bool Output;  // an algorithm's output iterator (__result)
+    // An in-place transform's output and the input it writes over: they
+    // overlap on purpose.
+    bool InPlace = false;
   };
 
 private:

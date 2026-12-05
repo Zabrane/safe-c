@@ -533,6 +533,16 @@ static bool isSafeCXXReadOnlyFormatArg(const FunctionDecl &FD,
           RD->getName() == "basic_string_view");
 }
 
+// isInPlaceTransform with the call's arguments lined up with FD's parameters.
+static bool isInPlaceTransformCall(const FunctionDecl *FD,
+                                   ArrayRef<const Expr *> Args) {
+  llvm::SmallVector<const Expr *, 6> ParamArgs(FD->getNumParams(), nullptr);
+  for (unsigned I = 0; I < Args.size(); ++I)
+    if (const ParmVarDecl *P = getParamForArg(*FD, I))
+      ParamArgs[P->getFunctionScopeIndex()] = Args[I];
+  return isInPlaceTransform(FD, ParamArgs);
+}
+
 void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
                                            const FunctionDecl *FD,
                                            ArrayRef<const Expr *> Args) {
@@ -713,6 +723,19 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
                   *B = rangeBaseVar(Out[FirstInput].E);
     Out[I].SameVar = A && A == B;
   }
+  // transform(X.begin(), X.end(), X.begin(), op), ranges::transform(X,
+  // X.begin(), op): the output may overlap the input it is written over.
+  if (Library && isInPlaceTransformCall(FD, Args))
+    for (unsigned I = 0; I < Out.size(); ++I) {
+      const ParmVarDecl *P = nullptr;
+      for (unsigned J = 0; J < Args.size() && !P; ++J)
+        if (Args[J] == Out[I].E)
+          P = getParamForArg(*FD, J);
+      if (P && (P->getFunctionScopeIndex() == 0 ||
+                Roles[I].Role == LibraryParamRole::Output ||
+                Roles[I].Role == LibraryParamRole::RangeEnd))
+        Out[I].InPlace = true;
+    }
   if (Out.size() < 2 && Object < 0)
     return;
   CurrentBlockFacts.push_back(FactMgr.createFact<SafeCXXCallFact>(
@@ -1811,6 +1834,10 @@ void FactsGenerator::handleInvalidatingCall(const Expr *Call,
                             "crbegin", "crend", "size", "ssize", "empty"},
                            FD->getName()))
       return;
+    // ranges::transform(X, X.begin(), op) only assigns X's elements, through
+    // the output iterator, whose invalidation below covers them; X itself
+    // keeps its size, so iterators into it stay valid.
+    bool InPlace = isInPlaceTransformCall(FD, Args);
     for (unsigned I = 0; I < Args.size(); ++I) {
       const ParmVarDecl *PVD = getParamForArg(*FD, I);
       if (!PVD)
@@ -1835,7 +1862,8 @@ void FactsGenerator::handleInvalidatingCall(const Expr *Call,
       } else if ((T->isReferenceType() || T->isPointerType()) &&
                  !T->getPointeeType().isConstQualified() &&
                  !isSafeCXXReadOnlyFormatArg(*FD, *PVD) &&
-                 !buildsStdViewElement(Call, FD, Args, I))
+                 !buildsStdViewElement(Call, FD, Args, I) &&
+                 !(InPlace && PVD->getFunctionScopeIndex() == 0))
         Invalidate(Args[I]);
     }
     return;
