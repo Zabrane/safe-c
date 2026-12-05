@@ -3238,6 +3238,18 @@ static void checkViewFieldsDistinct(Sema &S, const CXXConstructorDecl *Ctor) {
 // The lifetimebound rules a caller relies on: on references, pointers and
 // views only, and the same on every declaration and every override.
 static void checkLifetimeBoundSignature(Sema &S, const FunctionDecl *FD) {
+  // A view class method's contract (its view result borrows only what the
+  // object borrows) comes from its first declaration; a body that is __unsafe
+  // only on a later declaration would be trusted under that contract unchecked.
+  if (const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+      MD && MD->getPreviousDecl() &&
+      lifetimes::isSafeCXXViewClass(MD->getParent()) &&
+      lifetimes::isSafeCXXUnsafeDecl(MD) &&
+      !lifetimes::isSafeCXXUnsafeDecl(MD->getCanonicalDecl()))
+    ban(S, FD->getLocation(),
+        "__unsafe on a later declaration of a view class method",
+        "callers of the first declaration would trust what it returns; mark "
+        "the first declaration __unsafe");
   for (const ParmVarDecl *P : FD->parameters())
     if (P->hasAttr<LifetimeBoundAttr>()) {
       QualType T = P->getType();
