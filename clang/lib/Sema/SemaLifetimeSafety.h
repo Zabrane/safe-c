@@ -213,6 +213,10 @@ public:
   LifetimeSafetySemaHelperImpl(Sema &S) : S(S) {}
 
   void reportSafeCXXCall(const Expr *Arg, unsigned Which) override {
+    reportSafeCXXAt(Arg->getExprLoc(), Which);
+  }
+
+  void reportSafeCXXAt(SourceLocation Loc, unsigned Which) override {
     static const char *const What[][2] = {
         {"an argument that overlaps a mutable reference argument",
          "pass the object once, or copy what the call needs first"},
@@ -224,9 +228,12 @@ public:
          "take the borrow again after the call"},
         {"a view class method returning by value a view of the object itself",
          "a view class method returning a view may only return what the "
-         "class borrows; return a reference to borrow the object itself"}};
-    S.Diag(Arg->getExprLoc(), diag::err_safe_cxx_banned)
-        << What[Which][0] << What[Which][1];
+         "class borrows; return a reference to borrow the object itself"},
+        {"handing out the view object a reference parameter refers to, "
+         "rather than what that view borrows",
+         "callers keep only what the view borrows alive; return a copy of "
+         "the value instead"}};
+    S.Diag(Loc, diag::err_safe_cxx_banned) << What[Which][0] << What[Which][1];
   }
 
   void reportUseAfterScope(const Expr *IssueExpr, const UseSite &Use,

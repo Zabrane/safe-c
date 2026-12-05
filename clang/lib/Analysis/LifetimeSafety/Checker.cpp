@@ -149,6 +149,9 @@ private:
   // A return of a view class method under safeCXXResultBorrowsViewTargets
   // that borrows the object itself.
   const Expr *ViewSelfReturn = nullptr;
+  // Where the storage of a view passed by reference escapes, when the caller
+  // keeps only what the view points into.
+  SourceLocation ViewParamStorageEscape;
   const LoanPropagationAnalysis &LoanPropagation;
   const MovedLoansAnalysis &MovedLoans;
   const LiveOriginsAnalysis &LiveOrigins;
@@ -196,6 +199,8 @@ public:
     issuePendingWarnings();
     if (ViewSelfReturn && SemaHelper)
       SemaHelper->reportSafeCXXCall(ViewSelfReturn, 4);
+    if (ViewParamStorageEscape.isValid() && SemaHelper)
+      SemaHelper->reportSafeCXXAt(ViewParamStorageEscape, 5);
     inferSafeCXXReturnContract();
     suggestAnnotations();
     if (LSOpts.CheckFieldOriginEscape)
@@ -226,6 +231,13 @@ public:
     auto CheckParam = [&](const ParmVarDecl *PVD, bool IsMoved) {
       if (isa<ReturnEscapeFact>(OEF))
         ReturnedParams.insert(PVD);
+      // A parameter's placeholder loan sits on its outermost origin: for a
+      // reference to a view, the view object itself, never what it points to.
+      if (callerKeepsOnlyViewTargets(*PVD, *OEF)) {
+        if (ViewParamStorageEscape.isInvalid())
+          ViewParamStorageEscape = escapeLoc(*OEF);
+        return;
+      }
       // NoEscape param should not escape.
       if (PVD->hasAttr<NoEscapeAttr>()) {
         if (auto *ReturnEsc = dyn_cast<ReturnEscapeFact>(OEF))
@@ -307,6 +319,45 @@ public:
       else if (const auto *Field = PB->getFieldDecl())
         CheckField(Field);
     }
+  }
+
+  /// Safe C++: whether a caller passing a view or view class by reference as
+  /// \p PVD keeps alive only what the view points into, not the view object.
+  /// FactsGenerator::handleFunctionCall peels such an argument when the
+  /// result has one level of borrow (sv.substr, a Pos or a const T&), and
+  /// for a view class constructor. The escape must then not be the view
+  /// object's own storage.
+  bool callerKeepsOnlyViewTargets(const ParmVarDecl &PVD,
+                                  const OriginEscapesFact &OEF) const {
+    QualType T = PVD.getType();
+    const auto *Fn = dyn_cast<FunctionDecl>(FD);
+    if (!AST.getLangOpts().SafeCXX || !Fn || !T->isReferenceType() ||
+        PVD.getDeclContext() != Fn)
+      return false;
+    QualType Pointee = T.getNonReferenceType();
+    if (isa<FieldEscapeFact>(&OEF)) {
+      const auto *Ctor = dyn_cast<CXXConstructorDecl>(Fn);
+      return Ctor &&
+             isGslPointerType(AST.getCanonicalTagType(Ctor->getParent())) &&
+             isGslPointerType(Pointee);
+    }
+    if (!isa<ReturnEscapeFact>(&OEF) || !isPointerLikeType(Pointee))
+      return false;
+    const OriginManager &OM = FactMgr.getOriginMgr();
+    QualType R = Fn->getReturnType();
+    return OM.hasOrigins(R) && !(R->isPointerOrReferenceType() &&
+                                 OM.hasOrigins(R->getPointeeType()));
+  }
+
+  SourceLocation escapeLoc(const OriginEscapesFact &OEF) const {
+    if (const auto *FieldEsc = dyn_cast<FieldEscapeFact>(&OEF)) {
+      if (const auto *Ctor = dyn_cast<CXXConstructorDecl>(FD))
+        for (const CXXCtorInitializer *I : Ctor->inits())
+          if (I->getMember() == FieldEsc->getFieldDecl() && I->getInit())
+            return I->getInit()->getExprLoc();
+      return FieldEsc->getFieldDecl()->getLocation();
+    }
+    return GetFactLoc(&OEF);
   }
 
   /// An entity that a parameter is captured by.
