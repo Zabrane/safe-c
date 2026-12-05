@@ -40,7 +40,8 @@ The borrow checker follows every borrow to its owner:
 - Two arguments to one call may not overlap if either can be written. `f(v, v[0])` with `v` taken by non-const reference is
   refused.
 
-Bounds are checked at run time by hardened libc++, and a failed check stops the program at once. Integer overflow wraps.
+Bounds are checked at run time by hardened libc++, and a failed check stops the program at once. Signed integer
+overflow, division by zero and a shift by too much stop the program too; unsigned arithmetic wraps, as in standard C++.
 
 ## What is refused, and what to write instead
 
@@ -57,8 +58,38 @@ Bounds are checked at run time by hardened libc++, and a failed check stops the 
 | An iterator range other than `X.begin(), X.end()` | the `std::ranges` form with the whole container, or `std::span(v).subspan(i, n)` |
 | Mutable globals, C varargs, coroutines, `std::exit` | a parameter, a variadic template, returning from `main` or `std::_Exit` |
 | A `std::function` or `std::any` holding a borrow | capture or store by value |
+| `iter_swap` or `iter_move` of our own; a `swap` whose parameters (and object, for a member) could name one object: two of one type, base and derived, a template, or any taken by value or const reference | the standard `std::swap`, or a swap of another type by non-const reference (`void Binary::swap(std::vector<char>& r)`) |
 
 Each error message gives the replacement, so most fixes follow from the message alone.
+
+### C strings
+
+`std::string`, `std::string_view` and streams take a raw `const char*` only when it is a string literal, a
+`std::string`'s `c_str()`, or a `constexpr` variable with static storage initialized from a string literal
+(`constexpr const char* const kMsg = "bad file";`, or `constexpr char kMsg[] = "bad file";` at namespace scope, as a
+static member or as a static local). A local `constexpr` array is on the stack and a `const` pointer that is not
+`constexpr` could point anywhere, so both are refused.
+
+An array of known bound, such as a parameter `const char (&s)[N]`, carries its size in its type. `std::span(s)` and
+`std::span<const char, N>(s)` view all of it, and `std::string_view(s, n)` is allowed when `n` is a constant no larger
+than `N` (`N - 1` leaves out the terminator; in a template, the check is made for each `N`). A length known only at run
+time, a span built from a pointer and a count, or a plain pointer is refused.
+
+### Locales
+
+`std::locale::classic()`, a `std::locale` built from another locale or from a `std::string` name, copying, comparing
+and naming one (`name()`), and `imbue` on a stream the code owns are allowed. `std::locale::global` is refused: it
+changes the default locale every thread reads. Facets are refused: `use_facet` returns a reference into a locale that
+can go first, and a locale built from a facet pointer deletes the facet.
+
+### Output iterators
+
+An algorithm writes through its output iterator without a bounds check, so the output must be one that cannot run
+past the end: `std::back_inserter(out)` or a stream iterator. The one plain iterator allowed is an in-place unary
+transform, `std::ranges::transform(s, s.begin(), f)` or `std::transform(s.begin(), s.end(), s.begin(), f)` with the
+same `std::string`, `std::vector`, `std::array` or `std::deque` variable: each result goes over the element it was
+computed from. The transform still counts as assigning every element, so views into the elements end. Any other
+output (`s.begin() + 1`, another container, a binary transform) is refused.
 
 ### Lambdas
 

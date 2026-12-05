@@ -198,11 +198,28 @@ static bool isMainArgvIndex(const Expr *E) {
   return AS && isMainArgv(AS->getBase());
 }
 
+// A named string constant: a constexpr variable with static storage whose
+// initializer is a string literal, either a pointer to it or a char array
+// copied from it. Immutable, never freed, contents known: as good as the
+// literal. A local constexpr array is on the stack, and a variable that is
+// only const could be a pointer set elsewhere, so both stay refused.
+static bool isStringConstant(const Expr *E) {
+  const auto *DRE = dyn_cast<DeclRefExpr>(E);
+  const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+  if (!VD || !VD->isConstexpr() || VD->getStorageDuration() != SD_Static)
+    return false;
+  QualType T = VD->getType();
+  if (!T->isPointerType() && !T->isArrayType())
+    return false;
+  const Expr *Init = VD->getAnyInitializer();
+  return Init && isa<StringLiteral>(Init->IgnoreParenImpCasts());
+}
+
 static bool isTerminatedString(const Expr *E) {
   E = E->IgnoreParenImpCasts();
   if (isMainArgvIndex(E))
     return true;
-  if (isa<StringLiteral, PredefinedExpr>(E))
+  if (isa<StringLiteral, PredefinedExpr>(E) || isStringConstant(E))
     return true;
   if (const auto *CO = dyn_cast<ConditionalOperator>(E))
     return isTerminatedString(CO->getTrueExpr()) &&
@@ -225,6 +242,28 @@ static StringRef stdRecordName(const CXXRecordDecl *RD) {
 }
 static StringRef stdRecordName(QualType T) {
   return stdRecordName(T.getNonReferenceType()->getAsCXXRecordDecl());
+}
+
+// std::string_view(arr, len) where arr is an array of known bound and len a
+// constant no larger than that bound: the view stays inside the array. Only
+// in an instantiation, where a template's N - 1 is a number.
+static bool isArrayPrefixView(const FunctionDecl *FD,
+                              ArrayRef<const Expr *> Args, unsigned I) {
+  const auto *CD = dyn_cast<CXXConstructorDecl>(FD);
+  if (!CD || stdRecordName(CD->getParent()) != "basic_string_view" ||
+      Args.size() != 2 || I != 0)
+    return false;
+  const auto *Decay = dyn_cast<ImplicitCastExpr>(Args[0]->IgnoreParens());
+  if (!Decay || Decay->getCastKind() != CK_ArrayToPointerDecay)
+    return false;
+  ASTContext &Ctx = FD->getASTContext();
+  const auto *AT = Ctx.getAsConstantArrayType(Decay->getSubExpr()->getType());
+  const Expr *Len = Args[1];
+  if (!AT || Len->isValueDependent() || Len->isTypeDependent())
+    return false;
+  std::optional<llvm::APSInt> V = Len->getIntegerConstantExpr(Ctx);
+  return V && !V->isNegative() &&
+         V->getZExtValue() <= AT->getSize().getZExtValue();
 }
 
 // A borrow the lifetime analysis follows on its own: a reference, a raw
@@ -1055,6 +1094,7 @@ static bool isAllowedStdType(StringRef N) {
                                           "basic_stringstream",
                                           "basic_ios",
                                           "ios_base",
+                                          "locale",
                                           "duration",
                                           "time_point",
                                           "steady_clock",
@@ -2200,6 +2240,12 @@ public:
       StringRef N = Obj.isNull() ? StringRef() : stdRecordName(Obj);
       if (Obj.isNull() || N.empty())
         N = stdRecordName(MD->getParent());
+      // std::locale: build, copy, compare and name one, and imbue a stream
+      // with it. locale::global sets the default every thread reads, unlocked.
+      if (N == "locale")
+        return isa<CXXConstructorDecl, CXXDestructorDecl>(MD) ||
+               (MD->getIdentifier() &&
+                (MD->getName() == "classic" || MD->getName() == "name"));
       // std::ranges algorithms are objects (libc++: std::ranges::__sort with
       // an operator()); the algorithm's name decides.
       if (MD->getOverloadedOperator() == OO_Call)
@@ -2384,6 +2430,15 @@ public:
           if (isa<CXXDefaultArgExpr>(Args[I]) ||
               Args[I]->isNullPointerConstant(S.Context,
                                              Expr::NPC_ValueDependentIsNotNull))
+            continue;
+          // span's constructor from a reference to an array takes the bound
+          // from the array's type, so the span covers exactly the array.
+          if (R == "span" && isa<CXXConstructorDecl>(MD) &&
+              S.Context.getAsConstantArrayType(T) &&
+              I - Shift < MD->getNumParams() &&
+              MD->getParamDecl(I - Shift)->getType()->isLValueReferenceType() &&
+              S.Context.getAsConstantArrayType(
+                  MD->getParamDecl(I - Shift)->getType()->getPointeeType()))
             continue;
           if ((T->isPointerType() && !T->isFunctionPointerType()) ||
               T->isArrayType())
@@ -2711,7 +2766,10 @@ public:
     // Library algorithms write through a raw pointer taken from the output
     // iterator, unchecked: only an iterator that grows its container (or
     // writes to a stream) cannot run past the end.
-    if (inStd(FD))
+    // An in-place transform writes each result over the element it read,
+    // inside the input range.
+    if (inStd(FD) &&
+        !lifetimes::isInPlaceTransform(FD, Args.drop_front(Shift)))
       for (unsigned I = Shift; I < Args.size(); ++I) {
         if (RoleOf(I).Role != LibraryParamRole::Output ||
             !lifetimes::isLibraryIteratorType(Args[I]->getType()) ||
@@ -2884,6 +2942,8 @@ public:
            (FD->getIdentifier() && FD->getName() == "time")))
         continue;
       if (!HasLength && isTerminatedString(Arg))
+        continue;
+      if (isArrayPrefixView(FD, Args, I))
         continue;
       S.Diag(Arg->getBeginLoc(), diag::err_safe_cxx_unchecked_pointer_arg)
           << FD << HasLength;
@@ -3619,6 +3679,56 @@ public:
 };
 } // namespace
 
+// Could the library call this swap with one object in two places? It swaps
+// two objects of one type, through ADL swap(a, b) (ranges::swap, swap_ranges,
+// optional::swap, ...) and iter_swap, and swap_ranges(r, r) passes each
+// element as both. Our checker assumes a function's reference parameters do
+// not overlap, which only holds for callers it checked. So a swap is refused
+// when two of its places (the object, for a member, and each parameter)
+// could name the same object. Two places are known apart only if both are
+// non-const lvalue references (no temporary converted from the other) to
+// unrelated, non-dependent types with no conversion operators: then the
+// library's swap(x, x) cannot bind both. A place inside the other (h and
+// h.log) can only come from a call we wrote, which the overlap check sees.
+static bool swapPlacesMayAlias(ASTContext &Ctx, const FunctionDecl *FD) {
+  SmallVector<QualType, 3> Places;
+  bool Unknown = false;
+  const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+  if (MD && MD->isImplicitObjectMemberFunction())
+    Places.push_back(Ctx.getCanonicalTagType(MD->getParent()));
+  for (const ParmVarDecl *P : FD->parameters()) {
+    QualType T = P->getType();
+    if (!T->isLValueReferenceType() ||
+        T->getPointeeType().isConstQualified())
+      Unknown = true;
+    Places.push_back(T.getNonReferenceType());
+  }
+  if (Places.size() < 2)
+    return false;
+  if (Unknown || FD->isVariadic() || FD->isTemplated())
+    return true;
+  auto Related = [](QualType A, QualType B) {
+    if (A->isDependentType() || B->isDependentType())
+      return true;
+    A = A.getCanonicalType().getUnqualifiedType();
+    B = B.getCanonicalType().getUnqualifiedType();
+    if (A == B)
+      return true;
+    const auto *RA = A->getAsCXXRecordDecl(), *RB = B->getAsCXXRecordDecl();
+    for (const CXXRecordDecl *R : {RA, RB})
+      if (R && (!R->hasDefinition() ||
+                !R->getVisibleConversionFunctions().empty()))
+        return true;
+    return RA && RB && RA->hasDefinition() && RB->hasDefinition() &&
+           (RA->isDerivedFrom(RB) || RB->isDerivedFrom(RA));
+  };
+  for (unsigned I = 0; I < Places.size(); ++I)
+    for (unsigned J = I + 1; J < Places.size(); ++J)
+      if (Related(Places[I], Places[J]))
+        return true;
+  return false;
+}
+
 void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
                                  AnalysisDeclContext &AC) {
   if (!isTrusted(S, D->getLocation()))
@@ -3701,11 +3811,13 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
             "a throwing destructor leaves a container holding a destroyed "
             "element; report the error another way");
     if (FD->getIdentifier() &&
-        (FD->getName() == "swap" || FD->getName() == "iter_swap" ||
-         FD->getName() == "iter_move"))
+        ((FD->getName() == "swap" && swapPlacesMayAlias(S.Context, FD)) ||
+         FD->getName() == "iter_swap" || FD->getName() == "iter_move"))
       ban(S, FD->getLocation(), "a swap, iter_swap or iter_move of our own",
           "the library calls it with an object and itself; use the "
-          "standard one, which moves member by member");
+          "standard one, which moves member by member, or a swap whose "
+          "parameters cannot name one object (another type, by non-const "
+          "reference)");
     switch (FD->getOverloadedOperator()) {
     case OO_EqualEqual:
     case OO_ExclaimEqual:

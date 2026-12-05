@@ -1451,4 +1451,70 @@ getLibraryParamRoles(const FunctionDecl *FD) {
   return Roles;
 }
 
+// X.begin() or X.end() on a variable X, as written (a copy of the iterator
+// may wrap it).
+static const VarDecl *containerCallBase(const Expr *E, StringRef Method) {
+  if (!E)
+    return nullptr;
+  E = E->IgnoreImplicit();
+  if (const auto *CE = dyn_cast<CXXConstructExpr>(E);
+      CE && CE->getNumArgs() == 1)
+    E = CE->getArg(0)->IgnoreImplicit();
+  const auto *MC = dyn_cast<CXXMemberCallExpr>(E);
+  const CXXMethodDecl *MD = MC ? MC->getMethodDecl() : nullptr;
+  if (!MD || !MD->getIdentifier() || MD->getName() != Method)
+    return nullptr;
+  const auto *DRE =
+      dyn_cast<DeclRefExpr>(MC->getImplicitObjectArgument()->IgnoreParens());
+  return DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+}
+
+bool isInPlaceTransform(const FunctionDecl *FD,
+                        ArrayRef<const Expr *> ParamArgs) {
+  if (!inStdNamespace(FD) || getLibraryCallName(FD) != "transform")
+    return false;
+  llvm::SmallVector<LibraryParam, 8> Roles = getLibraryParamRoles(FD);
+  int Out = -1;
+  llvm::SmallVector<unsigned, 2> Begins, Ends;
+  for (unsigned I = 0; I < Roles.size(); ++I)
+    switch (Roles[I].Role) {
+    case LibraryParamRole::Output:
+      if (Out >= 0)
+        return false;
+      Out = I;
+      break;
+    case LibraryParamRole::RangeBegin:
+      Begins.push_back(I);
+      break;
+    case LibraryParamRole::RangeEnd:
+      Ends.push_back(I);
+      break;
+    default:
+      break;
+    }
+  if (Out < 0 || (unsigned)Out >= ParamArgs.size())
+    return false;
+  const VarDecl *X = containerCallBase(ParamArgs[Out], "begin");
+  if (!X)
+    return false;
+  // Elements are assigned in place; the container's own begin() and end()
+  // bound the loop, so a container whose iterators the library knows.
+  const auto *RD = X->getType().getNonReferenceType()->getAsCXXRecordDecl();
+  if (!RD || !inStdNamespace(RD) || !RD->getIdentifier() ||
+      !llvm::is_contained({"basic_string", "vector", "array", "deque"},
+                          RD->getName()))
+    return false;
+  // transform(X.begin(), X.end(), X.begin(), op): one input range.
+  if (Begins.size() == 1 && Ends.size() == 1 && Begins[0] == 0 &&
+      Ends[0] == 1 && Out == 2)
+    return containerCallBase(ParamArgs[0], "begin") == X &&
+           containerCallBase(ParamArgs[1], "end") == X;
+  // ranges::transform(X, X.begin(), op): the range is the first parameter.
+  if (Begins.empty() && Ends.empty() && Out == 1 && ParamArgs[0])
+    if (const auto *DRE =
+            dyn_cast<DeclRefExpr>(ParamArgs[0]->IgnoreParenImpCasts()))
+      return DRE->getDecl() == X;
+  return false;
+}
+
 } // namespace clang::lifetimes
