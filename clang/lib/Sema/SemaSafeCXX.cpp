@@ -228,6 +228,37 @@ static bool isStringConstant(const Expr *E) {
   return DRE && isStringConstantVar(dyn_cast<VarDecl>(DRE->getDecl()));
 }
 
+// A read of a const table: an array of numbers with static storage and a
+// known bound, named directly ('hexDigits[i]'). It is never freed and never
+// written. A constant index must be inside the bound; a run-time one is checked
+// against it by CodeGen (EmitArraySubscriptExpr), which traps. A local array,
+// a non-const one, a pointer the array decayed to, and a row of a 2-D table
+// stay refused.
+static bool isConstTableRead(const ArraySubscriptExpr *E, ASTContext &Ctx) {
+  const auto *Decay = dyn_cast<ImplicitCastExpr>(E->getBase()->IgnoreParens());
+  if (!Decay || Decay->getCastKind() != CK_ArrayToPointerDecay)
+    return false;
+  const Expr *Arr = Decay->getSubExpr()->IgnoreParens();
+  const auto *DRE = dyn_cast<DeclRefExpr>(Arr);
+  const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+  if (!VD || VD->getStorageDuration() != SD_Static)
+    return false;
+  const ConstantArrayType *AT = Ctx.getAsConstantArrayType(Arr->getType());
+  if (!AT)
+    return false;
+  QualType Elt = AT->getElementType();
+  if (!Elt.isConstQualified() || Elt.isVolatileQualified() ||
+      !(Elt->isArithmeticType() || Elt->isEnumeralType()))
+    return false;
+  const Expr *Idx = E->getIdx();
+  if (Idx->isValueDependent())
+    return false;
+  if (std::optional<llvm::APSInt> I = Idx->getIntegerConstantExpr(Ctx))
+    return !I->isNegative() && I->getActiveBits() <= 64 &&
+           I->getZExtValue() < AT->getZExtSize();
+  return true;
+}
+
 static bool isTerminatedString(const Expr *E) {
   E = E->IgnoreParenImpCasts();
   if (isMainArgvIndex(E))
@@ -1554,6 +1585,8 @@ public:
       ArgvBases.insert(E->getBase()->IgnoreParenImpCasts());
       return true;
     }
+    if (isConstTableRead(E, S.Context))
+      return true;
     ban(S, E->getBeginLoc(), "indexing a C array or raw pointer",
         "use std::array, std::vector or std::span, whose operator[] is "
         "checked");
