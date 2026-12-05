@@ -984,6 +984,8 @@ static bool isAllowedStdType(StringRef N) {
                                           "condition_variable_any",
                                           "basic_string",
                                           "basic_string_view",
+                                          // a compile-time-checked format literal
+                                          "basic_format_string",
                                           "char_traits",
                                           "allocator",
                                           "vector",
@@ -1129,6 +1131,10 @@ static bool isAllowedLibraryFunctionName(StringRef N) {
       "getline", "size", "ssize", "empty", "begin", "end", "cbegin", "cend",
       "rbegin", "rend", "hash", "gcd", "lcm", "midpoint", "cmp_less",
       "cmp_equal", "in_range",
+      // <format>, <print>: the format string is checked against the arguments
+      // at compile time, and print formats into a buffer, then writes it with
+      // the FILE locked, as printf does (std::cout's << shares unlocked state).
+      "format", "print", "println",
       // algorithms (also as std::ranges::...)
       "sort", "stable_sort", "partial_sort", "nth_element", "find", "find_if",
       "find_if_not", "count", "count_if", "any_of", "all_of", "none_of",
@@ -1310,6 +1316,63 @@ public:
     return true;
   }
 
+  // std::cin reads are allowed where they touch none of the stream's shared
+  // settings: the standard promises that a synchronized standard stream's
+  // input functions do not race ([iostream.objects.overview]), but width,
+  // flags, locale and tie are plain fields every thread sees. So: >> into a
+  // number, std::getline, and const members (operator bool, eof). Not >> into
+  // a std::string, which resets width (TSan reports it), and not
+  // manipulators, which change flags. Pre-order traversal visits each call
+  // before the std::cin inside it.
+  llvm::SmallPtrSet<const Expr *, 4> StdinReads, StdinOther;
+  static const DeclRefExpr *stdinRoot(const Expr *E) {
+    E = E->IgnoreParenImpCasts();
+    if (const auto *Op = dyn_cast<CXXOperatorCallExpr>(E);
+        Op && Op->getOperator() == OO_GreaterGreater && Op->getNumArgs() == 2)
+      return stdinRoot(Op->getArg(0));
+    const auto *DRE = dyn_cast<DeclRefExpr>(E);
+    const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+    return VD && VD->hasGlobalStorage() && inStd(VD) && VD->getIdentifier() &&
+                   (VD->getName() == "cin" || VD->getName() == "wcin")
+               ? DRE
+               : nullptr;
+  }
+  void noteStdinUse(CallExpr *CE) {
+    if (const auto *Op = dyn_cast<CXXOperatorCallExpr>(CE)) {
+      const auto *MD = dyn_cast_or_null<CXXMethodDecl>(Op->getCalleeDecl());
+      if (Op->getOperator() == OO_GreaterGreater && Op->getNumArgs() == 2) {
+        if (const DeclRefExpr *R = stdinRoot(Op->getArg(0))) {
+          QualType T = Op->getArg(1)->getType().getNonReferenceType();
+          (T->isArithmeticType() ? StdinReads : StdinOther).insert(R);
+        }
+      } else if (MD && Op->getNumArgs() > 0) {
+        if (const DeclRefExpr *R = stdinRoot(Op->getArg(0)))
+          (MD->isConst() ? StdinReads : StdinOther).insert(R);
+      }
+      return;
+    }
+    if (const auto *MC = dyn_cast<CXXMemberCallExpr>(CE)) {
+      if (const DeclRefExpr *R = stdinRoot(MC->getImplicitObjectArgument())) {
+        const CXXMethodDecl *MD = MC->getMethodDecl();
+        (MD && MD->isConst() ? StdinReads : StdinOther).insert(R);
+      }
+      return;
+    }
+    // The no-race promise holds only while the streams stay synchronized
+    // with stdio.
+    if (const FunctionDecl *FD = CE->getDirectCallee();
+        FD && inStd(FD) && FD->getIdentifier() &&
+        FD->getName() == "sync_with_stdio")
+      ban(S, CE->getBeginLoc(), "std::ios::sync_with_stdio",
+          "reading std::cin from several threads is race-free only while the "
+          "standard streams stay synchronized with stdio");
+    if (const FunctionDecl *FD = CE->getDirectCallee();
+        FD && inStd(FD) && FD->getIdentifier() && FD->getName() == "getline" &&
+        CE->getNumArgs() >= 2)
+      if (const DeclRefExpr *R = stdinRoot(CE->getArg(0)))
+        StdinReads.insert(R);
+  }
+
   // std::cout and friends are globals whose formatting state (width, reset
   // by every formatted write) every thread changes without a lock. stdio
   // locks its FILE.
@@ -1321,11 +1384,17 @@ public:
     if (const auto *VD = dyn_cast<VarDecl>(E->getDecl());
         VD && VD->hasGlobalStorage() && inStd(VD) && VD->getIdentifier()) {
       StringRef N = VD->getName();
-      if (N == "cout" || N == "cerr" || N == "clog" || N == "cin" ||
-          N == "wcout" || N == "wcerr" || N == "wclog" || N == "wcin")
+      if (N == "cin" || N == "wcin") {
+        if (!StdinReads.count(E) || StdinOther.count(E))
+          ban(S, E->getBeginLoc(),
+              "std::cin other than std::getline or >> into a number",
+              "every thread shares its settings (width, flags, locale) "
+              "unlocked; read a line with std::getline(std::cin, line)");
+      } else if (N == "cout" || N == "cerr" || N == "clog" || N == "wcout" ||
+                 N == "wcerr" || N == "wclog")
         ban(S, E->getBeginLoc(), "a global standard stream",
             "every thread shares its formatting state unlocked; use "
-            "std::printf or std::puts");
+            "std::println, std::printf or std::puts");
     }
     return true;
   }
@@ -1915,6 +1984,10 @@ public:
       return;
     if (HarmlessTemps.contains(E))
       return;
+    // std::format_string views its literal, which lives in static storage
+    // (the constructor is consteval), and the temporary ends with the call.
+    if (stdRecordName(T) == "basic_format_string")
+      return;
     if (E->isPRValue() && T->isRecordType() && containsBorrow(T) &&
         !isTrackedBorrow(T))
       ban(S, E->getBeginLoc(), "a temporary of a class that holds a borrow",
@@ -2133,7 +2206,10 @@ public:
       bool CString = R == "basic_string" || R == "basic_string_view" ||
                      R.contains("stream") || R == "char_traits" ||
                      R.ends_with("_error") || R.ends_with("exception") ||
-                     R == "invalid_argument" || R == "out_of_range";
+                     R == "invalid_argument" || R == "out_of_range" ||
+                     // Its constructor is consteval: the argument is a
+                     // constant expression, so a literal in static storage.
+                     R == "basic_format_string";
       if (!CString)
         for (unsigned I = Shift; I < Args.size(); ++I) {
           QualType T = Args[I]->getType();
@@ -2640,7 +2716,19 @@ public:
     }
   }
 
+  // Clang's Safe Buffers attribute: a library says this function does
+  // unchecked buffer access (usually an old pointer-and-length API with a safe
+  // replacement).
+  void checkUnsafeBufferUsageCallee(const FunctionDecl *FD, SourceLocation L) {
+    if (FD && FD->getMostRecentDecl()->hasAttr<UnsafeBufferUsageAttr>())
+      ban(S, L, "a call to a function marked [[clang::unsafe_buffer_usage]]",
+          "its author marked it as unchecked buffer access; use the safe "
+          "alternative it documents, or call it from an __unsafe function");
+  }
+
   bool VisitCallExpr(CallExpr *CE) {
+    checkUnsafeBufferUsageCallee(CE->getDirectCallee(), CE->getBeginLoc());
+    noteStdinUse(CE);
     // An immediately called lambda cannot outlive its captures.
     if (const auto *OC = dyn_cast<CXXOperatorCallExpr>(CE);
         OC && OC->getOperator() == OO_Call && OC->getNumArgs() > 0)
@@ -2691,6 +2779,7 @@ public:
     return true;
   }
   bool VisitCXXConstructExpr(CXXConstructExpr *CE) {
+    checkUnsafeBufferUsageCallee(CE->getConstructor(), CE->getBeginLoc());
     if (!SeenConstructs.insert(CE).second)
       return true;
     if (!CE->getConstructor()->isCopyOrMoveConstructor())

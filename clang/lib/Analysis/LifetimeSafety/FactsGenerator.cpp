@@ -438,6 +438,24 @@ static bool isSafeCXXBorrowingClosure(const CXXRecordDecl *RD) {
          });
 }
 
+// std::format, std::print and std::println take their arguments as Args&&,
+// but only read the ones the library formats itself: a scalar, a std::string
+// or a std::string_view. A user-written std::formatter may take its argument
+// by mutable reference and change it mid-call, so other types keep the rule.
+static bool isSafeCXXReadOnlyFormatArg(const FunctionDecl &FD,
+                                       const ParmVarDecl &P) {
+  if (!isInStlNamespace(&FD) || !FD.getIdentifier() ||
+      !llvm::is_contained({"format", "print", "println"}, FD.getName()))
+    return false;
+  QualType T = P.getType().getNonReferenceType().getUnqualifiedType();
+  if (T->isScalarType())
+    return !T->isAnyPointerType();
+  const auto *RD = T->getAsCXXRecordDecl();
+  return RD && isInStlNamespace(RD) && RD->getIdentifier() &&
+         (RD->getName() == "basic_string" ||
+          RD->getName() == "basic_string_view");
+}
+
 void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
                                            const FunctionDecl *FD,
                                            ArrayRef<const Expr *> Args) {
@@ -510,7 +528,10 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
         if (Args[I]->isGLValue() && L->peelOuterOrigin())
           L = L->peelOuterOrigin();
       } else if (T->isReferenceType() || T->isPointerType()) {
-        Kind = T->getPointeeType().isConstQualified() ? K::Shared : K::Mutable;
+        Kind = T->getPointeeType().isConstQualified() ||
+                       isSafeCXXReadOnlyFormatArg(*FD, *P)
+                   ? K::Shared
+                   : K::Mutable;
       } else if (isLibraryIteratorType(T)) {
         if (!Library)
           continue;
@@ -1581,7 +1602,8 @@ void FactsGenerator::handleInvalidatingCall(const Expr *Call,
         if (mayWriteThroughViews(FD) && !Reads)
           InvalidateTarget(Args[I]);
       } else if ((T->isReferenceType() || T->isPointerType()) &&
-                 !T->getPointeeType().isConstQualified())
+                 !T->getPointeeType().isConstQualified() &&
+                 !isSafeCXXReadOnlyFormatArg(*FD, *PVD))
         Invalidate(Args[I]);
     }
     return;
