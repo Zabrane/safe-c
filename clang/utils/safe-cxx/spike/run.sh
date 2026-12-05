@@ -6,7 +6,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../../.." && pwd)
 CXX=${CXX:-$root/build.noindex/bin/clang++}
 # -w must not weaken Safe C++.
-flags=(-std=c++20 -fsafe-cxx -w)
+flags=(-std=c++23 -fsafe-cxx -w)
 if [ "$(uname)" = Darwin ]; then
   sdk=$(xcrun --show-sdk-path)
   flags+=(-isysroot "$sdk" -isystem "$sdk/usr/include/c++/v1")
@@ -21,8 +21,12 @@ printf '#include <thread>\n#ifndef __cpp_lib_jthread\n#error no\n#endif\n' |
 # A bad/ program must be valid C++ without -fsafe-cxx (__unsafe expanded to nothing), so its rejection is Safe C++'s:
 # otherwise a typo or a missing include passes as "rejected".
 plain=("${flags[@]/-fsafe-cxx/-D__unsafe=}")
-notcxx=$(ls "$here"/bad/*.cpp | grep -- "${1:-}" | { [ $jthread = 1 ] && cat || xargs grep -L jthread; } |
-  xargs -P 8 -I{} bash -c '"$0" "$@" -fsyntax-only {} >/dev/null 2>&1 || echo {}' "$CXX" "${plain[@]}")
+# macOS xargs -I gives up on a substituted argument over 255 bytes and stops,
+# checking none of the files after it: pass the path as its own argument, and
+# fail the gate if xargs fails.
+notcxx=$(set -o pipefail; ls "$here"/bad/*.cpp | { grep -- "${1:-}" || true; } | { [ $jthread = 1 ] && cat || xargs grep -L jthread || true; } |
+  xargs -P 8 -I{} bash -c 'f=$1; shift; "$0" "$@" -fsyntax-only "$f" >/dev/null 2>&1 || echo "$f"' "$CXX" {} "${plain[@]}") ||
+  { fail=$((fail+1)); echo "FAIL could not check that the bad/ programs are valid C++"; }
 shopt -s nullglob
 for f in "$here"/bad/*.cpp "$here"/good/*.cpp "$here"/trap/*.cpp; do
   n=$(basename "$(dirname "$f")")/$(basename "$f" .cpp)
@@ -53,7 +57,7 @@ for d in "$here"/../ports/*/; do
 done
 for f in $notcxx; do fail=$((fail+1)); echo "FAIL bad/$(basename "$f" .cpp): not valid C++ without -fsafe-cxx"; done
 # A glob that stops matching checks nothing: with no filter, expect at least as many programs as exist today.
-n=$((pass + fail + skip)); [ -z "$1" ] && [ $n -lt 1022 ] && { fail=$((fail+1)); echo "FAIL only $n programs found, expected 1022"; }
+n=$((pass + fail + skip)); [ -z "$1" ] && [ $n -lt 1033 ] && { fail=$((fail+1)); echo "FAIL only $n programs found, expected 1033"; }
 for n in "${failed[@]}"; do echo "FAIL $n"; done
 echo "safe-cxx spike: $pass passed, $fail failed$([ $skip = 0 ] || echo ", $skip skipped (no std::jthread)")"
 [ $fail = 0 ]
