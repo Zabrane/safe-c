@@ -2722,7 +2722,18 @@ public:
     }
   }
 
+  // Clang's Safe Buffers attribute: a library says this function does
+  // unchecked buffer access (usually an old pointer-and-length API with a safe
+  // replacement).
+  void checkUnsafeBufferUsageCallee(const FunctionDecl *FD, SourceLocation L) {
+    if (FD && FD->getMostRecentDecl()->hasAttr<UnsafeBufferUsageAttr>())
+      ban(S, L, "a call to a function marked [[clang::unsafe_buffer_usage]]",
+          "its author marked it as unchecked buffer access; use the safe "
+          "alternative it documents, or call it from an __unsafe function");
+  }
+
   bool VisitCallExpr(CallExpr *CE) {
+    checkUnsafeBufferUsageCallee(CE->getDirectCallee(), CE->getBeginLoc());
     noteStdinUse(CE);
     // An immediately called lambda cannot outlive its captures.
     if (const auto *OC = dyn_cast<CXXOperatorCallExpr>(CE);
@@ -2774,6 +2785,7 @@ public:
     return true;
   }
   bool VisitCXXConstructExpr(CXXConstructExpr *CE) {
+    checkUnsafeBufferUsageCallee(CE->getConstructor(), CE->getBeginLoc());
     if (!SeenConstructs.insert(CE).second)
       return true;
     if (!CE->getConstructor()->isCopyOrMoveConstructor())
