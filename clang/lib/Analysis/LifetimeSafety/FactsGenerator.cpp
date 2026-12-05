@@ -466,21 +466,31 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
   bool Library = isInStlNamespace(FD);
   llvm::SmallVector<SafeCXXCallFact::Arg, 4> Out;
   llvm::SmallVector<LibraryParam, 8> ParamRoles = getLibraryParamRoles(FD);
-  // A function outside the library that takes two iterators of one type in a
-  // row (sort(first, last)) is taken to use them as a range, so both ends must
-  // come from one container. Its body may be in a file that is not checked, so
-  // a range spanning two containers cannot be left to it.
+  // A function outside the library may use any two iterators of one
+  // container type as a range: sort(first, last), (first, n, last),
+  // (first, middle, last), an iterator next to a const_iterator. Its body may
+  // be in a file that is not checked, so all its iterators of one container
+  // type must come from one container: the first is taken as a range's begin
+  // and every later one as an end of that range.
   if (!Library) {
-    unsigned Range = 0;
-    for (unsigned I = 0; I + 1 < FD->getNumParams(); ++I) {
-      QualType A = FD->getParamDecl(I)->getType().getCanonicalType();
-      QualType B = FD->getParamDecl(I + 1)->getType().getCanonicalType();
-      if (A == B && isLibraryIteratorType(A)) {
-        ParamRoles[I] = {LibraryParamRole::RangeBegin, Range};
-        ParamRoles[I + 1] = {LibraryParamRole::RangeEnd, Range};
-        ++Range;
-        ++I;
-      }
+    llvm::StringMap<unsigned> Groups;
+    PrintingPolicy PP(AC.getASTContext().getLangOpts());
+    for (unsigned I = 0; I < FD->getNumParams(); ++I) {
+      QualType T = FD->getParamDecl(I)
+                       ->getType()
+                       .getNonReferenceType()
+                       .getUnqualifiedType()
+                       .getCanonicalType();
+      if (!isLibraryIteratorType(T))
+        continue;
+      // iterator and const_iterator differ only in a const on the element.
+      std::string Key = T.getAsString(PP);
+      for (size_t P; (P = Key.find("const ")) != std::string::npos;)
+        Key.erase(P, 6);
+      auto [It, New] = Groups.try_emplace(Key, Groups.size());
+      ParamRoles[I] = {New ? LibraryParamRole::RangeBegin
+                           : LibraryParamRole::RangeEnd,
+                       It->second};
     }
   }
   // The role of each argument in Out.
@@ -543,6 +553,10 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
                    : K::Mutable;
         if (Args[I]->isGLValue() && L->peelOuterOrigin())
           L = L->peelOuterOrigin();
+        // An end of a user function's range, taken by reference.
+        if (!Library && ParamRoles[P->getFunctionScopeIndex()].Role !=
+                            LibraryParamRole::None)
+          Kind = K::Other;
       } else if (T->isReferenceType() || T->isPointerType()) {
         Kind = T->getPointeeType().isConstQualified() ||
                        isSafeCXXReadOnlyFormatArg(*FD, *P)
@@ -603,8 +617,9 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
   // An input iterator that is neither end of a named range (rotate_copy's
   // middle, replace's j1/j2) must come from the same container as the first
   // input: pair it with the first unpaired input before it.
+  // A user function's iterators were grouped by container type above.
   int FirstInput = -1;
-  for (unsigned I = 0; I < Out.size(); ++I) {
+  for (unsigned I = 0; I < Out.size() && Library; ++I) {
     if (Out[I].K != K::Other || Out[I].Output)
       continue;
     bool IsPartner = false;
@@ -2100,6 +2115,19 @@ llvm::SmallVector<Fact *> FactsGenerator::issuePlaceholderLoans() {
     const Loan *L = FactMgr.getLoanMgr().createPlaceholderLoan(PVD);
     PlaceholderLoanFacts.push_back(
         FactMgr.createFact<IssueFact>(L->getID(), List->getOuterOriginID()));
+    // Safe C++: a reference to a view also gets a loan on what the view points
+    // into (P.**). A view class method returns those targets without the
+    // reference's own loan, so without it returning b.get() for a
+    // const Src& b would not count as returning from b.
+    if (AC.getASTContext().getLangOpts().SafeCXX &&
+        PVD->getType()->isReferenceType())
+      if (OriginList *Inner = List->peelOuterOrigin()) {
+        const Loan *IL = FactMgr.getLoanMgr().createLoan(AccessPath(
+            AccessPath(L->getAccessPath()), PathElement::getAnyDepth()));
+        FactMgr.getLoanMgr().markParamTargetsLoan(IL->getID());
+        PlaceholderLoanFacts.push_back(
+            FactMgr.createFact<IssueFact>(IL->getID(), Inner->getOuterOriginID()));
+      }
   }
   return PlaceholderLoanFacts;
 }
