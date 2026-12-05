@@ -19,6 +19,7 @@
 #include "clang/Analysis/AnyCall.h"
 #include "clang/Basic/OperatorKinds.h"
 #include "clang/Basic/SourceManager.h"
+#include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
 
 namespace clang::lifetimes {
@@ -835,6 +836,357 @@ bool isStdReferenceCast(const FunctionDecl *FD) {
 const Expr *ignoreParensAndImpCasts(const Expr *E) {
   return IgnoreExprNodes(E, IgnoreParensSingleStep,
                          IgnoreImplicitCastsSingleStep);
+}
+
+static bool inStdNamespace(const Decl *D) {
+  for (const DeclContext *DC = D->getDeclContext(); DC; DC = DC->getParent())
+    if (DC->isStdNamespace())
+      return true;
+  return false;
+}
+
+StringRef getLibraryCallName(const FunctionDecl *FD) {
+  if (FD->getIdentifier())
+    return FD->getName();
+  const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+  if (!MD || MD->getOverloadedOperator() != OO_Call ||
+      !inStdNamespace(MD->getParent()))
+    return {};
+  // The standard names the object (std::ranges::sort), not its class. Each
+  // library names the class after the object (libc++ __sort or __sort::__fn,
+  // libstdc++ __sort_fn, MSVC _Sort_fn), so a guess taken from the class or
+  // its namespace is kept only if it names an object of this class.
+  const CXXRecordDecl *RD = MD->getParent();
+  auto Guess = [](StringRef N) {
+    N = N.ltrim('_');
+    if (N.ends_with_insensitive("_fn"))
+      N = N.drop_back(3);
+    return N.lower();
+  };
+  llvm::SmallVector<std::string, 2> Guesses;
+  if (RD->getIdentifier())
+    Guesses.push_back(Guess(RD->getName()));
+  if (const auto *NS = dyn_cast<NamespaceDecl>(RD->getDeclContext());
+      NS && NS->getIdentifier())
+    Guesses.push_back(Guess(NS->getName()));
+  IdentifierTable &Idents = FD->getASTContext().Idents;
+  for (const std::string &G : Guesses) {
+    if (G.empty() || G == "fn")
+      continue;
+    const IdentifierInfo *II = &Idents.get(G);
+    for (const DeclContext *DC = RD->getDeclContext(); DC;
+         DC = DC->getParent()) {
+      if (!DC->isNamespace())
+        continue;
+      for (const NamedDecl *ND : DC->lookup(II))
+        if (const auto *VD = dyn_cast<VarDecl>(ND)) {
+          const auto *VR = VD->getType()->getAsCXXRecordDecl();
+          if (VR && VR->getCanonicalDecl() == RD->getCanonicalDecl())
+            return VD->getName();
+        }
+      if (DC->isStdNamespace())
+        break;
+    }
+  }
+  return {};
+}
+
+bool isLibraryIteratorType(QualType T) {
+  const auto *RD = T.getNonReferenceType()->getAsCXXRecordDecl();
+  if (!RD || !RD->getIdentifier())
+    return false;
+  // The standard's iterator classes are named ...iterator; so is every
+  // library's own iterator class in std (vector's, map's, list's).
+  if (inStdNamespace(RD) && RD->getName().contains("iter"))
+    return true;
+  // A container's iterator may live outside std (libstdc++ declares
+  // vector<T>::iterator as __gnu_cxx::__normal_iterator<T *, vector<T>>):
+  // such a class is the iterator of the std class it is specialized on.
+  const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD);
+  if (!CTSD)
+    return false;
+  IdentifierTable &Idents = RD->getASTContext().Idents;
+  for (const TemplateArgument &A : CTSD->getTemplateArgs().asArray()) {
+    if (A.getKind() != TemplateArgument::Type)
+      continue;
+    const auto *C = A.getAsType()->getAsCXXRecordDecl();
+    if (!C || !C->hasDefinition() || !inStdNamespace(C))
+      continue;
+    for (StringRef M : {"iterator", "const_iterator"})
+      for (const NamedDecl *ND : C->lookup(&Idents.get(M)))
+        if (const auto *TD = dyn_cast<TypedefNameDecl>(ND)) {
+          const auto *IR = TD->getUnderlyingType()->getAsCXXRecordDecl();
+          if (IR && IR->getCanonicalDecl() == RD->getCanonicalDecl())
+            return true;
+        }
+  }
+  return false;
+}
+
+// A class with a member of this name, in itself or a base.
+static bool hasMemberNamed(const CXXRecordDecl *RD, DeclarationName N,
+                           unsigned Depth = 0) {
+  if (!RD || !RD->hasDefinition() || Depth > 4)
+    return false;
+  if (!RD->lookup(N).empty())
+    return true;
+  for (const CXXBaseSpecifier &B : RD->bases())
+    if (hasMemberNamed(B.getType()->getAsCXXRecordDecl(), N, Depth + 1))
+      return true;
+  return false;
+}
+
+// A type that meets the standard's iterator requirements as far as its
+// declaration shows: a pointer, or a class with the iterator typedefs or with
+// *it and ++it. A value (an accumulator's std::string) is not one.
+static bool isIteratorLike(QualType T) {
+  T = T.getNonReferenceType();
+  if (T->isPointerType())
+    return !T->isFunctionPointerType();
+  const auto *RD = T->getAsCXXRecordDecl();
+  if (!RD || RD->isLambda() || !RD->hasDefinition())
+    return false;
+  if (isLibraryIteratorType(T))
+    return true;
+  ASTContext &Ctx = RD->getASTContext();
+  if (hasMemberNamed(RD, &Ctx.Idents.get("iterator_category")) ||
+      hasMemberNamed(RD, &Ctx.Idents.get("iterator_concept")))
+    return true;
+  return hasMemberNamed(RD, Ctx.DeclarationNames.getCXXOperatorName(OO_Star)) &&
+         hasMemberNamed(RD,
+                        Ctx.DeclarationNames.getCXXOperatorName(OO_PlusPlus));
+}
+
+// The standard declares every projection as `class Proj = identity`.
+static bool isProjectionParam(const TemplateTypeParmDecl *TP) {
+  if (!TP || !TP->hasDefaultArgument())
+    return false;
+  const TemplateArgument &A = TP->getDefaultArgument().getArgument();
+  if (A.getKind() != TemplateArgument::Type)
+    return false;
+  const auto *RD = A.getAsType()->getAsCXXRecordDecl();
+  return RD && RD->getIdentifier() && RD->getName() == "identity" &&
+         inStdNamespace(RD);
+}
+
+// For a ranges algorithm's `sentinel_for<I> S`, the index of I.
+static std::optional<unsigned>
+sentinelIteratorIndex(const TemplateTypeParmDecl *TP) {
+  const TypeConstraint *TC = TP ? TP->getTypeConstraint() : nullptr;
+  const TemplateDecl *CD =
+      TC ? TC->getNamedConcept().getAsTemplateDecl() : nullptr;
+  if (!CD || !CD->getIdentifier())
+    return std::nullopt;
+  StringRef C = CD->getName();
+  const ASTTemplateArgumentListInfo *Args = TC->getTemplateArgsAsWritten();
+  if ((C != "sentinel_for" && C != "sized_sentinel_for") || !Args ||
+      Args->NumTemplateArgs < 1)
+    return std::nullopt;
+  const TemplateArgument &A = Args->arguments()[0].getArgument();
+  if (A.getKind() != TemplateArgument::Type)
+    return std::nullopt;
+  if (const auto *I = A.getAsType()->getAs<TemplateTypeParmType>();
+      I && I->getDepth() == TP->getDepth())
+    return I->getIndex();
+  return std::nullopt;
+}
+
+// The `pos` parameters of std::string's and std::string_view's members, by
+// position in the standard's signatures ([basic.string], [string.view]).
+// Any other size_type there is a count (n, n1, n2).
+static void markStringPositions(const CXXMethodDecl *MD,
+                                llvm::MutableArrayRef<LibraryParam> Roles) {
+  const CXXRecordDecl *RD = MD->getParent();
+  if (!RD->getIdentifier() || !inStdNamespace(RD) ||
+      (RD->getName() != "basic_string" && RD->getName() != "basic_string_view"))
+    return;
+  unsigned N = MD->getNumParams();
+  auto IsSize = [&](unsigned I) {
+    QualType T = I < N ? MD->getParamDecl(I)->getType() : QualType();
+    return !T.isNull() && T->isIntegerType() && !T->isAnyCharacterType();
+  };
+  auto IsPointer = [&](unsigned I) {
+    return I < N && MD->getParamDecl(I)->getType()->isPointerType();
+  };
+  auto Mark = [&](unsigned I) {
+    if (IsSize(I))
+      Roles[I].Role = LibraryParamRole::StringPosition;
+  };
+  StringRef M;
+  if (isa<CXXConstructorDecl>(MD))
+    M = "basic_string";
+  else if (MD->getIdentifier())
+    M = MD->getName();
+  else if (MD->getOverloadedOperator() == OO_Subscript)
+    M = "at";
+  if (M.starts_with("find") || M == "rfind") {
+    // find(str, pos), find(s, pos, n)
+    Mark(1);
+  } else if (M == "copy") {
+    // copy(s, n, pos)
+    Mark(2);
+  } else if (M == "basic_string" || M == "assign" || M == "append") {
+    // (str, pos, n); after a pointer (s, n) it is a count.
+    if (N >= 2 && !IsPointer(0) && !IsSize(0))
+      Mark(1);
+  } else if (M == "insert") {
+    // insert(pos, ...), insert(pos1, str, pos2, n)
+    Mark(0);
+    if (N == 4 && !IsPointer(1))
+      Mark(2);
+  } else if (M == "replace" || M == "compare") {
+    // (pos1, n1, ...), (pos1, n1, str, pos2, n2)
+    Mark(0);
+    if (N == 5 && !IsPointer(2))
+      Mark(3);
+  } else if (M == "erase" || M == "substr" || M == "at") {
+    Mark(0);
+  }
+}
+
+// Library algorithms with output iterators ([algorithms], [numeric.ops],
+// [specialized.algorithms], [format.functions], [re.alg.replace]): how many
+// of the iterators given alone, not as a first, last pair, are outputs,
+// counted from the end. partition_copy writes two (out_true, out_false);
+// partial_sort_copy (-1) writes a range (result_first, result_last).
+static int outputIteratorCount(StringRef Name) {
+  static const llvm::StringMap<int> Outputs = {{"copy", 1},
+                                               {"copy_n", 1},
+                                               {"copy_if", 1},
+                                               {"copy_backward", 1},
+                                               {"move", 1},
+                                               {"move_backward", 1},
+                                               {"transform", 1},
+                                               {"replace_copy", 1},
+                                               {"replace_copy_if", 1},
+                                               {"remove_copy", 1},
+                                               {"remove_copy_if", 1},
+                                               {"unique_copy", 1},
+                                               {"reverse_copy", 1},
+                                               {"rotate_copy", 1},
+                                               {"partition_copy", 2},
+                                               {"partial_sort_copy", -1},
+                                               {"merge", 1},
+                                               {"set_union", 1},
+                                               {"set_intersection", 1},
+                                               {"set_difference", 1},
+                                               {"set_symmetric_difference", 1},
+                                               {"partial_sum", 1},
+                                               {"adjacent_difference", 1},
+                                               {"exclusive_scan", 1},
+                                               {"inclusive_scan", 1},
+                                               {"transform_exclusive_scan", 1},
+                                               {"transform_inclusive_scan", 1},
+                                               {"sample", 1},
+                                               {"uninitialized_copy", 1},
+                                               {"uninitialized_copy_n", 1},
+                                               {"uninitialized_move", 1},
+                                               {"uninitialized_move_n", 1},
+                                               {"format_to", 1},
+                                               {"format_to_n", 1},
+                                               {"vformat_to", 1},
+                                               {"regex_replace", 1}};
+  auto It = Outputs.find(Name);
+  return It == Outputs.end() ? 0 : It->second;
+}
+
+llvm::SmallVector<LibraryParam, 8>
+getLibraryParamRoles(const FunctionDecl *FD) {
+  llvm::SmallVector<LibraryParam, 8> Roles(FD->getNumParams());
+  if (!inStdNamespace(FD))
+    return Roles;
+  const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+  if (MD)
+    markStringPositions(MD, Roles);
+  StringRef Name = getLibraryCallName(FD);
+  // erase(first, last) is the one member given a range of the container's
+  // own iterators.
+  if (MD && Name == "erase" && FD->getNumParams() == 2 &&
+      isLibraryIteratorType(FD->getParamDecl(0)->getType()) &&
+      isLibraryIteratorType(FD->getParamDecl(1)->getType())) {
+    Roles[0].Role = LibraryParamRole::RangeBegin;
+    Roles[1].Role = LibraryParamRole::RangeEnd;
+    return Roles;
+  }
+  const FunctionDecl *Pattern = FD->getTemplateInstantiationPattern();
+  if (!Pattern)
+    Pattern = FD;
+  const FunctionTemplateDecl *FTD = Pattern->getDescribedFunctionTemplate();
+  if (!FTD)
+    return Roles;
+  unsigned Depth = FTD->getTemplateParameters()->getDepth();
+  // The standard takes an iterator by value as a template parameter of the
+  // algorithm (InputIterator first). Parameters of one template parameter
+  // (first, last), or an iterator and its sentinel (I first, S last), are
+  // the ends of one range. Parameters line up with the pattern's until a
+  // parameter pack.
+  unsigned N = std::min(FD->getNumParams(), Pattern->getNumParams());
+  llvm::SmallVector<std::optional<unsigned>, 8> Group(N);
+  for (unsigned I = 0; I < N; ++I) {
+    const ParmVarDecl *PP = Pattern->getParamDecl(I);
+    if (PP->isParameterPack())
+      break;
+    QualType PT = PP->getType();
+    const auto *TT = PT->getAs<TemplateTypeParmType>();
+    if (PT->isReferenceType() || !TT || TT->getDepth() != Depth)
+      continue;
+    if (isProjectionParam(TT->getDecl())) {
+      Roles[I].Role = LibraryParamRole::Projection;
+      continue;
+    }
+    QualType AT = FD->getParamDecl(I)->getType();
+    if (AT->isArithmeticType() || AT->isEnumeralType() || AT->isNullPtrType() ||
+        AT->isFunctionPointerType() || AT->isMemberPointerType())
+      continue;
+    Group[I] = sentinelIteratorIndex(TT->getDecl()).value_or(TT->getIndex());
+  }
+  // std::ranges::next(i, bound) and prev(i, n, bound) stop at a bound; it
+  // is not the end of a range that starts at i.
+  bool Bound = Name == "next" || Name == "prev";
+  int Outputs = outputIteratorCount(Name);
+  unsigned Pairs = 0;
+  std::optional<unsigned> FirstPair;
+  llvm::SmallVector<unsigned, 4> Alone;
+  for (unsigned I = 0; I < N; ++I) {
+    if (!Group[I])
+      continue;
+    unsigned Last = I;
+    bool Seen = false;
+    for (unsigned J = 0; J < N; ++J)
+      if (Group[J] == Group[I]) {
+        Seen |= J < I;
+        Last = J;
+      }
+    // (first, middle, last): middle has no role.
+    if (Seen)
+      continue;
+    if (Last == I || Bound) {
+      if (isIteratorLike(FD->getParamDecl(I)->getType()))
+        Alone.push_back(I);
+      continue;
+    }
+    // partial_sort_copy writes its second range.
+    if (Outputs < 0 && Pairs > 0) {
+      Roles[I].Role = Roles[Last].Role = LibraryParamRole::Output;
+      continue;
+    }
+    if (!FirstPair)
+      FirstPair = I;
+    Roles[I] = {LibraryParamRole::RangeBegin, Pairs};
+    Roles[Last] = {LibraryParamRole::RangeEnd, Pairs};
+    ++Pairs;
+  }
+  // An iterator alone after a range is an output or the start of a second
+  // range (equal(first1, last1, first2)); before any range it starts a
+  // counted one (copy_n(first, n, result)).
+  for (unsigned K = 0; K < Alone.size(); ++K) {
+    unsigned I = Alone[K];
+    if (Outputs > 0 && K + Outputs >= Alone.size())
+      Roles[I].Role = LibraryParamRole::Output;
+    else if (FirstPair && I > *FirstPair)
+      Roles[I] = {LibraryParamRole::RangeBegin, Pairs};
+  }
+  return Roles;
 }
 
 } // namespace clang::lifetimes

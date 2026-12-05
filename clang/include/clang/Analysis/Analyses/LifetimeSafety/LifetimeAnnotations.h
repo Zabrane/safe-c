@@ -220,6 +220,46 @@ bool isStdReferenceCast(const FunctionDecl *FD);
 /// a MaterializeTemporaryExpr, which owns the storage of a temporary.
 const Expr *ignoreParensAndImpCasts(const Expr *E);
 
+// Safe C++ reads library calls by what the C++ standard specifies, so that
+// any standard library (libc++, libstdc++, MSVC's) is read the same way.
+
+/// The name a library function is called by: its own name, or for the call
+/// operator of a std::ranges algorithm or customization point object, the
+/// name of that object (std::ranges::sort).
+StringRef getLibraryCallName(const FunctionDecl *FD);
+
+/// A library iterator: a class in std named as an iterator, or the type a std
+/// container names as its iterator or const_iterator, wherever the library
+/// declares it.
+bool isLibraryIteratorType(QualType T);
+
+/// What a library function's parameter is in the standard's signature.
+enum class LibraryParamRole : uint8_t {
+  None,
+  /// first, first1, first2. With no RangeEnd for the same range, a second
+  /// range given by its start alone (std::equal with three iterators).
+  RangeBegin,
+  /// last, last1, last2.
+  RangeEnd,
+  /// An iterator the algorithm writes through: result, out.
+  Output,
+  /// A ranges algorithm's projection (proj, proj1, proj2).
+  Projection,
+  /// A std::string or std::string_view member's position (pos, pos1, pos2).
+  StringPosition,
+};
+
+struct LibraryParam {
+  LibraryParamRole Role = LibraryParamRole::None;
+  /// For RangeBegin and RangeEnd: 0 for the first input range, 1 for the
+  /// second.
+  unsigned Range = 0;
+};
+
+/// The role of each of FD's parameters, indexed like FD->parameters(). All
+/// None for a function outside the library.
+llvm::SmallVector<LibraryParam, 8> getLibraryParamRoles(const FunctionDecl *FD);
+
 } // namespace clang::lifetimes
 
 #endif // LLVM_CLANG_ANALYSIS_ANALYSES_LIFETIMEANNOTATIONS_H
