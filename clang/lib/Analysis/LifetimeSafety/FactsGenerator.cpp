@@ -465,8 +465,24 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
   const auto *MD = dyn_cast<CXXMethodDecl>(FD);
   bool Library = isInStlNamespace(FD);
   llvm::SmallVector<SafeCXXCallFact::Arg, 4> Out;
-  const llvm::SmallVector<LibraryParam, 8> ParamRoles =
-      getLibraryParamRoles(FD);
+  llvm::SmallVector<LibraryParam, 8> ParamRoles = getLibraryParamRoles(FD);
+  // A function outside the library that takes two iterators of one type in a
+  // row (sort(first, last)) is taken to use them as a range, so both ends must
+  // come from one container. Its body may be in a file that is not checked, so
+  // a range spanning two containers cannot be left to it.
+  if (!Library) {
+    unsigned Range = 0;
+    for (unsigned I = 0; I + 1 < FD->getNumParams(); ++I) {
+      QualType A = FD->getParamDecl(I)->getType().getCanonicalType();
+      QualType B = FD->getParamDecl(I + 1)->getType().getCanonicalType();
+      if (A == B && isLibraryIteratorType(A)) {
+        ParamRoles[I] = {LibraryParamRole::RangeBegin, Range};
+        ParamRoles[I + 1] = {LibraryParamRole::RangeEnd, Range};
+        ++Range;
+        ++I;
+      }
+    }
+  }
   // The role of each argument in Out.
   llvm::SmallVector<LibraryParam, 4> Roles;
   // condition_variable_any::wait(lock, pred): the predicate runs with the
@@ -533,9 +549,13 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
                    ? K::Shared
                    : K::Mutable;
       } else if (isLibraryIteratorType(T)) {
-        if (!Library)
-          continue;
-        Kind =
+        if (!Library) {
+          if (ParamRoles[P->getFunctionScopeIndex()].Role ==
+              LibraryParamRole::None)
+            continue;
+          Kind = K::Other;
+        } else
+          Kind =
             isSafeCXXPositionArg(FD, I) && Object >= 0 ? K::Position : K::Other;
       } else if (isPointerLikeType(T)) {
         // A view or iterator by value can write through itself unless what it
