@@ -198,21 +198,34 @@ static bool isMainArgvIndex(const Expr *E) {
   return AS && isMainArgv(AS->getBase());
 }
 
-// A named string constant: a constexpr variable with static storage whose
-// initializer is a string literal, either a pointer to it or a char array
-// copied from it. Immutable, never freed, contents known: as good as the
-// literal. A local constexpr array is on the stack, and a variable that is
-// only const could be a pointer set elsewhere, so both stay refused.
-static bool isStringConstant(const Expr *E) {
-  const auto *DRE = dyn_cast<DeclRefExpr>(E);
-  const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
-  if (!VD || !VD->isConstexpr() || VD->getStorageDuration() != SD_Static)
+// A named string constant: a variable with static storage initialized from a
+// string literal, either a pointer to it or a char array copied from it.
+// Immutable, never freed, contents known: as good as the literal. constexpr
+// covers both forms. Without constexpr only a pointer that is itself const
+// ('const char* const k = "..."') qualifies: it cannot be reassigned, and a
+// literal initializer is constant initialization, so no code sees it before
+// it holds the literal. A local array is on the stack, a non-const pointer can
+// be set to anything later, and 'char* const' would let the literal be
+// written, so those stay refused.
+static bool isStringConstantVar(const VarDecl *VD) {
+  if (!VD || VD->getStorageDuration() != SD_Static)
     return false;
   QualType T = VD->getType();
-  if (!T->isPointerType() && !T->isArrayType())
+  if (const auto *PT = T->getAs<PointerType>()) {
+    if (!PT->getPointeeType().isConstQualified())
+      return false;
+    if (!VD->isConstexpr() && !T.isConstQualified())
+      return false;
+  } else if (!T->isArrayType() || !VD->isConstexpr()) {
     return false;
+  }
   const Expr *Init = VD->getAnyInitializer();
-  return Init && isa<StringLiteral>(Init->IgnoreParenImpCasts());
+  return Init && isa<StringLiteral>(Init->IgnoreParenImpCasts()) &&
+         Init->isConstantInitializer(VD->getASTContext(), false);
+}
+static bool isStringConstant(const Expr *E) {
+  const auto *DRE = dyn_cast<DeclRefExpr>(E);
+  return DRE && isStringConstantVar(dyn_cast<VarDecl>(DRE->getDecl()));
 }
 
 static bool isTerminatedString(const Expr *E) {
@@ -4200,7 +4213,8 @@ void clang::SafeCXXCheckVar(Sema &S, const VarDecl *VD) {
   if (VD->hasGlobalStorage() && !isa<ParmVarDecl>(VD) &&
       !isTrusted(S, VD->getLocation()) && !isSuppressed(VD)) {
     // A static keeps what it borrowed on its first initialization.
-    if (!VD->isConstexpr() && containsBorrow(VD->getType()))
+    if (!VD->isConstexpr() && !isStringConstantVar(VD) &&
+        containsBorrow(VD->getType()))
       ban(S, VD->getLocation(),
           "a static or global that holds a reference, pointer, view or "
           "iterator",

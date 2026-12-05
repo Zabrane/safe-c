@@ -65,10 +65,12 @@ Each error message gives the replacement, so most fixes follow from the message 
 ### C strings
 
 `std::string`, `std::string_view` and streams take a raw `const char*` only when it is a string literal, a
-`std::string`'s `c_str()`, or a `constexpr` variable with static storage initialized from a string literal
-(`constexpr const char* const kMsg = "bad file";`, or `constexpr char kMsg[] = "bad file";` at namespace scope, as a
-static member or as a static local). A local `constexpr` array is on the stack and a `const` pointer that is not
-`constexpr` could point anywhere, so both are refused.
+`std::string`'s `c_str()`, or a variable with static storage initialized from a string literal: a pointer to
+const that is itself const (`const char* const kMsg = "bad file";`, with or without `constexpr`) or a `constexpr`
+char array (`constexpr char kMsg[] = "bad file";`), at namespace scope, as a static member or as a static local. A
+static member needs its initializer where it is declared (`inline static const char* const`), not in a later
+definition. Refused: a local `constexpr` array (it is on the stack), a pointer that is not itself const
+(`const char* k` can be set to anything later), and any other initializer (`static const char* const k = s.c_str();`).
 
 An array of known bound, such as a parameter `const char (&s)[N]`, carries its size in its type. `std::span(s)` and
 `std::span<const char, N>(s)` view all of it, and `std::string_view(s, n)` is allowed when `n` is a constant no larger
