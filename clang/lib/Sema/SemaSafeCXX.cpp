@@ -198,11 +198,28 @@ static bool isMainArgvIndex(const Expr *E) {
   return AS && isMainArgv(AS->getBase());
 }
 
+// A named string constant: a constexpr variable with static storage whose
+// initializer is a string literal, either a pointer to it or a char array
+// copied from it. Immutable, never freed, contents known: as good as the
+// literal. A local constexpr array is on the stack, and a variable that is
+// only const could be a pointer set elsewhere, so both stay refused.
+static bool isStringConstant(const Expr *E) {
+  const auto *DRE = dyn_cast<DeclRefExpr>(E);
+  const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+  if (!VD || !VD->isConstexpr() || VD->getStorageDuration() != SD_Static)
+    return false;
+  QualType T = VD->getType();
+  if (!T->isPointerType() && !T->isArrayType())
+    return false;
+  const Expr *Init = VD->getAnyInitializer();
+  return Init && isa<StringLiteral>(Init->IgnoreParenImpCasts());
+}
+
 static bool isTerminatedString(const Expr *E) {
   E = E->IgnoreParenImpCasts();
   if (isMainArgvIndex(E))
     return true;
-  if (isa<StringLiteral, PredefinedExpr>(E))
+  if (isa<StringLiteral, PredefinedExpr>(E) || isStringConstant(E))
     return true;
   if (const auto *CO = dyn_cast<ConditionalOperator>(E))
     return isTerminatedString(CO->getTrueExpr()) &&

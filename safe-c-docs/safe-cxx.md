@@ -60,6 +60,14 @@ Bounds are checked at run time by hardened libc++, and a failed check stops the 
 
 Each error message gives the replacement, so most fixes follow from the message alone.
 
+### C strings
+
+`std::string`, `std::string_view` and streams take a raw `const char*` only when it is a string literal, a
+`std::string`'s `c_str()`, or a `constexpr` variable with static storage initialized from a string literal
+(`constexpr const char* const kMsg = "bad file";`, or `constexpr char kMsg[] = "bad file";` at namespace scope, as a
+static member or as a static local). A local `constexpr` array is on the stack and a `const` pointer that is not
+`constexpr` could point anywhere, so both are refused.
+
 ### Lambdas
 
 - A lambda passed straight to a standard algorithm or `std::ranges` algorithm may capture by reference, but it may only
