@@ -121,6 +121,8 @@ bool safeCXXElidedLifetimeBound(const FunctionDecl *FD) {
     return false;
   FD = getDeclWithMergedLifetimeBoundAttrs(FD);
   // Explicit annotations say exactly which parameters the result borrows.
+  if (getLifetimeContract(FD))
+    return false;
   for (const ParmVarDecl *P : FD->parameters())
     if (P->hasAttr<LifetimeBoundAttr>())
       return false;
@@ -166,6 +168,11 @@ static bool elidedSourceMatches(const FunctionDecl *FD, QualType Source) {
 bool implicitObjectParamIsLifetimeBound(const FunctionDecl *FD) {
   if (getImplicitObjectParamLifetimeBoundAttr(FD))
     return true;
+  // A [[clang::lifetimes]] contract names the object as `this`.
+  if (auto Contract = getLifetimeContract(FD))
+    return llvm::any_of(*Contract, [](const LifetimeBinding &B) {
+      return B.Kind == LifetimeBinding::This;
+    });
   // A library function object (std::ranges::next, std::ranges::find) holds
   // nothing: its result comes from the arguments, not from the object.
   if (const auto *MD = dyn_cast_or_null<CXXMethodDecl>(FD);
@@ -181,6 +188,110 @@ bool isSafeCXXViewClass(const CXXRecordDecl *RD) {
          RD->hasAttr<PointerAttr>() && !isInStlNamespace(RD);
 }
 
+const LifetimeParamsAttr *getLifetimeParams(const CXXRecordDecl *RD) {
+  if (!RD)
+    return nullptr;
+  if (const CXXRecordDecl *Def = RD->getDefinition())
+    RD = Def;
+  if (const auto *A = RD->getAttr<LifetimeParamsAttr>())
+    return A;
+  if (const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD))
+    return CTSD->getSpecializedTemplate()
+        ->getTemplatedDecl()
+        ->getAttr<LifetimeParamsAttr>();
+  return nullptr;
+}
+
+unsigned getNumLifetimeParams(QualType T) {
+  const auto *RD = T->getAsCXXRecordDecl();
+  if (!isSafeCXXViewClass(RD))
+    return 0;
+  const LifetimeParamsAttr *A = getLifetimeParams(RD);
+  return A ? A->params_size() : 0;
+}
+
+std::optional<unsigned> getFieldLifetimeParam(const FieldDecl *FD) {
+  const auto *LA = FD ? FD->getAttr<LifetimeFieldAttr>() : nullptr;
+  const LifetimeParamsAttr *PA =
+      LA ? getLifetimeParams(dyn_cast<CXXRecordDecl>(FD->getParent()))
+         : nullptr;
+  if (!PA)
+    return std::nullopt;
+  for (unsigned I = 0; I < PA->params_size(); ++I)
+    if (PA->params_begin()[I] == LA->getParam())
+      return I;
+  return std::nullopt;
+}
+
+std::optional<llvm::SmallVector<LifetimeBinding, 4>>
+getLifetimeContract(const FunctionDecl *FD) {
+  // Outside Safe C++ the contract is accepted but not used.
+  if (!FD || !FD->getASTContext().getLangOpts().SafeCXX)
+    return std::nullopt;
+  // Names refer to the parameters of the declaration the contract is written
+  // on, which may differ from another declaration's.
+  const LifetimeContractAttr *A = nullptr;
+  const FunctionDecl *Written = nullptr;
+  auto Find = [&](const FunctionDecl *F) {
+    for (const FunctionDecl *R : F->redecls())
+      if (const auto *X = R->getAttr<LifetimeContractAttr>();
+          X && !X->isInherited()) {
+        A = X;
+        Written = R;
+        return true;
+      }
+    return false;
+  };
+  if (!Find(FD)) {
+    const FunctionDecl *Pattern = FD->getTemplateInstantiationPattern();
+    if (!Pattern || !Find(Pattern))
+      return std::nullopt;
+  }
+  const auto *MD = dyn_cast<CXXMethodDecl>(Written);
+  bool Ctor = isa<CXXConstructorDecl>(Written);
+  const LifetimeParamsAttr *TargetParams = getLifetimeParams(
+      Ctor ? MD->getParent() : Written->getReturnType()->getAsCXXRecordDecl());
+  const LifetimeParamsAttr *ClassParams =
+      MD && MD->isImplicitObjectMemberFunction() && !Ctor
+          ? getLifetimeParams(MD->getParent())
+          : nullptr;
+  auto IndexIn = [](const LifetimeParamsAttr *P,
+                    const IdentifierInfo *II) -> int {
+    if (P)
+      for (unsigned I = 0; I < P->params_size(); ++I)
+        if (P->params_begin()[I] == II)
+          return I;
+    return -1;
+  };
+  llvm::SmallVector<LifetimeBinding, 4> Out;
+  for (unsigned I = 0; I + 1 < A->bindings_size(); I += 2) {
+    const IdentifierInfo *T = A->bindings_begin()[I];
+    const IdentifierInfo *S = A->bindings_begin()[I + 1];
+    LifetimeBinding B;
+    B.Target = T->isStr("return") ? -1 : IndexIn(TargetParams, T);
+    if (!T->isStr("return") && B.Target < 0)
+      continue;
+    if (S->isStr("this")) {
+      B.Kind = LifetimeBinding::This;
+      B.Index = 0;
+    } else if (int C = IndexIn(ClassParams, S); C >= 0) {
+      B.Kind = LifetimeBinding::ClassParam;
+      B.Index = C;
+    } else {
+      auto *It = llvm::find_if(Written->parameters(), [&](const ParmVarDecl *P) {
+        return P->getIdentifier() == S;
+      });
+      if (It == Written->param_end())
+        continue;
+      B.Kind = LifetimeBinding::Param;
+      B.Index = It - Written->param_begin();
+    }
+    Out.push_back(B);
+  }
+  return Out;
+}
+
+
 bool safeCXXResultBorrowsViewTargets(const FunctionDecl *FD) {
   const auto *MD = dyn_cast_or_null<CXXMethodDecl>(FD);
   // A virtual method's body may live in a class that is not a view class.
@@ -192,8 +303,17 @@ bool safeCXXResultBorrowsViewTargets(const FunctionDecl *FD) {
   QualType R = MD->getReturnType();
   // The first declaration decides, so every caller sees one contract even if
   // only the definition is marked __unsafe.
+  // A contract that names lifetime parameters of the class (and not the
+  // object itself) hands out what the object borrows under them.
+  bool Targets = false;
+  if (auto Contract = getLifetimeContract(MD))
+    Targets = llvm::any_of(*Contract,
+                           [](const LifetimeBinding &B) {
+                             return B.Kind == LifetimeBinding::ClassParam;
+                           }) &&
+              !implicitObjectParamIsLifetimeBound(MD);
   return !R->isReferenceType() && !R->isPointerType() &&
-         safeCXXElidedLifetimeBound(MD) &&
+         (safeCXXElidedLifetimeBound(MD) || Targets) &&
          !isSafeCXXUnsafeDecl(MD->getCanonicalDecl());
 }
 
@@ -205,6 +325,13 @@ bool isSafeCXXOwnerClass(const CXXRecordDecl *RD) {
 bool paramIsLifetimeBound(const ParmVarDecl &PVD) {
   if (PVD.hasAttr<LifetimeBoundAttr>())
     return true;
+  // A [[clang::lifetimes]] contract names exactly the parameters borrowed.
+  if (const auto *FD = dyn_cast<FunctionDecl>(PVD.getDeclContext()))
+    if (auto Contract = getLifetimeContract(FD))
+      return llvm::any_of(*Contract, [&](const LifetimeBinding &B) {
+        return B.Kind == LifetimeBinding::Param &&
+               B.Index == PVD.getFunctionScopeIndex();
+      });
   // Safe C++: a view class ([[gsl::Pointer]]) borrows every reference, view
   // and pointer its constructor is given.
   if (const auto *Ctor = dyn_cast<CXXConstructorDecl>(PVD.getDeclContext());

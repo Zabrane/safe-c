@@ -241,6 +241,21 @@ OriginList *OriginManager::buildListForType(QualType QT, const T *Node,
   if (const auto *AT = QT->getAs<AtomicType>())
     return buildListForType(AT->getValueType(), Node, NamesDeclStorage);
   OriginList *Head = createNode(Node, QT, NamesDeclStorage);
+  // Safe C++: a value of a class with several lifetime parameters carries one
+  // origin per parameter after the one holding all its loans.
+  if (unsigned N = getNumLifetimeParams(QT); N >= 2) {
+    ParamOriginCount[Head->getOuterOriginID().Value] = N;
+    OriginList *Tail = Head;
+    for (unsigned I = 0; I < N; ++I) {
+      OriginList *P = createNode(Node, QT);
+      assert(P->getOuterOriginID().Value ==
+             Head->getOuterOriginID().Value + 1 + I);
+      ParamOriginIndex[P->getOuterOriginID().Value] = I;
+      Tail->setInnerOriginList(P);
+      Tail = P;
+    }
+    return Head;
+  }
 
   if (QT->isPointerOrReferenceType()) {
     QualType PointeeTy = QT->getPointeeType();

@@ -77,16 +77,91 @@ void FactsGenerator::flow(OriginList *Dst, OriginList *Src, bool Kill,
   assert(Dst->getLength() == Src->getLength() &&
          "Lists must have the same length");
 
-  while (Dst && Src) {
-    Fact *F = FactMgr.createFact<OriginFlowFact>(Dst->getOuterOriginID(),
-                                                 Src->getOuterOriginID(), Kill);
+  auto Emit = [&](Fact *F) {
     if (Block)
       FactMgr.appendBlockFact(Block, F);
     else
       CurrentBlockFacts.push_back(F);
+  };
+  const OriginManager &OM = FactMgr.getOriginMgr();
+  // Levels left that must add to, not replace, what a spread put there.
+  unsigned NoKill = 0;
+  while (Dst && Src) {
+    OriginID D = Dst->getOuterOriginID(), S = Src->getOuterOriginID();
+    bool K = Kill && NoKill == 0;
+    if (NoKill)
+      --NoKill;
+    Fact *F = FactMgr.createFact<OriginFlowFact>(D, S, K);
+    Emit(F);
+    if (OM.getParamIndexOf(D))
+      ParamExempt.insert(F);
+    // Safe C++: a value with several lifetime parameters flows parameter by
+    // parameter from one of its own class (the levels that follow pair up).
+    // From anything else (lists of equal length but another shape) each
+    // parameter gets everything, and the levels that follow only add.
+    if (unsigned N = OM.getNumParamOrigins(D)) {
+      ParamExempt.insert(F);
+      if (OM.getNumParamOrigins(S) != N) {
+        for (unsigned I = 0; I < N; ++I) {
+          Fact *P = FactMgr.createFact<OriginFlowFact>(
+              OM.getParamOrigin(D, I), S, K);
+          ParamExempt.insert(P);
+          Emit(P);
+        }
+        NoKill = N;
+      }
+    }
     Dst = Dst->peelOuterOrigin();
     Src = Src->peelOuterOrigin();
   }
+}
+
+OriginID FactsGenerator::paramOrigin(OriginID All, unsigned I) const {
+  const OriginManager &OM = FactMgr.getOriginMgr();
+  return OM.getNumParamOrigins(All) ? OM.getParamOrigin(All, I) : All;
+}
+
+void FactsGenerator::spreadToParamOrigins(llvm::SmallVectorImpl<Fact *> &Facts) {
+  const OriginManager &OM = FactMgr.getOriginMgr();
+  llvm::SmallVector<Fact *> Out;
+  for (Fact *F : Facts) {
+    Out.push_back(F);
+    if (ParamExempt.contains(F))
+      continue;
+    if (const auto *IF = F->getAs<IssueFact>()) {
+      OriginID O = IF->getOriginID();
+      for (unsigned I = 0, N = OM.getNumParamOrigins(O); I < N; ++I)
+        Out.push_back(FactMgr.createFact<IssueFact>(IF->getLoanID(),
+                                                    OM.getParamOrigin(O, I)));
+    } else if (const auto *OF = F->getAs<OriginFlowFact>()) {
+      OriginID O = OF->getDestOriginID();
+      // A flow that pairs up levels without knowing the shapes match (the
+      // result of a call shaped like an argument) may not replace what the
+      // flow into the value gave this parameter.
+      if (OM.getParamIndexOf(O) && OF->getKillDest()) {
+        Out.back() = FactMgr.createFact<OriginFlowFact>(
+            O, OF->getSrcOriginID(), /*KillDest=*/false, OF->isInterior(),
+            OF->getField(), OF->isAnyDepth());
+        continue;
+      }
+      for (unsigned I = 0, N = OM.getNumParamOrigins(O); I < N; ++I)
+        Out.push_back(FactMgr.createFact<OriginFlowFact>(
+            OM.getParamOrigin(O, I), OF->getSrcOriginID(), OF->getKillDest(),
+            OF->isInterior(), OF->getField(), OF->isAnyDepth()));
+    } else if (const auto *KF = F->getAs<KillOriginFact>()) {
+      OriginID O = KF->getKilledOrigin();
+      for (unsigned I = 0, N = OM.getNumParamOrigins(O); I < N; ++I)
+        Out.push_back(
+            FactMgr.createFact<KillOriginFact>(OM.getParamOrigin(O, I)));
+    } else if (const auto *EF = F->getAs<ExpireFact>()) {
+      // A variable's own origins end with it.
+      if (std::optional<OriginID> O = EF->getOriginID())
+        for (unsigned I = 0, N = OM.getNumParamOrigins(*O); I < N; ++I)
+          Out.push_back(
+              FactMgr.createFact<KillOriginFact>(OM.getParamOrigin(*O, I)));
+    }
+  }
+  Facts.assign(Out.begin(), Out.end());
 }
 
 /// Creates a loan for the storage path of a given declaration.
@@ -212,6 +287,8 @@ void FactsGenerator::run() {
 
     CurrentBlockFacts.append(EscapesInCurrentBlock.begin(),
                              EscapesInCurrentBlock.end());
+    if (FactMgr.getOriginMgr().hasParamOrigins())
+      spreadToParamOrigins(CurrentBlockFacts);
     FactMgr.addBlockFacts(Block, CurrentBlockFacts);
   }
   FactMgr.computePersistentOrigins(Cfg);
@@ -795,6 +872,36 @@ void FactsGenerator::VisitMemberExpr(const MemberExpr *ME) {
         FactMgr.createFact<IssueFact>(L->getID(), List->getOuterOriginID()));
     return;
   }
+  // Safe C++: a [[clang::lifetime(p)]] field read from a value of a class
+  // with lifetime parameters holds what that value borrows under p. A
+  // reference field names that directly; a view or pointer field is stored
+  // in the value and points there. Inside the class (this->f) each field has
+  // its own origin instead.
+  if (const auto *Field = dyn_cast<FieldDecl>(MD);
+      Field && AC.getASTContext().getLangOpts().SafeCXX &&
+      !isa<CXXThisExpr>(ME->getBase()->IgnoreParenImpCasts()) &&
+      isSafeCXXViewClass(dyn_cast<CXXRecordDecl>(Field->getParent())))
+    if (std::optional<unsigned> Param = getFieldLifetimeParam(Field)) {
+      OriginList *Dst = getOriginsList(*ME);
+      OriginList *Src = getOriginsList(*ME->getBase());
+      OriginList *Value = Src ? Src->peelOuterOrigin() : nullptr;
+      if (Dst && Value) {
+        OriginID P = paramOrigin(Value->getOuterOriginID(), *Param);
+        if (Field->getType()->isReferenceType()) {
+          CurrentBlockFacts.push_back(FactMgr.createFact<OriginFlowFact>(
+              Dst->getOuterOriginID(), P, /*Kill=*/true));
+          return;
+        }
+        CurrentBlockFacts.push_back(FactMgr.createFact<OriginFlowFact>(
+            Dst->getOuterOriginID(), Src->getOuterOriginID(),
+            /*Kill=*/true, /*Interior=*/false, Field));
+        for (OriginList *L = Dst->peelOuterOrigin(); L;
+             L = L->peelOuterOrigin())
+          CurrentBlockFacts.push_back(FactMgr.createFact<OriginFlowFact>(
+              L->getOuterOriginID(), P, /*Kill=*/true));
+        return;
+      }
+    }
   if (isa<FieldDecl>(MD) && doesDeclHaveStorage(MD)) {
     assert(ME->isGLValue() && "Field member should be GL value");
     OriginList *Dst = getOriginsList(*ME);
@@ -1899,21 +2006,69 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
            (ViewCtor || !isPointerLikeType(T) || T->isPointerType());
   };
   bool KillSrc = true;
-  for (unsigned I = 0; I < Args.size(); ++I) {
+  // Safe C++: a [[clang::lifetimes]] contract says which lifetime parameters
+  // of the result (or the constructed object) each argument binds; they
+  // start empty and each argument adds to the ones it binds.
+  std::optional<llvm::SmallVector<LifetimeBinding, 4>> Contract;
+  const OriginManager &OM = FactMgr.getOriginMgr();
+  OriginID ResultAll = CallList->getOuterOriginID();
+  unsigned ResultParams = 0;
+  if (SafeCXX) {
+    Contract = getLifetimeContract(FD);
+    ResultParams = OM.getNumParamOrigins(ResultAll);
+    if (Contract)
+      for (unsigned J = 0; J < ResultParams; ++J)
+        CurrentBlockFacts.push_back(FactMgr.createFact<KillOriginFact>(
+            OM.getParamOrigin(ResultAll, J)));
+  }
+  auto HandleArg = [&](unsigned I) {
     OriginList *ArgList = getOriginsList(*Args[I]);
     if (!ArgList)
-      continue;
+      return;
     // Safe C++: the result carries what the view object borrows, wherever it
-    // is (a variable, a temporary, *this), and no borrow of the object.
+    // is (a variable, a temporary, *this), and no borrow of the object. So
+    // does a result (a reference too) whose contract names lifetime
+    // parameters of the class.
+    bool ClassParamContract =
+        Contract && llvm::any_of(*Contract, [](const LifetimeBinding &B) {
+          return B.Kind == LifetimeBinding::ClassParam;
+        });
     if (I == 0 && SafeCXX && hasImplicitObjectArg(*FD) &&
-        safeCXXResultBorrowsViewTargets(FD)) {
-      if (OriginList *Target = ArgList->peelOuterOrigin()) {
+        (safeCXXResultBorrowsViewTargets(FD) || ClassParamContract)) {
+      OriginList *Target = ArgList->peelOuterOrigin();
+      if (!Target)
+        return;
+      // A contract naming lifetime parameters of the class hands out only
+      // what the object borrows under them.
+      bool Named = false;
+      if (Contract)
+        for (const LifetimeBinding &B : *Contract) {
+          if (B.Kind == LifetimeBinding::Param)
+            continue;
+          Named = true;
+          // `this` borrows the object itself.
+          OriginID Src = B.Kind == LifetimeBinding::This
+                             ? ArgList->getOuterOriginID()
+                             : paramOrigin(Target->getOuterOriginID(), B.Index);
+          Fact *F = FactMgr.createFact<OriginFlowFact>(
+              ResultAll, Src, KillSrc, /*Interior=*/true, nullptr,
+              /*AnyDepth=*/true);
+          ParamExempt.insert(F);
+          CurrentBlockFacts.push_back(F);
+          KillSrc = false;
+          for (unsigned J = 0; J < ResultParams; ++J)
+            if (bindsLifetimeParam(B, J))
+              CurrentBlockFacts.push_back(FactMgr.createFact<OriginFlowFact>(
+                  OM.getParamOrigin(ResultAll, J), Src, /*KillDest=*/false,
+                  /*Interior=*/true, nullptr, /*AnyDepth=*/true));
+        }
+      if (!Named) {
         CurrentBlockFacts.push_back(FactMgr.createFact<OriginFlowFact>(
             CallList->getOuterOriginID(), Target->getOuterOriginID(), KillSrc,
             /*Interior=*/true, nullptr, /*AnyDepth=*/true));
         KillSrc = false;
       }
-      continue;
+      return;
     }
     bool ShouldTrackArg = getTrackedArgInfo(FD, Args, I).has_value();
     if (IsGslConstruction) {
@@ -2004,6 +2159,50 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
           InteriorFrom(Args[I]), nullptr, AnyDepthCall));
       KillSrc = false;
     }
+  };
+  for (unsigned I = 0; I < Args.size(); ++I) {
+    size_t First = CurrentBlockFacts.size();
+    HandleArg(I);
+    if (Contract && ResultParams)
+      bindContractParams(Call, FD, CallList, I, First);
+  }
+}
+
+void FactsGenerator::bindContractParams(const Expr *Call,
+                                        const FunctionDecl *FD,
+                                        OriginList *CallList, unsigned Arg,
+                                        size_t FirstFact) {
+  const OriginManager &OM = FactMgr.getOriginMgr();
+  OriginID All = CallList->getOuterOriginID();
+  unsigned N = OM.getNumParamOrigins(All);
+  auto Contract = getLifetimeContract(FD);
+  if (!N || !Contract)
+    return;
+  bool IsObject = Arg == 0 && hasImplicitObjectArg(*FD);
+  const ParmVarDecl *P = getParamForArg(*FD, Arg);
+  llvm::SmallVector<bool, 4> Bound(N, false);
+  for (const LifetimeBinding &B : *Contract) {
+    bool Match = IsObject ? B.Kind == LifetimeBinding::This
+                          : P && B.Kind == LifetimeBinding::Param &&
+                                B.Index == P->getFunctionScopeIndex();
+    if (Match)
+      for (unsigned J = 0; J < N; ++J)
+        Bound[J] |= bindsLifetimeParam(B, J);
+  }
+  // What the argument gave the result as a whole goes to the parameters it
+  // binds, and only those.
+  for (size_t K = FirstFact, End = CurrentBlockFacts.size(); K < End; ++K) {
+    const auto *OF = CurrentBlockFacts[K]->getAs<OriginFlowFact>();
+    if (!OF || OF->getDestOriginID() != All ||
+        ParamExempt.contains(CurrentBlockFacts[K]))
+      continue;
+    ParamExempt.insert(CurrentBlockFacts[K]);
+    for (unsigned J = 0; J < N; ++J)
+      if (Bound[J])
+        CurrentBlockFacts.push_back(FactMgr.createFact<OriginFlowFact>(
+            OM.getParamOrigin(All, J), OF->getSrcOriginID(),
+            /*KillDest=*/false, OF->isInterior(), OF->getField(),
+            OF->isAnyDepth()));
   }
 }
 
@@ -2107,6 +2306,34 @@ llvm::SmallVector<Fact *> FactsGenerator::issuePlaceholderLoans() {
         !isa<CXXConstructorDecl>(MD))
       issueFieldPlaceholderLoans(MD->getParent()->getDefinition(),
                                  PlaceholderLoanFacts);
+    // Safe C++: what *this borrows under each lifetime parameter, for a call
+    // on *this or a copy of it. A placeholder for a field of that parameter
+    // stands for all of them; the checker reads a field's loan as its
+    // parameter.
+    const OriginManager &OM = FactMgr.getOriginMgr();
+    if (OriginList *Obj = List->peelOuterOrigin();
+        Obj && !isa<CXXConstructorDecl>(MD) &&
+        OM.getNumParamOrigins(Obj->getOuterOriginID())) {
+      OriginID All = Obj->getOuterOriginID();
+      for (const FieldDecl *F : MD->getParent()->getDefinition()->fields()) {
+        std::optional<unsigned> C = getFieldLifetimeParam(F);
+        if (!C)
+          continue;
+        OriginID P = OM.getParamOrigin(All, *C);
+        if (llvm::any_of(PlaceholderLoanFacts, [&](const Fact *X) {
+              const auto *IF = X->getAs<IssueFact>();
+              return IF && IF->getOriginID() == P;
+            }))
+          continue;
+        const Loan *FL = FactMgr.getLoanMgr().createPlaceholderLoan(F);
+        PlaceholderLoanFacts.push_back(
+            FactMgr.createFact<IssueFact>(FL->getID(), P));
+        Fact *ToAll = FactMgr.createFact<OriginFlowFact>(All, P,
+                                                         /*KillDest=*/false);
+        ParamExempt.insert(ToAll);
+        PlaceholderLoanFacts.push_back(ToAll);
+      }
+    }
   }
   for (const ParmVarDecl *PVD : FD->parameters()) {
     OriginList *List = getOriginsList(*PVD);

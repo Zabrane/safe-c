@@ -1952,7 +1952,10 @@ public:
         lifetimes::isSafeCXXViewClass(
             dyn_cast<CXXRecordDecl>(F->getParent())) &&
         containsBorrow(F->getType()) &&
-        !isa<CXXThisExpr>(ME->getBase()->IgnoreParenImpCasts()))
+        !isa<CXXThisExpr>(ME->getBase()->IgnoreParenImpCasts()) &&
+        // A [[clang::lifetime(p)]] field is read as what the object borrows
+        // under p.
+        !lifetimes::getFieldLifetimeParam(F))
       ban(S, ME->getMemberLoc(), "reading a view class's borrow from outside",
           "add a method that returns it");
     if (const auto *F = dyn_cast<FieldDecl>(ME->getMemberDecl());
@@ -3840,6 +3843,14 @@ void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
         T.isDestructedType())
       ban(S, F->getLocation(), "an owning field in a view class",
           "a view class holds only borrows and plain values");
+    // A class with lifetime parameters says which one each borrow is under.
+    if (lifetimes::getLifetimeParams(RD) && containsBorrow(T) &&
+        !F->hasAttr<LifetimeFieldAttr>())
+      ban(S, F->getLocation(),
+          "a field holding a reference, pointer, view or iterator without "
+          "[[clang::lifetime(p)]] in a class with lifetime parameters",
+          "say which lifetime parameter it borrows under, as in "
+          "[[clang::lifetime(a)]]");
     if (containsBorrow(T) && !lifetimes::isSafeCXXViewClass(RD) &&
         !isOwnerStorageField(F))
       // A borrow stored in an object outlives anything the analysis can

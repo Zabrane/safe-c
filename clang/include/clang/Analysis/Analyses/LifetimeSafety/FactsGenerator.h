@@ -82,6 +82,20 @@ private:
   void flow(OriginList *Dst, OriginList *Src, bool Kill,
             const CFGBlock *Block = nullptr);
 
+  /// Safe C++: copies each fact of \p Facts that sets the loans of a value of
+  /// a class with several lifetime parameters (its "all" origin) onto the
+  /// origin of each parameter, unless it is in ParamExempt: a fact that does
+  /// not know which parameter a loan belongs to gives it to all of them.
+  void spreadToParamOrigins(llvm::SmallVectorImpl<Fact *> &Facts);
+  /// The origin of lifetime parameter \p I in the value whose origin is
+  /// \p All; \p All itself for a class with one parameter.
+  OriginID paramOrigin(OriginID All, unsigned I) const;
+  /// Safe C++: binds the lifetime parameters of a call's result (or the
+  /// constructed object) per its [[clang::lifetimes]] contract.
+  void bindContractParams(const Expr *Call, const FunctionDecl *FD,
+                          OriginList *CallList, unsigned Arg,
+                          size_t FirstFact);
+
   /// Handles assignment for both BinaryOperator and CXXOperatorCallExpr.
   ///
   /// LHSExpr is the destination whose stored loans are replaced by RHSExpr's
@@ -199,6 +213,9 @@ private:
   // range, when both are isSafeCXXRangeForAccessor. They do not invalidate the
   // range (each other's iterators); calls in the loop body still do.
   llvm::SmallPtrSet<const Expr *, 4> RangeForAccessorCalls;
+  // Facts that set the "all" origin of a value with several lifetime
+  // parameters and already set the parameters' own origins.
+  llvm::DenseSet<const Fact *> ParamExempt;
   // Lifetime-extended temporaries, keyed by the variable they expire with.
   llvm::DenseMap<const ValueDecl *,
                  llvm::SmallVector<const MaterializeTemporaryExpr *, 1>>
