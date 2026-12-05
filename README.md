@@ -260,6 +260,7 @@ maintain: the mistakes are reported where you write them, with no collector or r
   [safecpp.org](https://safecpp.org/), implemented in [Circle](https://www.circle-lang.org/)) came first and owns the
   name. It makes C++ safe by adding to it: borrows (`T^`), lifetime parameters, relocation, `choice`/`match` and a new
   standard library. `-fsafe-cxx` goes the other way: plain C++ only, rejecting what it cannot check.
+  [Addition by addition](safe-c-docs/vs-circle.md).
 - **Profiles** (Stroustrup, Sutter) keep all of C++ and warn where they can. `-fsafe-cxx` keeps a subset and
   guarantees it.
 - **Clang's lifetime analysis** (Google) is the engine under the Safe C++ borrow checker; Safe C++ runs it in a strict
@@ -317,8 +318,9 @@ struct [[clang::lifetime_params(key, val)]] Entry {  // borrows with two lifetim
 ```
 
 Each lifetime is tracked on its own (when `b` dies, `e.v` is an error and `e.k` is not), and bodies are checked
-against their contracts. A class with one lifetime can also be written `[[gsl::Pointer]]`. Not supported yet:
-containers or `optional` of such classes, and outlives constraints between lifetimes.
+against their contracts. A class with one lifetime can also be written `[[gsl::Pointer]]`. `std::vector`, `std::optional`,
+`std::array`, `std::deque` and `std::span` of views and of these classes are checked too. Not supported yet: maps and
+sets of views, containers of containers of views, and outlives constraints between lifetimes.
 
 The order, the four levels a file goes through and the tooling: [adoption](safe-c-docs/adoption.md).
 
@@ -439,6 +441,8 @@ Safe C:
 Safe C++:
 
 - [Safe C++ guide](safe-c-docs/safe-cxx.md): the model, what is refused and what to write instead, and how to report a hole
+- [Safe C++ and Circle](safe-c-docs/vs-circle.md): each addition in Sean Baxter's Safe C++ proposal, what `-fsafe-cxx`
+  does instead, and every example from his work run under both
 - Ports: [json11](clang/utils/safe-cxx/ports/json11), [argparse](clang/utils/safe-cxx/ports/argparse)
 
 Apache License v2.0 with LLVM Exceptions, like LLVM.
