@@ -773,15 +773,15 @@ static bool isGrowingIterator(StringRef N) {
 //  - libc++ with the bounded-iterator ABI that -fsafe-cxx turns on
 //    (InitPreprocessor.cpp): __bounded_iter, __static_bounded_iter
 //    (std::array), __capacity_aware_iterator. These check.
-//  - libstdc++: __gnu_cxx::__normal_iterator (vector, string). It does not
-//    check; its accesses stay unchecked until libstdc++ has a bounds design.
+// libstdc++'s __gnu_cxx::__normal_iterator does not check, so it is not
+// listed: code that relies on these checks stays rejected under libstdc++.
 static bool isLibraryBoundedIterator(QualType T) {
   const auto *RD = T.getNonReferenceType()->getAsCXXRecordDecl();
   if (!RD || !RD->getIdentifier() || !lifetimes::isInStlNamespace(RD))
     return false;
   StringRef N = RD->getName();
   return N == "__bounded_iter" || N == "__static_bounded_iter" ||
-         N == "__capacity_aware_iterator" || N == "__normal_iterator";
+         N == "__capacity_aware_iterator";
 }
 
 static bool isUncheckedStdIterator(QualType T) {

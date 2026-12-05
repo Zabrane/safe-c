@@ -1,19 +1,17 @@
 // A standard library spelled unlike libc++: MSVC-style parameter names
-// (_First, _Last, _Dest), a ranges algorithm object of class _Sort_fn, and a
-// vector iterator declared outside std, as libstdc++ declares it.
+// (_First, _Last, _Dest) and a ranges algorithm object of class _Sort_fn.
+// The vector iterator is libc++'s bounded one, the only kind -fsafe-cxx
+// treats as checked, so the errors below come from argument roles alone.
 #pragma clang system_header
 
-namespace std { template <class T> struct vector; }
-namespace __gnu_cxx {
-template <class P, class C> struct __normal_iterator {
+namespace std {
+template <class P> struct __bounded_iter {
   using iterator_category = int;
   int &operator*() const;
-  __normal_iterator &operator++();
+  __bounded_iter &operator++();
 };
-} // namespace __gnu_cxx
-namespace std {
 template <class T> struct vector {
-  using iterator = __gnu_cxx::__normal_iterator<T *, vector>;
+  using iterator = __bounded_iter<T *>;
   iterator begin();
   iterator end();
 };
