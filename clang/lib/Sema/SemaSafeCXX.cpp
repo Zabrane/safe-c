@@ -3636,6 +3636,56 @@ public:
 };
 } // namespace
 
+// Could the library call this swap with one object in two places? It swaps
+// two objects of one type, through ADL swap(a, b) (ranges::swap, swap_ranges,
+// optional::swap, ...) and iter_swap, and swap_ranges(r, r) passes each
+// element as both. Our checker assumes a function's reference parameters do
+// not overlap, which only holds for callers it checked. So a swap is refused
+// when two of its places (the object, for a member, and each parameter)
+// could name the same object. Two places are known apart only if both are
+// non-const lvalue references (no temporary converted from the other) to
+// unrelated, non-dependent types with no conversion operators: then the
+// library's swap(x, x) cannot bind both. A place inside the other (h and
+// h.log) can only come from a call we wrote, which the overlap check sees.
+static bool swapPlacesMayAlias(ASTContext &Ctx, const FunctionDecl *FD) {
+  SmallVector<QualType, 3> Places;
+  bool Unknown = false;
+  const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+  if (MD && MD->isImplicitObjectMemberFunction())
+    Places.push_back(Ctx.getCanonicalTagType(MD->getParent()));
+  for (const ParmVarDecl *P : FD->parameters()) {
+    QualType T = P->getType();
+    if (!T->isLValueReferenceType() ||
+        T->getPointeeType().isConstQualified())
+      Unknown = true;
+    Places.push_back(T.getNonReferenceType());
+  }
+  if (Places.size() < 2)
+    return false;
+  if (Unknown || FD->isVariadic() || FD->isTemplated())
+    return true;
+  auto Related = [](QualType A, QualType B) {
+    if (A->isDependentType() || B->isDependentType())
+      return true;
+    A = A.getCanonicalType().getUnqualifiedType();
+    B = B.getCanonicalType().getUnqualifiedType();
+    if (A == B)
+      return true;
+    const auto *RA = A->getAsCXXRecordDecl(), *RB = B->getAsCXXRecordDecl();
+    for (const CXXRecordDecl *R : {RA, RB})
+      if (R && (!R->hasDefinition() ||
+                !R->getVisibleConversionFunctions().empty()))
+        return true;
+    return RA && RB && RA->hasDefinition() && RB->hasDefinition() &&
+           (RA->isDerivedFrom(RB) || RB->isDerivedFrom(RA));
+  };
+  for (unsigned I = 0; I < Places.size(); ++I)
+    for (unsigned J = I + 1; J < Places.size(); ++J)
+      if (Related(Places[I], Places[J]))
+        return true;
+  return false;
+}
+
 void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
                                  AnalysisDeclContext &AC) {
   if (!isTrusted(S, D->getLocation()))
@@ -3718,11 +3768,13 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
             "a throwing destructor leaves a container holding a destroyed "
             "element; report the error another way");
     if (FD->getIdentifier() &&
-        (FD->getName() == "swap" || FD->getName() == "iter_swap" ||
-         FD->getName() == "iter_move"))
+        ((FD->getName() == "swap" && swapPlacesMayAlias(S.Context, FD)) ||
+         FD->getName() == "iter_swap" || FD->getName() == "iter_move"))
       ban(S, FD->getLocation(), "a swap, iter_swap or iter_move of our own",
           "the library calls it with an object and itself; use the "
-          "standard one, which moves member by member");
+          "standard one, which moves member by member, or a swap whose "
+          "parameters cannot name one object (another type, by non-const "
+          "reference)");
     switch (FD->getOverloadedOperator()) {
     case OO_EqualEqual:
     case OO_ExclaimEqual:

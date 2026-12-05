@@ -57,6 +57,7 @@ Bounds are checked at run time by hardened libc++, and a failed check stops the 
 | An iterator range other than `X.begin(), X.end()` | the `std::ranges` form with the whole container, or `std::span(v).subspan(i, n)` |
 | Mutable globals, C varargs, coroutines, `std::exit` | a parameter, a variadic template, returning from `main` or `std::_Exit` |
 | A `std::function` or `std::any` holding a borrow | capture or store by value |
+| `iter_swap` or `iter_move` of our own; a `swap` whose parameters (and object, for a member) could name one object: two of one type, base and derived, a template, or any taken by value or const reference | the standard `std::swap`, or a swap of another type by non-const reference (`void Binary::swap(std::vector<char>& r)`) |
 
 Each error message gives the replacement, so most fixes follow from the message alone.
 
