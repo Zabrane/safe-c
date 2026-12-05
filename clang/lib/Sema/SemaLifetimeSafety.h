@@ -872,11 +872,36 @@ private:
                                          : diag::Severity::Error,
           Text.str(), C));
     };
-    // The borrow by name when the use is a plain variable: 'r', 'it', 'sv'.
+    // The borrow by name: 'r', 'it', 'sv'. A view passed by value is used
+    // through its copy, so look through the copy to the variable. Range-for's
+    // iterators are compiler-made (__begin1, __end1): name the loop instead.
     std::string Borrow = "this";
-    if (const Expr *E = Use.getExpr())
-      if (const auto *DRE = dyn_cast<DeclRefExpr>(E->IgnoreParenImpCasts()))
-        Borrow = "'" + DRE->getDecl()->getNameAsString() + "'";
+    std::string Fix = "keep an index instead of a reference, iterator or "
+                      "view, or take it again after the call";
+    const Expr *E = Use.getExpr();
+    while (E) {
+      E = E->IgnoreParenImpCasts();
+      if (const auto *CE = dyn_cast<CXXConstructExpr>(E);
+          CE && CE->getNumArgs() == 1) {
+        E = CE->getArg(0);
+        continue;
+      }
+      if (const auto *MTE = dyn_cast<MaterializeTemporaryExpr>(E)) {
+        E = MTE->getSubExpr();
+        continue;
+      }
+      break;
+    }
+    if (const auto *DRE = dyn_cast_or_null<DeclRefExpr>(E)) {
+      const ValueDecl *D = DRE->getDecl();
+      if (D->isImplicit() && D->getName().starts_with("__")) {
+        Borrow = "the range-for loop's iterator";
+        Fix = "loop over indexes instead, or collect the changes and make "
+              "them after the loop";
+      } else {
+        Borrow = "'" + D->getNameAsString() + "'";
+      }
+    }
     S.Diag(IssueLoc, Custom(DiagnosticIDs::CLASS_ERROR,
                             "%0 points into %1, which a later call may move "
                             "or free before %0 is used"))
@@ -888,9 +913,8 @@ private:
     reportAliasingChain(ExprChain);
     S.Diag(Use.getLoc(),
            Custom(DiagnosticIDs::CLASS_NOTE,
-                  "%0 is used here; keep an index instead of a reference, "
-                  "iterator or view, or take it again after the call"))
-        << Borrow << Use.getRange();
+                  "%0 is used here; %1"))
+        << Borrow << Fix << Use.getRange();
   }
 
   static unsigned getInvalidationWarnDiag(bool IsFree, UseKind Kind) {
