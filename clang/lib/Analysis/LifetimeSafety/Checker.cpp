@@ -144,6 +144,8 @@ private:
   llvm::MapVector<std::pair<const ParmVarDecl *, int>, CaptureByViolation>
       CaptureByViolations;
   llvm::DenseSet<const Decl *> VerifiedLiftimeboundEscapes;
+  // Parameters whose borrow reaches a return, moved or not.
+  llvm::SmallPtrSet<const ParmVarDecl *, 4> ReturnedParams;
   const LoanPropagationAnalysis &LoanPropagation;
   const MovedLoansAnalysis &MovedLoans;
   const LiveOriginsAnalysis &LiveOrigins;
@@ -189,6 +191,7 @@ public:
         else if (const auto *OEF = F->getAs<OriginEscapesFact>())
           checkAnnotations(OEF);
     issuePendingWarnings();
+    inferSafeCXXReturnContract();
     suggestAnnotations();
     if (LSOpts.CheckFieldOriginEscape)
       reportFieldOriginEscapes();
@@ -216,6 +219,8 @@ public:
     OriginID EscapedOID = OEF->getEscapedOriginID();
     LoanSet EscapedLoans = LoanPropagation.getLoans(EscapedOID, OEF);
     auto CheckParam = [&](const ParmVarDecl *PVD, bool IsMoved) {
+      if (isa<ReturnEscapeFact>(OEF))
+        ReturnedParams.insert(PVD);
       // NoEscape param should not escape.
       if (PVD->hasAttr<NoEscapeAttr>()) {
         if (auto *ReturnEsc = dyn_cast<ReturnEscapeFact>(OEF))
@@ -727,6 +732,40 @@ public:
     for (auto [Decl, Scope] : getTargetDeclsForAttr(MD)) {
       SemaHelper->suggestLifetimeboundToImplicitThis(
           Scope, cast<CXXMethodDecl>(Decl), EscapeExpr);
+    }
+  }
+
+  // Safe C++: a function whose result borrows by the fixed elision rule gets
+  // the contract its body actually has, so callers stop assuming sources it
+  // never returns from (f(map, key) returning map[key] borrows map, not key).
+  // Narrowing the elided set is always sound: other files, and callers checked
+  // before this body, assume the wider set. A source outside the elided set is
+  // sound only when every caller sees the inferred contract: the function is
+  // internal, first declared at its definition (so no caller came earlier),
+  // not recursive, and not a template instantiation.
+  void inferSafeCXXReturnContract() {
+    const auto *Fn = dyn_cast_or_null<FunctionDecl>(FD);
+    if (!AST.getLangOpts().SafeCXX || !Fn || ReturnedParams.empty())
+      return;
+    if (const auto *MD = dyn_cast<CXXMethodDecl>(Fn); MD && !MD->isStatic())
+      return;
+    if (!safeCXXElidedLifetimeBound(Fn) || isSafeCXXUnsafeDecl(Fn))
+      return;
+    bool Narrowing = llvm::all_of(ReturnedParams, [](const ParmVarDecl *P) {
+      return paramIsLifetimeBound(*P);
+    });
+    if (!Narrowing &&
+        (Fn->isExternallyVisible() || Fn->getPreviousDecl() ||
+         Fn->isReferenced() || Fn->isTemplateInstantiation() ||
+         Fn->getTemplatedKind() != FunctionDecl::TK_NonTemplate))
+      return;
+    const FunctionDecl *Target = getDeclWithMergedLifetimeBoundAttrs(Fn);
+    for (const ParmVarDecl *P : ReturnedParams) {
+      auto *TP = const_cast<ParmVarDecl *>(
+          Target->getParamDecl(P->getFunctionScopeIndex()));
+      if (!TP->hasAttr<LifetimeBoundAttr>())
+        TP->addAttr(LifetimeBoundAttr::CreateImplicit(AST, P->getLocation()));
+      AnnotationWarningsMap.erase(P);
     }
   }
 

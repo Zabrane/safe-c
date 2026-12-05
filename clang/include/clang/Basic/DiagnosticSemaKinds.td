@@ -11362,6 +11362,9 @@ def warn_lifetime_safety_cross_tu_this_suggestion
       DefaultIgnore;
 
 def note_lifetime_safety_suggestion_returned_here : Note<"param returned here">;
+def note_safe_cxx_make_internal_to_infer : Note<
+  "or make the function static (or put it in an anonymous namespace); "
+  "Safe C++ then takes what its result borrows from its body">;
 
 def warn_lifetime_safety_noescape_escapes
     : Warning<"parameter is marked [[clang::noescape]] but escapes">,
