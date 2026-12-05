@@ -138,7 +138,7 @@ private:
 
 bool OriginManager::hasOrigins(QualType QT, bool IntrinsicOnly) const {
   if (QT->isPointerOrReferenceType() || isGslPointerType(QT) ||
-      !getSafeCXXContainedView(QT).isNull())
+      !getSafeCXXViewSource(QT).isNull())
     return true;
   if (!IntrinsicOnly &&
       LifetimeAnnotatedOriginTypes.contains(QT.getCanonicalType().getTypePtr()))
@@ -263,6 +263,13 @@ OriginList *OriginManager::buildListForType(QualType QT, const T *Node,
     return Head;
   }
 
+  // Safe C++: a span of views or an iterator into a container of views
+  // points at the elements, and carries what they borrow one level in.
+  if (QualType E = getSafeCXXViewSource(QT);
+      !E.isNull() && !QT->isPointerOrReferenceType()) {
+    Head->setInnerOriginList(buildListForType(E, Node));
+    return Head;
+  }
   if (QT->isPointerOrReferenceType()) {
     QualType PointeeTy = QT->getPointeeType();
     // We recurse if the pointee type is pointer-like, to build the next

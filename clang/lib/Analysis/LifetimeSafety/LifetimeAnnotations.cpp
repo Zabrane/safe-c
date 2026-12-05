@@ -165,6 +165,11 @@ static bool elidedFromThisOnly(const FunctionDecl *FD) {
 static bool elidedSourceMatches(const FunctionDecl *FD, QualType Source) {
   QualType R = borrowedType(FD->getReturnType());
   auto Matches = [&](QualType T) { return borrowedType(T) == R; };
+  // A container of views may be filled from anything (lex(v, s) adds tokens
+  // of s to v), so it borrows from every parameter that can carry a borrow.
+  if (isSafeCXXViewContainer(R))
+    return !(R->isRecordType() &&
+             Source.getNonReferenceType()->isScalarType());
   bool AnyMatch = llvm::any_of(FD->parameters(), [&](const ParmVarDecl *P) {
     return canCarryBorrow(P->getType()) && Matches(P->getType());
   });
@@ -204,7 +209,8 @@ bool isSafeCXXViewClass(const CXXRecordDecl *RD) {
 // code the checker does not follow. A list is not one either: nothing needs
 // it, and its iterators outlive insertion.
 static bool isSafeCXXViewContainerName(StringRef N) {
-  return N == "optional";
+  return N == "optional" || N == "vector" || N == "array" || N == "deque" ||
+         N == "span";
 }
 
 bool isSafeCXXElementView(QualType T) {
@@ -269,7 +275,7 @@ QualType getSafeCXXCarriedView(QualType T) {
       break;
     T = T->getPointeeType();
   }
-  if (QualType E = getSafeCXXContainedView(T); !E.isNull())
+  if (QualType E = getSafeCXXViewSource(T); !E.isNull())
     return E;
   if (isSafeCXXElementView(T))
     return T.getCanonicalType().getUnqualifiedType();

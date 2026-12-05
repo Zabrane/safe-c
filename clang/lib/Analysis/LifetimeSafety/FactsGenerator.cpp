@@ -1106,6 +1106,7 @@ void FactsGenerator::handleAssignment(const Expr *TargetExpr,
         Elems = Elems->peelOuterOrigin();
       if (Elems && Elems->getLength() == RHSList->getLength())
         flow(Elems, RHSList, /*Kill=*/false);
+      invalidateViewContainer(Obj, TargetExpr);
       return;
     }
   if (!LHSList)
@@ -1238,7 +1239,7 @@ void FactsGenerator::VisitCXXOperatorCallExpr(const CXXOperatorCallExpr *OCE) {
     // Safe C++: a container of views may be assigned from anything its
     // elements can be built from (optional<string_view> = string), which
     // the library call handles.
-    if (!getSafeCXXContainedView(LHSTy).isNull()) {
+    if (isSafeCXXViewContainer(LHSTy)) {
       handleFunctionCall(OCE);
       return;
     }
@@ -1279,6 +1280,25 @@ void FactsGenerator::VisitCXXFunctionalCastExpr(
 void FactsGenerator::VisitInitListExpr(const InitListExpr *ILE) {
   if (!hasOrigins(ILE))
     return;
+  // Safe C++: std::array<Token, 2>{a, b} holds what every element borrows.
+  if (AC.getASTContext().getLangOpts().SafeCXX &&
+      isSafeCXXViewContainer(ILE->getType())) {
+    OriginList *Dst = getOriginsList(*ILE);
+    llvm::SmallVector<const Expr *, 8> Work(ILE->inits());
+    while (!Work.empty()) {
+      const Expr *Init = Work.pop_back_val();
+      if (const auto *Sub = dyn_cast<InitListExpr>(Init->IgnoreParens())) {
+        Work.append(Sub->inits().begin(), Sub->inits().end());
+        continue;
+      }
+      OriginList *Src = getOriginsList(*Init);
+      while (Src && Dst && Src->getLength() > Dst->getLength())
+        Src = Src->peelOuterOrigin();
+      if (Src && Dst && Src->getLength() == Dst->getLength())
+        flow(Dst, Src, /*Kill=*/false);
+    }
+    return;
+  }
   // For list initialization with a single element, like `View{...}`, the
   // origin of the list itself is the origin of its single element.
   if (ILE->getNumInits() == 1) {
@@ -1986,9 +2006,16 @@ static OriginList *viewLevels(OriginList *L, unsigned Len) {
   return L && L->getLength() == Len ? L : nullptr;
 }
 
+void FactsGenerator::invalidateViewContainer(const Expr *Container,
+                                             const Expr *Change) {
+  if (OriginList *L = getOriginsList(*Container))
+    CurrentBlockFacts.push_back(FactMgr.createFact<InvalidateOriginFact>(
+        L->getOuterOriginID(), Change, /*InteriorOnly=*/false));
+}
+
 void FactsGenerator::handleSafeCXXViewContainerCall(
     const Expr *Call, const FunctionDecl *FD, ArrayRef<const Expr *> RawArgs,
-    bool Result) {
+    ViewContainerStep Step) {
   if (!FD || !isInStlNamespace(FD))
     return;
   // A method of a container's internal base (optional::reset) is called on
@@ -2003,13 +2030,13 @@ void FactsGenerator::handleSafeCXXViewContainerCall(
         break;
       C = ICE->getSubExpr();
     }
-    Args.push_back(getSafeCXXContainedView(C->getType()).isNull() ? A : C);
+    Args.push_back(getSafeCXXViewSource(C->getType()).isNull() ? A : C);
   }
   // The element view: from a container among the arguments, or the
   // container the call builds or returns.
-  QualType E = getSafeCXXContainedView(Call->getType());
+  QualType E = getSafeCXXViewSource(Call->getType());
   for (unsigned I = 0; E.isNull() && I < Args.size(); ++I)
-    E = getSafeCXXContainedView(Args[I]->getType());
+    E = getSafeCXXViewSource(Args[I]->getType());
   if (E.isNull())
     return;
   // A view with several lifetime parameters has one origin for all it
@@ -2018,8 +2045,11 @@ void FactsGenerator::handleSafeCXXViewContainerCall(
   unsigned ELen = 1 + (N >= 2 ? N : 0);
   const auto *MD = dyn_cast<CXXMethodDecl>(FD);
   bool ObjectArg = hasImplicitObjectArg(*FD);
+  // A span or an iterator only views the elements: the call cannot add to
+  // a container through it (Sema allows it only where the call permutes).
   auto IsContainer = [&](const Expr *A) {
-    return getSafeCXXContainedView(A->getType()) == E;
+    return isSafeCXXViewContainer(A->getType()) &&
+           getSafeCXXContainedView(A->getType()) == E;
   };
   // A container the call may change: a non-const method's object, or a
   // non-const reference parameter (std::swap, std::ranges::fill).
@@ -2062,10 +2092,31 @@ void FactsGenerator::handleSafeCXXViewContainerCall(
           Dst->getOuterOriginID(), L->getOuterOriginID(), /*KillDest=*/false,
           /*Interior=*/true, nullptr, /*AnyDepth=*/true));
   };
-  if (!Result) {
-    bool Assign = MD && (MD->isCopyAssignmentOperator() ||
-                         MD->isMoveAssignmentOperator() ||
-                         MD->getOverloadedOperator() == OO_Equal);
+  if (Step == ViewContainerStep::Replace) {
+    // operator= replaces every element and clear() and reset() leave none,
+    // without reading the old ones: the container's borrows start over
+    // before the call's uses. Not for v = v, whose source is the same
+    // origins.
+    bool Replaces = MD && (MD->isCopyAssignmentOperator() ||
+                           MD->isMoveAssignmentOperator() ||
+                           MD->getOverloadedOperator() == OO_Equal ||
+                           (MD->getIdentifier() && (MD->getName() == "clear" ||
+                                                    MD->getName() == "reset")));
+    if (!Replaces || !ObjectArg || Args.empty() || !IsTarget(0))
+      return;
+    const auto *Self = dyn_cast<DeclRefExpr>(Args[0]->IgnoreParenImpCasts());
+    for (unsigned J = 1; J < Args.size(); ++J)
+      if (const auto *D = dyn_cast<DeclRefExpr>(Args[J]->IgnoreParenImpCasts());
+          D && Self && D->getDecl() == Self->getDecl())
+        return;
+    OriginList *Dst = getOriginsList(*Args[0]);
+    for (Dst = Dst ? viewLevels(Dst, ELen) : nullptr; Dst;
+         Dst = Dst->peelOuterOrigin())
+      CurrentBlockFacts.push_back(
+          FactMgr.createFact<KillOriginFact>(Dst->getOuterOriginID()));
+    return;
+  }
+  if (Step == ViewContainerStep::Add) {
     for (unsigned I = 0; I < Args.size(); ++I) {
       if (!IsTarget(I))
         continue;
@@ -2073,14 +2124,15 @@ void FactsGenerator::handleSafeCXXViewContainerCall(
       Dst = Dst ? viewLevels(Dst, ELen) : nullptr;
       if (!Dst)
         continue;
-      // operator= replaces every element.
-      if (Assign && I == 0)
-        for (OriginList *L = Dst; L; L = L->peelOuterOrigin())
-          CurrentBlockFacts.push_back(
-              FactMgr.createFact<KillOriginFact>(L->getOuterOriginID()));
+      size_t Before = CurrentBlockFacts.size();
       for (unsigned J = 0; J < Args.size(); ++J)
         if (J != I)
           FlowFrom(Dst, J);
+      // A reference to the container (const auto &r = v) holds a copy of
+      // its borrows from when it was bound; once the container gains new
+      // ones, that copy is stale, so the reference ends here.
+      if (CurrentBlockFacts.size() != Before)
+        invalidateViewContainer(Args[I], Call);
     }
     return;
   }
@@ -2117,6 +2169,7 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
       }
     handleInvalidatingCall(Call, FD, Args);
     handleSafeCXXCallArgs(Call, FD, Args);
+    handleSafeCXXViewContainerCall(Call, FD, Args, ViewContainerStep::Replace);
   }
   // The callee may dereference any argument to any depth.
   for (unsigned I = 0; I < Args.size(); ++I)
@@ -2137,7 +2190,7 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
   handleAllocatingCall(Call, FD);
   handleFreeingCall(Call, FD, Args);
   if (SafeCXX)
-    handleSafeCXXViewContainerCall(Call, FD, Args, /*Result=*/false);
+    handleSafeCXXViewContainerCall(Call, FD, Args, ViewContainerStep::Add);
   if (!CallList)
     return;
   if (isStdReferenceCast(FD)) {
@@ -2342,7 +2395,7 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
       // A container holds its elements: a reference or pointer result, or a
       // view that can point at a scalar inside an element, may borrow the
       // container itself too.
-      if (!getSafeCXXContainedView(Args[I]->getType()).isNull()) {
+      if (isSafeCXXViewContainer(Args[I]->getType())) {
         QualType R = Call->getType();
         QualType RV = getSafeCXXCarriedView(R);
         if (Call->isGLValue() || R->isPointerType() || RV.isNull() ||
@@ -2375,7 +2428,7 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
       bindContractParams(Call, FD, CallList, I, First);
   }
   if (SafeCXX)
-    handleSafeCXXViewContainerCall(Call, FD, Args, /*Result=*/true);
+    handleSafeCXXViewContainerCall(Call, FD, Args, ViewContainerStep::Result);
 }
 
 void FactsGenerator::bindContractParams(const Expr *Call,

@@ -50,7 +50,7 @@ Bounds are checked at run time by hardened libc++, and a failed check stops the 
 | `reinterpret_cast`, `const_cast`, C casts, `static_cast` down a hierarchy | `dynamic_cast`, `std::bit_cast` on plain data |
 | Pointer arithmetic, `&x`, indexing a raw pointer or C array | references, `std::array`, `std::vector`, `std::span` |
 | Unions, `mutable` | `std::variant`; const methods that change nothing |
-| A field that holds a borrow, or a container of borrows other than `std::optional` of a view (`vector<string_view>`, `optional<int&>`, `map<string_view, int>`) | an owning type, or a view class |
+| A field that holds a borrow; a container of references or iterators (`optional<int&>`), a map or set of views, or a container of containers of views | an owning type, a view class, or one of the containers of views below |
 | A lambda that captures by reference and can outlive the call | capture by value, pass it to a standard algorithm, or keep it in a local that is only called |
 | Changing an object through `std::shared_ptr<T>` | `std::shared_ptr<const T>`, or a single owner |
 | Stepping a map, set, list or deque iterator by hand | `at()`, `contains()`, range-for, a standard algorithm |
@@ -76,15 +76,22 @@ destructor and no assignment operator.
 
 ### Containers of views
 
-`std::optional<T>` may hold a view: a `std::string_view` or `std::span`, a view class, or a class with lifetime
-parameters. The checker treats the optional as one value that borrows everything its element borrows:
+`std::optional`, `std::vector`, `std::array` and `std::deque` may hold views: `std::string_view`, `std::span`, view
+classes, and classes with lifetime parameters. A `std::span` may view such elements. The checker treats the container
+as one value that borrows everything any element borrows:
 
-- Assigning, `emplace`, `swap` and copying add the new element's borrows; the optional may not outlive any of them.
-- An element taken out (`*o`, `o.value()`, `o.value_or(t)`, a function given the optional) carries the same borrows.
-- An element is replaced only through the optional's own variable (`o = t`, `*o = t`); writing a view through any
-  other reference is refused.
-- The optional must be checked before `*o` or `o->`, as for any optional.
-- A class with several lifetime parameters is tracked as one: the optional borrows all of them together.
+- `push_back`, `insert`, `emplace`, `resize`, `assign`, `swap`, copying and assigning add the new elements' borrows.
+  The container may not outlive any of them. `operator=`, `clear` and `reset` start over.
+- An element taken out (`v[i]`, `front()`, `*o`, `value()`, range-for, an iterator, a span, a function given the
+  container) carries the same borrows.
+- An element is replaced only through the container's own variable (`v[i] = t`, `*o = t`). Writing a view through an
+  iterator, a span or any other reference is refused, and so is handing the library an iterator or span that can write
+  (`std::fill(v.begin(), v.end(), t)`, `std::copy` into `v.begin()`, an inserter). `std::ranges::fill(v, t)` and
+  algorithms that only reorder (`std::ranges::sort`) are allowed.
+- When the container gains borrows, references and iterators into it end, and so do references to the container itself.
+- A class with several lifetime parameters is tracked as one: the container borrows all of them together.
+- An optional must be checked before `*o` or `o->`. Structured bindings of a `std::array` of views are refused; index
+  it instead.
 
 ### Threads
 
