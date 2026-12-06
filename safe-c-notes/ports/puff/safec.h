@@ -228,7 +228,7 @@ __safec_size_t wcstombs(char *__sized_by_or_null(__n) __dst,
    held to its signature); a function whose body would pass them is rejected,
    so the lines that need it go in an `__unsafe { }` block instead. Elsewhere
    it expands to nothing, and `__unsafe { ... }` is an ordinary block. */
-#if defined(__has_c_attribute) && !defined(__SAFEC_EDITOR)
+#if defined(__clang__) && defined(__has_c_attribute) && !defined(__SAFEC_EDITOR)
 #if __has_c_attribute(clang::suppress)
 #define __unsafe [[clang::suppress("safe-c")]]
 #endif
