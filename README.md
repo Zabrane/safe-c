@@ -26,7 +26,9 @@ C's language is frozen. Nobody ships code with them yet, and we need people to t
 
 C has no notion of ownership, so Safe C adds it with annotations such as `_Owned`, `_Take` and `_View`. C++ already
 expresses ownership (`std::unique_ptr`, containers, `std::move`), so Safe C++ accepts only a strict subset of C++ that
-can be proven safe, and enforces stricter rules, such as no use after move.
+can be proven safe: it checks dangling references, iterators and views, overlapping mutable arguments, data races
+between threads and use after move at compile time, and bounds, empty `std::optional` access and signed overflow at
+run time.
 
 | | Safe C (`safecc`, `-fsafe-c`) | Safe C++ (`safec++`, `-fsafe-cxx`) |
 |---|---|---|
