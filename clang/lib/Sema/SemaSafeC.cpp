@@ -405,6 +405,10 @@ const SafeCDiagInfo SafeCDiagTable[] = {
     {"flex-cast", false,
      "nothing says the memory behind this pointer has the array that %0 ends "
      "with, or its length; allocate a %0 and fill it field by field"},
+    {"flex-no-count", false,
+     "this array has no length, so every access to its elements fails at run "
+     "time; give it one with '__counted_by(<field>)' on the member or "
+     "declaration"},
     {"flex-nested", false,
      "%0 ends in an array whose length is a field, and inside another struct "
      "that length is not checked; keep a pointer to it"},
