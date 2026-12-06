@@ -24,8 +24,9 @@ C's language is frozen. Nobody ships code with them yet, and we need people to t
 
 ## Two compilers, one guarantee
 
-C has no notion of ownership, so Safe C adds it with annotations. C++ already has ownership (`std::unique_ptr`,
-containers, `std::move`), so Safe C++ adds none and makes C++ strict instead.
+C has no notion of ownership, so Safe C adds it with annotations such as `_Owned`, `_Take` and `_View`. C++ already
+expresses ownership (`std::unique_ptr`, containers, `std::move`), so Safe C++ accepts only a strict subset of C++ that
+can be proven safe, and enforces stricter rules, such as no use after move.
 
 | | Safe C (`safecc`, `-fsafe-c`) | Safe C++ (`safec++`, `-fsafe-cxx`) |
 |---|---|---|
