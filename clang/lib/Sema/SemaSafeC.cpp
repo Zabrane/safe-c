@@ -405,6 +405,10 @@ const SafeCDiagInfo SafeCDiagTable[] = {
     {"flex-cast", false,
      "nothing says the memory behind this pointer has the array that %0 ends "
      "with, or its length; allocate a %0 and fill it field by field"},
+    {"flex-no-count", false,
+     "this array has no length, so every access to its elements fails at run "
+     "time; give it one with '__counted_by(<field>)' on the member or "
+     "declaration"},
     {"flex-nested", false,
      "%0 ends in an array whose length is a field, and inside another struct "
      "that length is not checked; keep a pointer to it"},
@@ -1127,6 +1131,13 @@ public:
       return !O->getSourceExpr() || TraverseStmt(O->getSourceExpr());
     }
   };
+  /// E is an already-evaluated value bounds safety made, or a field of it.
+  static bool onOpaqueValue(const Expr *E) {
+    E = E->IgnoreParenCasts();
+    while (const auto *ME = dyn_cast<MemberExpr>(E))
+      E = ME->getBase()->IgnoreParenCasts();
+    return isa<OpaqueValueExpr>(E);
+  }
   /// A reads pointers; B must not change them.
   void checkOrder(const Expr *A, const Expr *B, SourceLocation L) {
     Effects E;
@@ -1309,10 +1320,11 @@ public:
     else if (BO->getOpcode() == BO_Assign &&
              safec::holdsUnchecked(S.Context, BO->getLHS()->getType()))
       S.SafeCDiag(BO->getExprLoc(), "unchecked-copy") << BO->getLHS()->getType();
-    // (Not the sums bounds safety makes of values it already has.)
+    // (Not the sums bounds safety makes of values it already has, such as
+    // p->a + p->n for the upper bound of a counted flexible array, where p is
+    // a call result evaluated once.)
     if (BO->isAdditiveOp() && BO->getType()->isAnyPointerType() &&
-        !isa<OpaqueValueExpr>(BO->getLHS()->IgnoreParenCasts()) &&
-        !isa<OpaqueValueExpr>(BO->getRHS()->IgnoreParenCasts())) {
+        !onOpaqueValue(BO->getLHS()) && !onOpaqueValue(BO->getRHS())) {
       checkOrder(BO->getLHS(), BO->getRHS(), BO->getOperatorLoc());
       checkOrder(BO->getRHS(), BO->getLHS(), BO->getOperatorLoc());
     }
