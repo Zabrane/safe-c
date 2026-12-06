@@ -6,7 +6,7 @@
 out-of-bounds access, null dereference or data race. It runs, or it stops with a panic message before memory goes wrong.
 
 **Status:** ready for testing. Both ship in the release packages and in Homebrew (`safecc` and `safec++`), and Safe
-C's language is frozen. Nobody ships code with them yet, and we need people to try it on real code
+C adds a feature only when real code needs it. Nobody ships code with them yet, and we need people to try it on real code
 ([status](safe-c-docs/status.md)).
 
 - **[Two compilers, one guarantee](#two-compilers-one-guarantee)**: what Safe C and Safe C++ each add, and

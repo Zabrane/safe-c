@@ -2,7 +2,7 @@
 
 > This page is about Safe C, for C. Safe C++ needs no annotations: see the [Safe C++ guide](safe-cxx.md).
 
-Ideas that wait while the language is frozen ([rules.md](rules.md)). Each comes back only when a real program needs it.
+Ideas that wait until a real program needs them ([rules.md](rules.md)).
 
 | Idea | Why it waits |
 |---|---|
@@ -21,5 +21,5 @@ Ideas that wait while the language is frozen ([rules.md](rules.md)). Each comes 
 | A `void *user` cast back to its type in a callback, checked through `__attribute__((callback(cb, user)))` on the API (inih `ini_parse`, `qsort_r`, `sqlite3_exec`) | today two one-line `__unsafe` helpers (see [adoption](adoption.md)). Plan (issue 8): the cast is accepted only if the callback is `static`, every use of its address is an annotated call that pairs it with a `T *` of matching qualifiers, and the callback only casts its `void *`. Lifetime: treat every annotated API as calling back later unless its types-file entry says it calls only before returning. Still trusted: that the API calls `cb` with that same `user` |
 | `strerror` on glibc | for an error number it does not know, glibc writes one buffer all threads share (macOS keeps one per thread); Safe C is tested on macOS |
 
-What is not frozen: proofs of the rules there are, fixes for holes, wrappers, and error messages.
+Always welcome: proofs of the existing rules, fixes for holes, wrappers, and error messages.
 

@@ -19,7 +19,7 @@ A change is judged by the gates below.
 
 | In scope | Out of scope |
 |---|---|
-| Fixing a hole (a program accepted with a memory error) | New language features or annotations: the language is frozen ([rules.md](safe-c-docs/rules.md)) |
+| Fixing a hole (a program accepted with a memory error) | New language features or annotations without a real program that needs them: we keep the language to the minimum set ([rules.md](safe-c-docs/rules.md)) |
 | Fixing a compiler crash | Anything in [later.md](safe-c-docs/later.md), unless a maintainer opens an issue for it |
 | Better error messages | Threads beyond `_Guarded_by` |
 | Wrappers in `safe-c-std` (no `__unsafe` inside) | |

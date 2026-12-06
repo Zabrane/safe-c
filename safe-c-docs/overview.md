@@ -193,7 +193,7 @@ To see it first: [try/](../try) has small programs with one bug each, and the co
    `#include "safec.h"` in each file. Other compilers see the annotations as nothing. Under `-fsafe-c` the compiler's own copy
    comes first, so an outdated copy in the project changes nothing.
 
-Every annotation: [annotations](annotations.md). Every rule: [rules](rules.md) (frozen; ideas wait in
+Every annotation: [annotations](annotations.md). Every rule: [rules](rules.md) (the minimum set; ideas wait in
 [later](later.md)).
 
 ## Limits
